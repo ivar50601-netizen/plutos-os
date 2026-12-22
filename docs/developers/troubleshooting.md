@@ -2,6 +2,28 @@
 
 ## The command
 
+### "I couldn't reach the assistant. Is it running?"
+
+`pikko` talks to the assistant, a service called `pikko-agentd`. This means the service isn't running. See whether it is, and why it stopped:
+
+```sh
+systemctl --user status pikko-agentd
+```
+
+Start it again with:
+
+```sh
+systemctl --user restart pikko-agentd
+```
+
+It starts by itself at every login, and again after a crash. If it keeps stopping, [open an issue](https://github.com/plutos-operating-system/plutos-os/issues/new) with what `status` shows.
+
+On a Mac, the service is started by Homebrew: `brew services restart pikko`.
+
+### "I couldn't find where the assistant listens"
+
+`pikko` looks for the assistant in your session's runtime folder (`$XDG_RUNTIME_DIR`). That folder isn't set under `sudo`, or in some SSH sessions. Commands that talk to the assistant, such as `pikko ask`, need your own session: run them without `sudo`.
+
 ### `unrecognized subcommand 'pap'`
 
 Your version is older than 0.4.1. Update Plutos, then try again.
