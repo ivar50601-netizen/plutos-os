@@ -1,0 +1,16 @@
+# Dependabot opens a pull request when an action we use has a new version.
+# Only GitHub Actions for now: Cargo and npm would open many pull requests
+# at once, and we'd like to talk about that first (#149).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # "/" covers .github/workflows; the composite action needs its own entry.
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: weekly
+    ignore:
+      # The ref is the Rust version CI builds with, not the action's version.
+      # Moving it is a decision of its own (new lints, new MSRV), not a bump.
+      - dependency-name: dtolnay/rust-toolchain
