@@ -1,0 +1,417 @@
+use pikko_apps_core::contacts::*;
+use std::path::Path;
+use tempfile::tempdir;
+use uuid::Uuid;
+
+fn person(display: &str) -> Contact {
+    Contact {
+        display: display.into(),
+        ..Contact::new(100)
+    }
+}
+
+fn with_phone(mut c: Contact, number: &str) -> Contact {
+    c.phones.push(Labeled {
+        value: number.into(),
+        kinds: vec![],
+    });
+    c
+}
+
+fn with_email(mut c: Contact, email: &str) -> Contact {
+    c.emails.push(Labeled {
+        value: email.into(),
+        kinds: vec![],
+    });
+    c
+}
+
+fn names(people: &[Contact]) -> Vec<String> {
+    people.iter().map(Contact::display_name).collect()
+}
+
+fn names_of(found: &[&Contact]) -> Vec<String> {
+    found.iter().map(|c| c.display_name()).collect()
+}
+
+fn store() -> (tempfile::TempDir, ContactsStore) {
+    let d = tempdir().unwrap();
+    let s = ContactsStore::open(d.path()).unwrap();
+    (d, s)
+}
+
+// The store
+
+#[test]
+fn saved_people_come_back_sorted_by_name_ignoring_case_and_accents() {
+    let (_d, s) = store();
+    for c in [
+        person("zoë"),
+        person("Émile"),
+        person("adam"),
+        with_phone(Contact::new(1), ""),
+        person("Bea"),
+    ] {
+        s.save(&c).unwrap();
+    }
+    // The one with nothing to call them by goes last.
+    assert_eq!(
+        names(&s.list().unwrap()),
+        ["adam", "Bea", "Émile", "zoë", ""]
+    );
+}
+
+#[test]
+fn get_returns_what_was_saved() {
+    let (_d, s) = store();
+    let c = with_email(person("Ana"), "ana@example.com");
+    s.save(&c).unwrap();
+    assert_eq!(s.get(c.id).unwrap(), c);
+}
+
+#[test]
+fn files_that_are_not_people_are_left_out() {
+    let (d, s) = store();
+    let c = person("Ana");
+    s.save(&c).unwrap();
+    std::fs::write(d.path().join("notes.json"), "{}").unwrap();
+    std::fs::write(
+        d.path().join(format!("{}.json", Uuid::new_v4())),
+        "not json",
+    )
+    .unwrap();
+    // A file whose name and contents disagree.
+    let other = person("Ben");
+    std::fs::write(
+        d.path().join(format!("{}.json", Uuid::new_v4())),
+        serde_json::to_vec(&other).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(names(&s.list().unwrap()), ["Ana"]);
+}
+
+#[test]
+fn a_person_too_big_to_save_is_refused() {
+    let (_d, s) = store();
+    let mut c = person("Ana");
+    c.note = "x".repeat(MAX_CONTACT_BYTES);
+    assert!(matches!(s.save(&c), Err(ContactsError::TooBig)));
+    assert!(s.list().unwrap().is_empty());
+}
+
+#[test]
+fn delete_moves_to_the_bin_and_restore_brings_back() {
+    let (d, s) = store();
+    let c = person("Ana");
+    s.save(&c).unwrap();
+    s.delete(c.id).unwrap();
+    assert!(s.list().unwrap().is_empty());
+    assert!(
+        d.path()
+            .join("deleted")
+            .join(format!("{}.json", c.id))
+            .exists()
+    );
+    s.restore(c.id).unwrap();
+    assert_eq!(s.get(c.id).unwrap(), c);
+}
+
+#[test]
+fn restore_never_overwrites_a_person() {
+    let (_d, s) = store();
+    let c = person("Ana");
+    s.save(&c).unwrap();
+    s.delete(c.id).unwrap();
+    s.save(&person_with_id(c.id, "Ana again")).unwrap();
+    assert!(s.restore(c.id).is_err());
+    assert_eq!(s.get(c.id).unwrap().display, "Ana again");
+}
+
+fn person_with_id(id: Uuid, display: &str) -> Contact {
+    Contact {
+        id,
+        ..person(display)
+    }
+}
+
+#[test]
+fn the_bin_is_emptied_after_30_days() {
+    let (_d, s) = store();
+    let c = person("Ana");
+    s.save(&c).unwrap();
+    s.delete(c.id).unwrap();
+    let now = now();
+    assert_eq!(s.purge_deleted(now + 29 * 86_400), 0);
+    assert_eq!(s.purge_deleted(now + 31 * 86_400), 1);
+    assert!(s.restore(c.id).is_err());
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+#[test]
+fn import_adds_everyone_and_counts_what_it_skipped() {
+    let (_d, s) = store();
+    let bytes =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/contacts/broken.vcf"))
+            .unwrap();
+    let done = s.import_vcf(&bytes, 500).unwrap();
+    assert_eq!(done.added.len(), 2);
+    assert_eq!(done.skipped, 3);
+    let all = s.list().unwrap();
+    assert_eq!(names(&all), ["Good One", "Good Two"]);
+    assert!(all.iter().all(|c| c.created == 500));
+}
+
+#[test]
+fn import_skips_a_person_too_big_to_keep() {
+    let (_d, s) = store();
+    let big = "x".repeat(MAX_CONTACT_BYTES);
+    let vcf = format!(
+        "BEGIN:VCARD\nVERSION:3.0\nFN:Big\nNOTE:{big}\nEND:VCARD\nBEGIN:VCARD\nVERSION:3.0\nFN:Small\nEND:VCARD\n"
+    );
+    let done = s.import_vcf(vcf.as_bytes(), 1).unwrap();
+    assert_eq!((done.added.len(), done.skipped), (1, 1));
+    assert_eq!(names(&s.list().unwrap()), ["Small"]);
+}
+
+// Search
+
+#[test]
+fn search_ignores_case_and_accents_and_needs_every_word() {
+    let mut astrid = person("Astrid Lindqvist");
+    astrid.org = vec!["Example Widgets".into()];
+    let people = vec![
+        person("José Álvarez"),
+        astrid,
+        with_email(person("Mei Chen"), "mei.chen@example.com"),
+    ];
+    assert_eq!(names_of(&search(&people, "jose")), ["José Álvarez"]);
+    assert_eq!(
+        names_of(&search(&people, "ÁLVAREZ  josé")),
+        ["José Álvarez"]
+    );
+    assert_eq!(names_of(&search(&people, "widgets")), ["Astrid Lindqvist"]);
+    assert_eq!(names_of(&search(&people, "mei.chen@")), ["Mei Chen"]);
+    assert!(search(&people, "jose chen").is_empty());
+    assert_eq!(search(&people, "   ").len(), 3);
+}
+
+#[test]
+fn search_finds_numbers_however_they_are_written() {
+    let people = vec![
+        with_phone(person("Ana"), "+971 (50) 123-4567"),
+        with_phone(person("Ben"), "555 0100"),
+    ];
+    assert_eq!(names_of(&search(&people, "123 45")), ["Ana"]);
+    assert_eq!(names_of(&search(&people, "501234567")), ["Ana"]);
+    assert_eq!(names_of(&search(&people, "+971-50")), ["Ana"]);
+    // Two digits are too few to mean a number.
+    assert!(search(&people, "55").is_empty());
+}
+
+// Duplicates
+
+#[test]
+fn people_sharing_an_email_a_number_or_a_name_are_grouped() {
+    let a = with_email(person("Ana Ruiz"), "Ana@Example.com");
+    let b = with_email(person("A. Ruiz"), "ana@example.com ");
+    let c = with_phone(person("Ben"), "+971 50 123 4567");
+    let d = with_phone(person("Benjamin"), "050 123 4567");
+    let e = person("Chen Mei");
+    let f = person("chen  mei");
+    let g = person("Somebody else");
+    let people = vec![
+        a.clone(),
+        b.clone(),
+        c.clone(),
+        d.clone(),
+        e.clone(),
+        f.clone(),
+        g,
+    ];
+    assert_eq!(
+        duplicates(&people),
+        [
+            Duplicates {
+                ids: vec![a.id, b.id],
+                because: vec![SameBecause::Email]
+            },
+            Duplicates {
+                ids: vec![c.id, d.id],
+                because: vec![SameBecause::Phone]
+            },
+            Duplicates {
+                ids: vec![e.id, f.id],
+                because: vec![SameBecause::Name]
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_chain_of_shared_details_is_one_group() {
+    let a = with_email(person("Ana"), "ana@example.com");
+    let b = with_phone(
+        with_email(person("Ana R"), "ana@example.com"),
+        "555 0100 123",
+    );
+    let c = with_phone(person("Mum"), "5550100123");
+    let groups = duplicates(&[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids, [a.id, b.id, c.id]);
+    assert_eq!(groups[0].because, [SameBecause::Email, SameBecause::Phone]);
+}
+
+#[test]
+fn short_numbers_and_made_up_names_are_not_duplicates() {
+    // Short codes are shared by many: never a sign of the same person.
+    let a = with_phone(person("Taxi"), "112");
+    let b = with_phone(person("Pizza"), "112");
+    // Shown by the same number, but neither was given a name.
+    let c = with_phone(Contact::new(1), "555-0100");
+    let d = with_phone(Contact::new(1), "555-0199");
+    assert!(duplicates(&[a, b, c, d]).is_empty());
+}
+
+// Merging
+
+#[test]
+fn merged_keeps_every_detail_once() {
+    let mut a = with_phone(person("Ana Ruiz"), "+971 50 123 4567");
+    a.created = 50;
+    a.phones[0].kinds = vec!["cell".into()];
+    a.note = "Likes tea.".into();
+    a.extras.push(Extra {
+        group: None,
+        name: "UID".into(),
+        params: vec![],
+        value: "a".into(),
+    });
+    let mut b = with_email(with_phone(person(""), "050 123 4567"), "ana@example.com");
+    b.created = 20;
+    b.name.family = "Ruiz".into();
+    b.phones[0].kinds = vec!["pref".into()];
+    b.org = vec!["Example Co".into()];
+    b.note = "Likes tea.".into();
+    b.extras.push(Extra {
+        group: None,
+        name: "UID".into(),
+        params: vec![],
+        value: "b".into(),
+    });
+    let mut c = with_email(person("Ana"), "ANA@example.com");
+    c.note = "Has a cat.".into();
+    let m = merged(&[a.clone(), b.clone(), c], 900);
+    assert!(m.id != a.id && m.id != b.id);
+    assert_eq!((m.created, m.updated), (20, 900));
+    assert_eq!(m.display, "Ana Ruiz");
+    assert_eq!(m.name.family, "Ruiz");
+    assert_eq!(m.org, ["Example Co"]);
+    assert_eq!(m.phones.len(), 1, "{:?}", m.phones);
+    assert_eq!(m.phones[0].kinds, ["cell", "pref"]);
+    assert_eq!(m.emails.len(), 1);
+    assert_eq!(m.note, "Likes tea.\n\nHas a cat.");
+    let uids: Vec<&str> = m
+        .extras
+        .iter()
+        .filter(|x| x.name == "UID")
+        .map(|x| x.value.as_str())
+        .collect();
+    assert_eq!(uids, ["a"]);
+}
+
+#[test]
+fn merge_then_unmerge_puts_everyone_back_exactly() {
+    let (_d, s) = store();
+    let a = with_email(person("Ana"), "ana@example.com");
+    let b = with_phone(person("Ana Ruiz"), "555 0100 123");
+    s.save(&a).unwrap();
+    s.save(&b).unwrap();
+    let m = s.merge(&[a.id, b.id], 900).unwrap();
+    assert_eq!(names(&s.list().unwrap()), ["Ana"]);
+    assert_eq!(s.get(m.id).unwrap(), m);
+
+    let back = s.unmerge(m.id).unwrap();
+    assert_eq!(back, [a.id, b.id]);
+    assert_eq!(s.get(a.id).unwrap(), a);
+    assert_eq!(s.get(b.id).unwrap(), b);
+    assert_eq!(s.list().unwrap().len(), 2);
+    // The merged person waits in the bin, with any changes made to it.
+    s.restore(m.id).unwrap();
+    // And the merge can't be undone twice.
+    assert!(s.unmerge(m.id).is_err());
+}
+
+#[test]
+fn merge_needs_two_different_people() {
+    let (_d, s) = store();
+    let a = person("Ana");
+    s.save(&a).unwrap();
+    assert!(s.merge(&[a.id], 1).is_err());
+    assert!(s.merge(&[a.id, a.id], 1).is_err());
+    assert!(s.merge(&[a.id, Uuid::new_v4()], 1).is_err());
+    assert_eq!(s.get(a.id).unwrap(), a, "nothing changed");
+    assert_eq!(s.list().unwrap().len(), 1);
+}
+
+#[test]
+fn unmerge_changes_nothing_once_an_original_has_left_the_bin() {
+    let (_d, s) = store();
+    let a = person("Ana");
+    let b = person("Ana R");
+    s.save(&a).unwrap();
+    s.save(&b).unwrap();
+    let m = s.merge(&[a.id, b.id], 900).unwrap();
+    let t = now();
+    assert_eq!(s.purge_deleted(t + 31 * 86_400), 2);
+    assert!(s.unmerge(m.id).is_err());
+    assert_eq!(names(&s.list().unwrap()), ["Ana"]);
+    assert_eq!(s.get(m.id).unwrap(), m);
+}
+
+#[test]
+fn unmerge_refuses_when_an_original_was_restored_by_hand() {
+    let (_d, s) = store();
+    let a = person("Ana");
+    let b = person("Ana R");
+    s.save(&a).unwrap();
+    s.save(&b).unwrap();
+    let m = s.merge(&[a.id, b.id], 900).unwrap();
+    s.restore(a.id).unwrap();
+    assert!(s.unmerge(m.id).is_err());
+    // Nothing moved: Ana is back, Ana R is still in the bin, the merged person is still here.
+    assert!(s.get(a.id).is_ok());
+    assert!(s.get(b.id).is_err());
+    assert!(s.get(m.id).is_ok());
+}
+
+// Folding
+
+#[test]
+fn fold_drops_case_accents_and_extra_spaces() {
+    assert_eq!(fold("  José   ÁLVAREZ "), "jose alvarez");
+    assert_eq!(fold("Ångström"), "angstrom");
+    assert_eq!(fold("日本"), "日本");
+    assert_eq!(phone_digits("+971 (50) 123-4567"), "971501234567");
+}
+
+#[test]
+fn unmerge_is_all_or_nothing_when_only_a_later_original_is_gone() {
+    let (d, s) = store();
+    let a = person("Ana");
+    let b = person("Ana R");
+    s.save(&a).unwrap();
+    s.save(&b).unwrap();
+    let m = s.merge(&[a.id, b.id], 900).unwrap();
+    // Ana is still in the bin; Ana R has gone from it.
+    std::fs::remove_file(d.path().join("deleted").join(format!("{}.json", b.id))).unwrap();
+    assert!(s.unmerge(m.id).is_err());
+    assert!(s.get(a.id).is_err(), "Ana must not come back on her own");
+    assert_eq!(names(&s.list().unwrap()), ["Ana"]);
+    assert_eq!(s.get(m.id).unwrap(), m);
+}

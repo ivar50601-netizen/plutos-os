@@ -1,0 +1,12 @@
+BEGIN:VCARD
+VERSION:4.0
+KIND:individual
+UID:urn:uuid:4fbe8971-0bc3-424c-9c26-36c3e1eff6b1
+FN:Mei Chen
+N:Chen;Mei;;;
+TEL;VALUE=uri;TYPE="cell,text";PREF=1:tel:+1-555-0105
+TEL;VALUE=uri;TYPE=work:tel:+1-555-0106;ext=12
+EMAIL;TYPE=work:mei.chen@example.com
+ADR;TYPE=work;LABEL="Suite 4: Example Tower\n1 Main St.":;Suite 4;1 Main St.;Townsville;TS;99999;Exampleland
+BDAY:--0412
+END:VCARD

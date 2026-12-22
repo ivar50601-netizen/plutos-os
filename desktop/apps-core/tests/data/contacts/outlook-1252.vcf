@@ -1,0 +1,8 @@
+BEGIN:VCARD
+VERSION:2.1
+N:Müller;René
+FN:René Müller
+ORG:Café Exemple
+NOTE;ENCODING=QUOTED-PRINTABLE:Pr=E9f=E8re le th=E9.
+EMAIL;PREF;INTERNET:rene@example.com
+END:VCARD
