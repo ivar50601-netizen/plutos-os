@@ -194,6 +194,10 @@ The model never gets a command line. It can only pick from a fixed list of typed
 | [`core/`](core/) | `agentd`, the `pikko` command, tools, undo, models and the PAP libraries (Rust) |
 | [`desktop/`](desktop/) | The shell, sign-in, built-in apps and their interface (Rust and TypeScript) |
 | [`os/`](os/) | The USB image, installer, updates and recovery |
+| [`windows/`](windows/) | The Windows program that moves a PC's files and Wi-Fi over to Plutos |
+| [`examples/`](examples/) | A small app the assistant can use, to start your own from |
+| [`brand/`](brand/) | The logo and the README's pictures |
+| [`tools/`](tools/) | Scripts for CI and for running every check locally |
 | [plutos-mobile](https://github.com/plutos-operating-system/plutos-mobile) | The phone app, not published yet (React Native), in its own repository |
 
 ## Roadmap

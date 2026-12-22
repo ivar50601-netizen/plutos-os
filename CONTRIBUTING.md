@@ -19,7 +19,7 @@ Issues labelled [help wanted](https://github.com/plutos-operating-system/plutos-
 
 ## Set up
 
-You need [Rust](https://rustup.rs). Tests of the desktop also need Docker.
+You need [Rust](https://rustup.rs) 1.93.1, the version CI uses (`rustup toolchain install 1.93.1 --component clippy,rustfmt`). Tests of the desktop also need Docker; the interface is built and tested inside it, so you don't need Node on your computer.
 
 ```sh
 # The assistant's core, on Linux or a Mac
@@ -34,6 +34,23 @@ desktop/docker/ui-run.sh npx playwright test
 On a Mac, the core, the `pikko` command and the desktop's logic build and test as on Linux, once Apple's command-line tools are installed (`xcode-select --install`). The desktop itself, its screens and the full system test need Linux.
 
 `agentd --fake-system` uses pretend tools and a pretend home folder, so it is safe to run anywhere. [`core/README.md`](core/README.md) has an example. `tools/full-test.sh` runs everything CI checks, on a Linux x86_64 machine with Docker and KVM.
+
+## Before you open a pull request
+
+Run the checks for the part you changed. CI runs the same ones and fails on any warning.
+
+```sh
+# Rust, here for core/. For desktop/ and os/, .github/workflows/ci.yml lists the packages CI checks.
+cargo fmt --manifest-path core/Cargo.toml --all --check
+cargo +1.93.1 clippy --manifest-path core/Cargo.toml --workspace --all-targets --locked -- -D warnings
+cargo +1.93.1 test --manifest-path core/Cargo.toml --workspace --locked
+
+# The interface
+desktop/docker/ui-run.sh npm run lint
+desktop/docker/ui-run.sh npm run typecheck
+```
+
+Commit `Cargo.lock` and `package-lock.json` when you change a dependency, since CI builds with `--locked` and `npm ci`. Then run `tools/third-party-notices.sh` and commit the notices file it updates; CI fails when that file is out of date.
 
 ## Pull requests and commits
 

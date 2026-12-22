@@ -6,7 +6,7 @@ talks to a local or cloud model. `pikko` is a small command-line client.
 
 - `pikko-agent`: the library with all the logic (tiers, tools, undo, executor, router, models, guard).
 - `agentd`: the daemon. Listens on `$XDG_RUNTIME_DIR/pikko/agentd.sock` (mode 0600), one JSON line per message.
-- `pikko-cli`: the `pikko` command (`ask`, `approve`, `decline`, `undo`, `history`, `tiers`).
+- `pikko-cli`: the `pikko` command (`ask`, `approve`, `undo`, `history`, `updates` and more; `pikko --help` lists them all).
 
 ## Try it
 
