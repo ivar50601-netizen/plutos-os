@@ -189,7 +189,10 @@ kill -9 "$AGENTD_PID"
 wait "$AGENTD_PID" 2>/dev/null || true
 AGENTD_PID=""
 T0="$(now_ms)"
-rig_wait '[ "$(bar)" = hidden ]' 3 || { echo "the bar is still up 3 s after agentd died (bar: $(bar))" >&2; exit 1; }
+# The shell calls agentd gone after 2.5 s of silence (SHARE_FRESH in
+# desktop/shell/src/host/cc.rs). Allow 5 s so a slow runner has room to spare;
+# the time it really took is printed below.
+rig_wait '[ "$(bar)" = hidden ]' 5 || { echo "the bar is still up 5 s after agentd died (bar: $(bar))" >&2; exit 1; }
 echo "bar hidden $(($(now_ms) - T0)) ms after kill -9 agentd"
 rig_wait '[ "$(every_bar)" = 0 ]' 2 || { echo "a bar view is still open" >&2; exit 1; }
 rig_wait '[ "$(shell_json "s[\"notifications\"]")" -gt "$NOTES0" ]' 5 || { echo "the held notification did not reach the history" >&2; exit 1; }
