@@ -88,7 +88,18 @@ volumes_by_last_use() {
 
 # Size in GB of each pikko-* volume: "<name> <GB>" (Docker's own count).
 volume_sizes() {
-  docker system df -v 2>/dev/null | sed -n '/^Local Volumes/,/^Build [Cc]ache/p' | awk '
+  local out=""
+  # docker system df fails now and then while another job builds or removes an
+  # image ("failed to calculate image disk usage: ... snapshot ... does not
+  # exist"). Under set -e and pipefail that ended the whole job, so: try again,
+  # and if it still fails, go on as if there were no sizes (room then frees by
+  # free space alone) rather than fail the job.
+  for _ in 1 2 3; do
+    out="$(docker system df -v 2>/dev/null)" && break
+    out=""
+    sleep 2
+  done
+  printf '%s\n' "$out" | sed -n '/^Local Volumes/,/^Build [Cc]ache/p' | awk '
     $1 ~ /^pikko-/ {
       v = $NF; n = v + 0; u = v; sub(/^[0-9.]+/, "", u)
       g = (u == "GB") ? n : (u == "TB") ? n * 1024 : (u == "MB") ? n / 1024 : (u == "kB") ? n / 1048576 : 0
