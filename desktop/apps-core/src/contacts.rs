@@ -62,6 +62,9 @@ pub struct Labeled {
     pub value: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// The file's group, such as `item1`: it ties the value to its label (`item1.X-ABLABEL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +78,9 @@ pub struct Address {
     pub country: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// The file's group, as for [`Labeled`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 impl Address {
@@ -131,7 +137,8 @@ pub struct Contact {
     pub org: Vec<String>,
     #[serde(default)]
     pub title: String,
-    /// As written in the file: `1990-04-02`, `19900402` or `--04-02` (no year).
+    /// A date as the file wrote it (`1990-04-02` or `19900402`), or `--0402` when there's no
+    /// year, however the file said so.
     #[serde(default)]
     pub birthday: String,
     #[serde(default)]
@@ -173,7 +180,8 @@ impl Contact {
             .to_string()
     }
 
-    /// Nothing worth keeping: no name, number, address, organisation or note.
+    /// Nothing worth keeping: no name, number, address, organisation, title, birthday, note,
+    /// link or other line (a photo, a nickname). Only an id or a kind says nothing.
     pub fn is_empty(&self) -> bool {
         self.display.trim().is_empty()
             && self.name.is_empty()
@@ -181,7 +189,14 @@ impl Contact {
             && self.emails.iter().all(|e| e.value.trim().is_empty())
             && self.addresses.iter().all(Address::is_empty)
             && self.org.iter().all(|o| o.trim().is_empty())
+            && self.title.trim().is_empty()
+            && self.birthday.trim().is_empty()
             && self.note.trim().is_empty()
+            && self.urls.iter().all(|u| u.value.trim().is_empty())
+            && self
+                .extras
+                .iter()
+                .all(|x| ["UID", "KIND"].contains(&x.name.as_str()) || x.value.trim().is_empty())
     }
 }
 
@@ -392,8 +407,9 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
     if let Some(c) = first(&|c| !c.birthday.trim().is_empty()) {
         m.birthday = c.birthday.clone();
     }
-    let mut notes: Vec<&str> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for c in people {
+        let c = &regrouped(c, &m);
         for p in &c.phones {
             push_unique(&mut m.phones, p, |v| {
                 phone_key(v).unwrap_or_else(|| phone_digits(v))
@@ -418,12 +434,71 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
             }
         }
         let note = c.note.trim();
-        if !note.is_empty() && !notes.contains(&note) {
-            notes.push(note);
+        if !note.is_empty() && !notes.iter().any(|n| n == note) {
+            notes.push(note.to_string());
         }
     }
     m.note = notes.join("\n\n");
     m
+}
+
+fn groups_of(c: &Contact) -> BTreeSet<String> {
+    c.phones
+        .iter()
+        .chain(&c.emails)
+        .chain(&c.urls)
+        .filter_map(|l| l.group.clone())
+        .chain(c.addresses.iter().filter_map(|a| a.group.clone()))
+        .chain(c.extras.iter().filter_map(|x| x.group.clone()))
+        .collect()
+}
+
+/// `c` with its groups renamed where `m` uses them already for something else, so that a
+/// label stays with its own value: two people can both have an `item1`. A group whose lines
+/// `m` has already, the same person read twice, is kept as it is.
+fn regrouped(c: &Contact, m: &Contact) -> Contact {
+    let ours = groups_of(c);
+    let mut taken = groups_of(m);
+    let in_m = |g: &str| {
+        let has = |l: &Labeled, list: &[Labeled]| l.group.as_deref() != Some(g) || list.contains(l);
+        c.phones.iter().all(|l| has(l, &m.phones))
+            && c.emails.iter().all(|l| has(l, &m.emails))
+            && c.urls.iter().all(|l| has(l, &m.urls))
+            && c.addresses
+                .iter()
+                .all(|a| a.group.as_deref() != Some(g) || m.addresses.contains(a))
+            && c.extras
+                .iter()
+                .all(|x| x.group.as_deref() != Some(g) || m.extras.contains(x))
+    };
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for g in &ours {
+        if !taken.contains(g) || in_m(g) {
+            continue;
+        }
+        let new = (1..)
+            .map(|n| format!("item{n}"))
+            .find(|n| !taken.contains(n) && !ours.contains(n))
+            .unwrap();
+        taken.insert(new.clone());
+        renamed.insert(g.clone(), new);
+    }
+    let rename = |g: &mut Option<String>| {
+        if let Some(new) = g.as_ref().and_then(|g| renamed.get(g)) {
+            *g = Some(new.clone());
+        }
+    };
+    let mut c = c.clone();
+    for l in c.phones.iter_mut().chain(&mut c.emails).chain(&mut c.urls) {
+        rename(&mut l.group);
+    }
+    for a in &mut c.addresses {
+        rename(&mut a.group);
+    }
+    for x in &mut c.extras {
+        rename(&mut x.group);
+    }
+    c
 }
 
 /// What a merge did, kept until the originals leave the bin, so that it can be undone.

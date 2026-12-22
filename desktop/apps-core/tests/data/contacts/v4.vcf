@@ -9,4 +9,6 @@ TEL;VALUE=uri;TYPE=work:tel:+1-555-0106;ext=12
 EMAIL;TYPE=work:mei.chen@example.com
 ADR;TYPE=work;LABEL="Suite 4: Example Tower\n1 Main St.":;Suite 4;1 Main St.;Townsville;TS;99999;Exampleland
 BDAY:--0412
+PHOTO:data:image/jpeg;base64,AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+LOGO:https://example.com/logo.png
 END:VCARD

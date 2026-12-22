@@ -13,7 +13,7 @@ fn person(display: &str) -> Contact {
 fn with_phone(mut c: Contact, number: &str) -> Contact {
     c.phones.push(Labeled {
         value: number.into(),
-        kinds: vec![],
+        ..Labeled::default()
     });
     c
 }
@@ -21,7 +21,7 @@ fn with_phone(mut c: Contact, number: &str) -> Contact {
 fn with_email(mut c: Contact, email: &str) -> Contact {
     c.emails.push(Labeled {
         value: email.into(),
-        kinds: vec![],
+        ..Labeled::default()
     });
     c
 }
@@ -135,6 +135,41 @@ fn person_with_id(id: Uuid, display: &str) -> Contact {
 }
 
 #[test]
+fn the_bin_clock_starts_at_deletion_not_at_the_last_save() {
+    let (d, s) = store();
+    let c = person("Ana");
+    s.save(&c).unwrap();
+    let forty_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(d.path().join(format!("{}.json", c.id)))
+        .unwrap()
+        .set_modified(forty_days_ago)
+        .unwrap();
+    s.delete(c.id).unwrap();
+    assert_eq!(s.purge_deleted(now() + 86_400), 0);
+    s.restore(c.id).unwrap();
+}
+
+#[test]
+fn purge_removes_merges_that_can_no_longer_be_undone() {
+    let (d, s) = store();
+    let a = person("Ana");
+    let b = person("Ana R");
+    s.save(&a).unwrap();
+    s.save(&b).unwrap();
+    let m = s.merge(&[a.id, b.id], 900).unwrap();
+    let merges = d.path().join("merges");
+    std::fs::write(merges.join("junk.json"), "not json").unwrap();
+    // Nothing is old enough yet, so the merge stays.
+    assert_eq!(s.purge_deleted(now()), 0);
+    assert!(merges.join(format!("{}.json", m.id)).exists());
+    std::fs::remove_file(d.path().join("deleted").join(format!("{}.json", b.id))).unwrap();
+    s.purge_deleted(now());
+    assert_eq!(std::fs::read_dir(&merges).unwrap().count(), 0);
+}
+
+#[test]
 fn the_bin_is_emptied_after_30_days() {
     let (_d, s) = store();
     let c = person("Ana");
@@ -197,6 +232,9 @@ fn search_ignores_case_and_accents_and_needs_every_word() {
     );
     assert_eq!(names_of(&search(&people, "widgets")), ["Astrid Lindqvist"]);
     assert_eq!(names_of(&search(&people, "mei.chen@")), ["Mei Chen"]);
+    let mut chef = person("Ben");
+    chef.title = "Head Chef".into();
+    assert_eq!(names_of(&search(&[chef], "chef")), ["Ben"]);
     assert!(search(&people, "jose chen").is_empty());
     assert_eq!(search(&people, "   ").len(), 3);
 }
@@ -275,7 +313,31 @@ fn short_numbers_and_made_up_names_are_not_duplicates() {
     // Shown by the same number, but neither was given a name.
     let c = with_phone(Contact::new(1), "555-0100");
     let d = with_phone(Contact::new(1), "555-0199");
-    assert!(duplicates(&[a, b, c, d]).is_empty());
+    // Shown by the same organisation, but different people.
+    let mut e = with_phone(Contact::new(1), "555-0111");
+    e.org = vec!["Example Co".into()];
+    let mut f = with_phone(Contact::new(1), "555-0122");
+    f.org = vec!["Example Co".into()];
+    assert!(duplicates(&[a, b, c, d, e, f]).is_empty());
+    // The same address and no name: the same only by the address.
+    let g = with_email(Contact::new(1), "info@example.com");
+    let h = with_email(Contact::new(1), "info@example.com");
+    assert_eq!(
+        duplicates(&[g.clone(), h.clone()]),
+        [Duplicates {
+            ids: vec![g.id, h.id],
+            because: vec![SameBecause::Email]
+        }]
+    );
+}
+
+#[test]
+fn numbers_that_differ_in_the_last_nine_digits_are_not_the_same() {
+    // The 8th and the 9th digit from the end.
+    let a = with_phone(person("Ana"), "+971 50 123 4567");
+    let b = with_phone(person("Ben"), "+971 51 123 4567");
+    let c = with_phone(person("Cai"), "+971 40 123 4567");
+    assert!(duplicates(&[a, b, c]).is_empty());
 }
 
 // Merging
@@ -306,7 +368,23 @@ fn merged_keeps_every_detail_once() {
     });
     let mut c = with_email(person("Ana"), "ANA@example.com");
     c.note = "Has a cat.".into();
+    let home = Address {
+        street: "1 Main St.".into(),
+        ..Address::default()
+    };
+    let photo = Extra {
+        group: None,
+        name: "PHOTO".into(),
+        params: vec![],
+        value: "AAE=".into(),
+    };
+    a.addresses.push(home.clone());
+    b.addresses.push(home.clone());
+    a.extras.push(photo.clone());
+    c.extras.push(photo.clone());
     let m = merged(&[a.clone(), b.clone(), c], 900);
+    assert_eq!(m.addresses, [home]);
+    assert_eq!(m.extras.iter().filter(|x| **x == photo).count(), 1);
     assert!(m.id != a.id && m.id != b.id);
     assert_eq!((m.created, m.updated), (20, 900));
     assert_eq!(m.display, "Ana Ruiz");
@@ -335,6 +413,11 @@ fn merge_then_unmerge_puts_everyone_back_exactly() {
     let m = s.merge(&[a.id, b.id], 900).unwrap();
     assert_eq!(names(&s.list().unwrap()), ["Ana"]);
     assert_eq!(s.get(m.id).unwrap(), m);
+    let edited = Contact {
+        note: "Changed after the merge.".into(),
+        ..m.clone()
+    };
+    s.save(&edited).unwrap();
 
     let back = s.unmerge(m.id).unwrap();
     assert_eq!(back, [a.id, b.id]);
@@ -343,6 +426,7 @@ fn merge_then_unmerge_puts_everyone_back_exactly() {
     assert_eq!(s.list().unwrap().len(), 2);
     // The merged person waits in the bin, with any changes made to it.
     s.restore(m.id).unwrap();
+    assert_eq!(s.get(m.id).unwrap(), edited);
     // And the merge can't be undone twice.
     assert!(s.unmerge(m.id).is_err());
 }
@@ -414,4 +498,25 @@ fn unmerge_is_all_or_nothing_when_only_a_later_original_is_gone() {
     assert!(s.get(a.id).is_err(), "Ana must not come back on her own");
     assert_eq!(names(&s.list().unwrap()), ["Ana"]);
     assert_eq!(s.get(m.id).unwrap(), m);
+}
+
+#[test]
+fn merged_keeps_each_label_with_its_own_value() {
+    let label = |group: &str, value: &str| Extra {
+        group: Some(group.into()),
+        name: "X-ABLABEL".into(),
+        params: vec![],
+        value: value.into(),
+    };
+    let mut a = with_email(person("Ana"), "ana@example.com");
+    a.emails[0].group = Some("item1".into());
+    a.extras.push(label("item1", "School"));
+    let mut b = with_email(person("Ana"), "ana@work.example");
+    b.emails[0].group = Some("item1".into());
+    b.extras.push(label("item1", "Work"));
+    // The first person read twice: nothing new, so nothing is renamed.
+    let m = merged(&[a.clone(), b, a], 1);
+    assert_eq!(m.emails[0].group.as_deref(), Some("item1"));
+    assert_eq!(m.emails[1].group.as_deref(), Some("item2"));
+    assert_eq!(m.extras, [label("item1", "School"), label("item2", "Work")]);
 }

@@ -106,6 +106,7 @@ fn iphone_3_0_groups_escapes_and_folding() {
             postal_code: "12345".into(),
             country: "Exampleland".into(),
             kinds: kinds(&["home", "pref"]),
+            group: Some("item2".into()),
             ..Address::default()
         }]
     );
@@ -118,6 +119,8 @@ fn iphone_3_0_groups_escapes_and_folding() {
     // The label belongs to the email: both keep their group.
     let label = a.extras.iter().find(|x| x.name == "X-ABLABEL").unwrap();
     assert_eq!(label.group.as_deref(), Some("item1"));
+    assert_eq!(a.emails[0].group.as_deref(), Some("item1"));
+    assert_eq!(a.emails[1].group, None);
     assert!(a.extras.iter().all(|x| x.name != "PRODID"));
 }
 
@@ -128,8 +131,20 @@ fn v4_links_pref_and_quoted_params() {
     assert_eq!(m.display, "Mei Chen");
     assert_eq!(values(&m.phones), ["+1-555-0105", "+1-555-0106;ext=12"]);
     assert_eq!(m.phones[0].kinds, kinds(&["cell", "text", "pref"]));
-    assert_eq!(m.addresses[0].extended, "Suite 4");
-    assert_eq!(m.addresses[0].street, "1 Main St.");
+    // The `:` inside the quoted LABEL doesn't end the name: the value is all the address.
+    assert_eq!(
+        m.addresses,
+        [Address {
+            extended: "Suite 4".into(),
+            street: "1 Main St.".into(),
+            locality: "Townsville".into(),
+            region: "TS".into(),
+            postal_code: "99999".into(),
+            country: "Exampleland".into(),
+            kinds: kinds(&["work"]),
+            ..Address::default()
+        }]
+    );
     assert_eq!(m.birthday, "--0412");
     let uid = m.extras.iter().find(|x| x.name == "UID").unwrap();
     assert_eq!(uid.value, "urn:uuid:4fbe8971-0bc3-424c-9c26-36c3e1eff6b1");
@@ -192,6 +207,7 @@ fn every_sample_survives_export_and_import() {
         "outlook-1252.vcf",
         "missing-fn.vcf",
         "broken.vcf",
+        "photo-indented-2.1.vcf",
     ] {
         let first = read(&sample(name), 100).people;
         let text = write(&first);
@@ -220,7 +236,12 @@ fn export_is_vcard_3_0_with_crlf_and_short_lines() {
         assert!(line.len() <= 75, "{} bytes: {line}", line.len());
     }
     assert!(text.contains("ORG:Example Widgets\\, Inc.;Research\r\n"));
+    // Each label is written with the value it names.
+    assert!(text.contains("item1.EMAIL;TYPE=pref:Astrid.L@Example.org\r\n"));
     assert!(text.contains("item1.X-ABLABEL:_$!<Other>!$_\r\n"));
+    assert!(text.contains("\r\nEMAIL;TYPE=work:astrid@example.com\r\n"));
+    assert!(text.contains("item2.ADR;TYPE=home,pref:;;12 Example Street"));
+    assert!(text.contains("item2.X-ABADR:se\r\n"));
     assert!(!text.contains("PRODID"));
 }
 
@@ -262,10 +283,178 @@ fn kinds_with_odd_characters_are_cleaned_on_export() {
     c.phones = vec![Labeled {
         value: "555-0100".into(),
         kinds: kinds(&["cell", "my:own;kind"]),
+        group: None,
     }];
     let text = write(&[c]);
     assert!(
         text.contains("TEL;TYPE=cell,myownkind:555-0100\r\n"),
         "{text}"
     );
+}
+
+fn one(vcf: &str) -> Contact {
+    let mut r = read(vcf.as_bytes(), 1);
+    assert_eq!((r.people.len(), r.skipped), (1, 0), "{vcf}");
+    r.people.remove(0)
+}
+
+#[test]
+fn a_birthday_without_a_year_is_written_the_apple_way() {
+    let text = write(&people("v4.vcf"));
+    assert!(
+        text.contains("\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1604-04-12\r\n"),
+        "{text}"
+    );
+    assert!(!text.contains("--0412"));
+    assert_eq!(read(text.as_bytes(), 1).people[0].birthday, "--0412");
+}
+
+#[test]
+fn apple_and_google_birthdays_without_a_year_have_no_year() {
+    let apple = one(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1604-03-14\r\nEND:VCARD\r\n",
+    );
+    assert_eq!(apple.birthday, "--0314");
+    let text = write(&[apple]);
+    assert!(text.contains("\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1604-03-14\r\n"));
+    assert_eq!(read(text.as_bytes(), 1).people[0].birthday, "--0314");
+    let google = one("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nBDAY:--04-12\r\nEND:VCARD\r\n");
+    assert_eq!(google.birthday, "--0412");
+    // A real year is kept, whatever the mark says.
+    let dated = one(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nBDAY;X-APPLE-OMIT-YEAR=1604:1990-03-14\r\nEND:VCARD\r\n",
+    );
+    assert_eq!(dated.birthday, "1990-03-14");
+    assert!(write(&[dated]).contains("\r\nBDAY:1990-03-14\r\n"));
+}
+
+#[test]
+fn a_photo_indented_by_four_spaces_and_started_on_the_next_line() {
+    let p = people("photo-indented-2.1.vcf");
+    let photo = p[0].extras.iter().find(|x| x.name == "PHOTO").unwrap();
+    let android = people("android-2.1.vcf");
+    let theirs = android[0]
+        .extras
+        .iter()
+        .find(|x| x.name == "PHOTO")
+        .unwrap();
+    assert_eq!(photo.value, theirs.value);
+    assert_eq!(values(&p[0].phones), ["555-0109"]);
+}
+
+#[test]
+fn an_encoding_named_without_encoding_equals() {
+    // 2.1 lets old phones leave out the parameter's name.
+    let c = one("BEGIN:VCARD\r\nVERSION:2.1\r\nN:Virtanen;Aino\r\n\
+         NOTE;QUOTED-PRINTABLE;CHARSET=UTF-8:Hyv=C3=A4=\r\n \
+         =C3=A4 p=C3=A4iv=C3=A4=C3=A4\r\n\
+         PHOTO;BASE64;JPEG:\r\n    AAECAwQF\r\n    BgcICQoL\r\n\r\nEND:VCARD\r\n");
+    assert_eq!(c.note, "Hyvää päivää");
+    let photo = c.extras.iter().find(|x| x.name == "PHOTO").unwrap();
+    assert_eq!(photo.value, "AAECAwQFBgcICQoL");
+    let text = write(std::slice::from_ref(&c));
+    assert!(
+        text.contains("PHOTO;ENCODING=b;TYPE=JPEG:AAECAwQFBgcICQoL\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_list_in_a_name_part_stays_a_list() {
+    let c = one(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:John Stevenson\r\nN:Stevenson;John;Philip,Paul;Dr.;Jr.,M.D.,A.C.P.\r\nEND:VCARD\r\n",
+    );
+    assert_eq!(c.name.additional, "Philip,Paul");
+    let text = write(&[c]);
+    assert!(
+        text.contains("\r\nN:Stevenson;John;Philip,Paul;Dr.;Jr.,M.D.,A.C.P.\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_number_is_not_escaped_like_text() {
+    let text = write(&people("v4.vcf"));
+    assert!(
+        text.contains("\r\nTEL;TYPE=work:+1-555-0106;ext=12\r\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_4_0_photo_link_is_written_the_3_0_way() {
+    let text = write(&people("v4.vcf"));
+    assert!(
+        text.contains(
+            "\r\nPHOTO;ENCODING=b;TYPE=JPEG:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\r\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("\r\nLOGO;VALUE=uri:https://example.com/logo.png\r\n"));
+    assert!(!text.contains("data:"));
+}
+
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_first_line() {
+    let c = one("\u{feff}BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nEND:VCARD\r\n");
+    assert_eq!(c.display, "Ana");
+}
+
+#[test]
+fn quoted_printable_in_the_character_set_named() {
+    let mut bytes = b"BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Ren=E9\r\nEND:VCARD\r\n".to_vec();
+    bytes.extend(b"BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=windows-1251;ENCODING=QUOTED-PRINTABLE:=C8=E2=E0=ED\r\nEND:VCARD\r\n");
+    assert_eq!(
+        read(&bytes, 1)
+            .people
+            .iter()
+            .map(|c| c.display.as_str())
+            .collect::<Vec<_>>(),
+        ["René", "Иван"]
+    );
+}
+
+#[test]
+fn google_escaped_links_and_mailto_addresses_are_cleaned() {
+    let c = one(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nURL:http\\://example.com/ana\r\nEMAIL:mailto:ana@example.com\r\nEND:VCARD\r\n",
+    );
+    assert_eq!(values(&c.urls), ["http://example.com/ana"]);
+    assert_eq!(values(&c.emails), ["ana@example.com"]);
+}
+
+#[test]
+fn a_line_ending_in_equals_is_only_continued_when_quoted_printable() {
+    let c = one(
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nPHOTO;ENCODING=b;TYPE=JPEG:AAE=\r\nEND:VCARD\r\n",
+    );
+    let photo = c.extras.iter().find(|x| x.name == "PHOTO").unwrap();
+    assert_eq!(photo.value, "AAE=");
+}
+
+#[test]
+fn unfolding_takes_off_one_space_only() {
+    let c = one("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nNOTE:a\r\n  b\r\nEND:VCARD\r\n");
+    assert_eq!(c.note, "a b");
+}
+
+#[test]
+fn a_card_with_only_a_link_title_birthday_nickname_or_photo_is_kept() {
+    for line in [
+        "URL:https://example.com",
+        "TITLE:Chef",
+        "BDAY:1990-01-02",
+        "NICKNAME:Pepe",
+        "PHOTO;ENCODING=b;TYPE=JPEG:AAE=",
+    ] {
+        one(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\n{line}\r\nEND:VCARD\r\n"
+        ));
+    }
+    // An id alone is nothing to keep.
+    let r = read(
+        b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:1\r\nKIND:individual\r\nEND:VCARD\r\n",
+        1,
+    );
+    assert_eq!((r.people.len(), r.skipped), (0, 1));
 }

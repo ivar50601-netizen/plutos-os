@@ -162,7 +162,9 @@ impl Prop {
                 continue;
             }
             // vCard 2.1 writes types bare: `TEL;HOME;VOICE:`.
-            let (k, v) = p.split_once('=').unwrap_or(("TYPE", p));
+            // 2.1 may leave out the name: `PHOTO;BASE64;JPEG` is an encoding and a type.
+            let bare = if is_encoding(p) { "ENCODING" } else { "TYPE" };
+            let (k, v) = p.split_once('=').unwrap_or((bare, p));
             let k = k.trim().to_ascii_uppercase();
             let values: Vec<String> = split_unquoted(v, ',')
                 .into_iter()
@@ -198,6 +200,11 @@ impl Prop {
                     *v = "b".into();
                 }
             }
+        }
+        // Unfolding takes one space off each line, but 2.1 files and Outlook indent base64
+        // by more, and may start it on the next line. Spaces mean nothing in base64.
+        if prop.has("ENCODING", "b") {
+            prop.value.retain(|c| !c.is_ascii_whitespace());
         }
         Some(prop)
     }
@@ -331,10 +338,28 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// A 2.1 parameter that names an encoding on its own.
+fn is_encoding(p: &str) -> bool {
+    ["BASE64", "QUOTED-PRINTABLE", "8BIT", "7BIT"]
+        .iter()
+        .any(|e| p.trim().eq_ignore_ascii_case(e))
+}
+
 fn escape(s: &str) -> String {
+    escape_but(s, None)
+}
+
+/// Like [`escape`], but a comma is left as it is: in N it separates the names of a list,
+/// such as `Philip,Paul` (RFC 2426 3.1.2).
+fn escape_list(s: &str) -> String {
+    escape_but(s, Some(','))
+}
+
+fn escape_but(s: &str, keep: Option<char>) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            c if Some(c) == keep => out.push(c),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => {}
@@ -362,7 +387,62 @@ fn labeled(p: &Prop) -> Labeled {
     Labeled {
         value,
         kinds: p.kinds(),
+        group: p.group.clone(),
     }
+}
+
+/// The birthday as [`Contact::birthday`] keeps it: `--MMDD` when there's no year, written
+/// `--0412` (4.0), `--04-12` (Google) or `1604-04-12` with `X-APPLE-OMIT-YEAR=1604` (Apple),
+/// else the date as written.
+fn birthday(p: &Prop) -> String {
+    let value = p.text().trim().to_string();
+    let digits: String = value.chars().filter(char::is_ascii_digit).collect();
+    if value.starts_with("--") && digits.len() == 4 {
+        return format!("--{digits}");
+    }
+    if let Some(year) = p.param("X-APPLE-OMIT-YEAR")
+        && digits.len() >= 8
+        && digits.starts_with(year)
+    {
+        return format!("--{}", &digits[4..8]);
+    }
+    value
+}
+
+/// 4.0 writes a photo or logo as a link, often a `data:` one, but 3.0 wants the picture in
+/// the line (`ENCODING=b;TYPE=JPEG`, RFC 2426 3.1.4) or to be told it's a link (`VALUE=uri`).
+fn media_for_3_0(mut p: Prop) -> Prop {
+    if p.param("ENCODING").is_some() {
+        return p;
+    }
+    let data = p
+        .value
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+        .then(|| p.value[5..].split_once(','))
+        .flatten();
+    if let Some((head, body)) = data
+        && let Some(media) = head
+            .strip_suffix(";base64")
+            .or_else(|| head.strip_suffix(";BASE64"))
+    {
+        let kind = media
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let body: String = body.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        p.params
+            .retain(|(k, _)| !["VALUE", "MEDIATYPE", "TYPE"].contains(&k.as_str()));
+        p.params.push(("ENCODING".into(), vec!["b".into()]));
+        if !kind.is_empty() {
+            p.params.push(("TYPE".into(), vec![kind]));
+        }
+        p.value = body;
+    } else if p.param("VALUE").is_none() {
+        p.params.push(("VALUE".into(), vec!["uri".into()]));
+    }
+    p
 }
 
 fn comp(parts: &[String], i: usize) -> String {
@@ -410,6 +490,7 @@ fn to_contact(props: Vec<Prop>, now: i64) -> Option<Contact> {
                     c.urls.push(Labeled {
                         value,
                         kinds: p.kinds(),
+                        group: p.group.clone(),
                     });
                 }
             }
@@ -424,6 +505,7 @@ fn to_contact(props: Vec<Prop>, now: i64) -> Option<Contact> {
                     postal_code: comp(&parts, 5),
                     country: comp(&parts, 6),
                     kinds: p.kinds(),
+                    group: p.group.clone(),
                 };
                 if !a.is_empty() {
                     c.addresses.push(a);
@@ -440,8 +522,9 @@ fn to_contact(props: Vec<Prop>, now: i64) -> Option<Contact> {
                 }
             }
             "TITLE" if c.title.is_empty() => c.title = p.text().trim().to_string(),
-            "BDAY" if c.birthday.is_empty() => c.birthday = p.text().trim().to_string(),
+            "BDAY" if c.birthday.is_empty() => c.birthday = birthday(&p),
             "NOTE" if c.note.is_empty() => c.note = p.text().trim().to_string(),
+            "PHOTO" | "LOGO" => c.extras.push(media_for_3_0(p).into_extra()),
             _ => c.extras.push(p.into_extra()),
         }
     }
@@ -462,6 +545,21 @@ fn line(out: &mut String, head: &str, value: &str) {
         width += len;
     }
     out.push_str("\r\n");
+}
+
+/// `group.NAME`, or just `NAME`.
+fn grouped(group: &Option<String>, name: &str) -> String {
+    match group {
+        Some(g) => format!("{g}.{name}"),
+        None => name.to_string(),
+    }
+}
+
+/// `--0412` or `--04-12` as `0412`: a birthday with no year.
+fn month_day(birthday: &str) -> Option<String> {
+    let rest = birthday.trim().strip_prefix("--")?;
+    let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+    (digits.len() == 4 && rest.chars().all(|c| c.is_ascii_digit() || c == '-')).then_some(digits)
 }
 
 fn type_param(kinds: &[String]) -> String {
@@ -495,20 +593,21 @@ fn write_card(c: &Contact, out: &mut String) {
     line(out, "FN", &escape(&c.display_name()));
     let n = &c.name;
     let n_value = [&n.family, &n.given, &n.additional, &n.prefix, &n.suffix]
-        .map(|s| escape(s))
+        .map(|s| escape_list(s))
         .join(";");
     line(out, "N", &n_value);
     for p in &c.phones {
+        // A number isn't text in 3.0, so `;ext=12` stays as it is.
         line(
             out,
-            &format!("TEL{}", type_param(&p.kinds)),
-            &escape(&p.value),
+            &format!("{}{}", grouped(&p.group, "TEL"), type_param(&p.kinds)),
+            &p.value.replace(['\r', '\n'], " "),
         );
     }
     for e in &c.emails {
         line(
             out,
-            &format!("EMAIL{}", type_param(&e.kinds)),
+            &format!("{}{}", grouped(&e.group, "EMAIL"), type_param(&e.kinds)),
             &escape(&e.value),
         );
     }
@@ -524,31 +623,42 @@ fn write_card(c: &Contact, out: &mut String) {
         ]
         .map(|s| escape(s))
         .join(";");
-        line(out, &format!("ADR{}", type_param(&a.kinds)), &value);
+        line(
+            out,
+            &format!("{}{}", grouped(&a.group, "ADR"), type_param(&a.kinds)),
+            &value,
+        );
     }
     if !c.org.is_empty() {
         let value: Vec<String> = c.org.iter().map(|s| escape(s)).collect();
         line(out, "ORG", &value.join(";"));
     }
-    for (name, value) in [
-        ("TITLE", &c.title),
-        ("BDAY", &c.birthday),
-        ("NOTE", &c.note),
-    ] {
-        if !value.trim().is_empty() {
-            line(out, name, &escape(value));
-        }
+    if !c.title.trim().is_empty() {
+        line(out, "TITLE", &escape(&c.title));
+    }
+    // 3.0 has only full dates, so a birthday with no year is written as Apple writes it:
+    // in 1604, a leap year, and marked as having no year.
+    match month_day(&c.birthday) {
+        Some(md) => line(
+            out,
+            "BDAY;X-APPLE-OMIT-YEAR=1604",
+            &format!("1604-{}-{}", &md[..2], &md[2..]),
+        ),
+        None if !c.birthday.trim().is_empty() => line(out, "BDAY", &escape(&c.birthday)),
+        None => {}
+    }
+    if !c.note.trim().is_empty() {
+        line(out, "NOTE", &escape(&c.note));
     }
     for u in &c.urls {
-        line(out, &format!("URL{}", type_param(&u.kinds)), &u.value);
+        line(
+            out,
+            &format!("{}{}", grouped(&u.group, "URL"), type_param(&u.kinds)),
+            &u.value,
+        );
     }
     for x in &c.extras {
-        let mut head = String::new();
-        if let Some(g) = &x.group {
-            head.push_str(g);
-            head.push('.');
-        }
-        head.push_str(&x.name);
+        let mut head = grouped(&x.group, &x.name);
         for (k, vs) in &x.params {
             let vs: Vec<String> = vs.iter().map(|v| param_value(v)).collect();
             head.push_str(&format!(";{k}={}", vs.join(",")));
