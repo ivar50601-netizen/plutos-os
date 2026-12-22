@@ -7,8 +7,8 @@
 //!   first-use question, and Settings' changes (`SetRights`). agentd reads
 //!   it. The write is atomic (a temporary file, then a rename).
 //! - Built-in apps get their defaults (see, see text, act, teach) unless the
-//!   file says otherwise; any other app gets nothing until the person
-//!   answers (F20). A session's grants go when it ends.
+//!   file says otherwise; Contacts and any other app get nothing more than
+//!   teach until the person answers (F20). A session's grants go when it ends.
 //! - Never-show apps (the built-in list and `never-show.toml`) are sent with
 //!   the `never_readable` flag and can't be granted anything. A never-show
 //!   list that can't be read lets no app but a built-in one have rights.
@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 pub use pap_tree::Site;
 pub use pikko_ipc::pap_rights::{
     AppEntry, BUILTIN_APPS, FIRST_USE_YES, GrantUntil, MAX_APPS, MAX_SITES, Rights, RightsDoc,
-    SavedSite, defaults_for, is_builtin, valid_app_id,
+    SavedSite, asks_first, defaults_for, is_builtin, valid_app_id,
 };
 
 use crate::menubar::plain_text;

@@ -7,8 +7,8 @@
 //! - The rows: the installed apps, and any app the file names that isn't
 //!   installed (by the last part of its id). Plutos's own apps show their
 //!   defaults (see, read text, use, teach) unless the file says otherwise;
-//!   any other app with nothing saved shows teach alone and is asked about
-//!   the first time Plutos meets it (F20).
+//!   Contacts and any other app with nothing saved show teach alone and are
+//!   asked about the first time Plutos meets them (F20).
 //! - Never-show apps are listed with every switch off; a change to one is
 //!   refused here, and by the shell.
 //! - A damaged file counts for nothing, as the shell and agentd read it
@@ -24,8 +24,8 @@ use std::rc::Rc;
 use pikko_app_bridge::{AiPapApp, AiPapReply, AiPapSite, AiPapSwitches};
 use pikko_shell_core::nevershow::NeverShowFile;
 use pikko_shell_core::pap_rights::{
-    self as rights, DAMAGED, NEVER_SHOWN, NEVER_SHOWN_SITE, Rights, Site, defaults_for, is_builtin,
-    valid_app_id,
+    self as rights, DAMAGED, NEVER_SHOWN, NEVER_SHOWN_SITE, Rights, Site, asks_first, defaults_for,
+    is_builtin, valid_app_id,
 };
 use pikko_syscore::text::clean_label;
 use serde_json::Value;
@@ -114,17 +114,16 @@ impl PapRights {
             .into_iter()
             .map(|(id, name)| {
                 let never_shown = never.hides_app(Some(id.as_str()), &name);
-                let builtin = is_builtin(&id);
                 let chosen = saved.apps.get(&id).copied();
                 let now = if never_shown {
                     Rights::NONE
                 } else {
-                    chosen.unwrap_or_else(|| defaults_for(&id, builtin))
+                    chosen.unwrap_or_else(|| defaults_for(&id, is_builtin(&id)))
                 };
                 AiPapApp {
                     rights: switches(now),
                     never_shown,
-                    asks_first: !never_shown && !builtin && chosen.is_none(),
+                    asks_first: !never_shown && asks_first(&id) && chosen.is_none(),
                     id,
                     name,
                 }
@@ -205,6 +204,7 @@ mod tests {
     const MAIL: &str = "org.example.Mail";
     const NOTES: &str = "org.pikkoos.Notes";
     const KEEPASS: &str = "org.keepassxc.KeePassXC";
+    const CONTACTS: &str = "org.pikkoos.Contacts";
 
     /// The shell as Settings sees it: records each `SetRights`.
     #[derive(Default)]
@@ -242,11 +242,12 @@ mod tests {
         dir
     }
 
-    /// The page over `dir`, with Notes, Mail and KeePassXC installed.
+    /// The page over `dir`, with Notes, Contacts, Mail and KeePassXC installed.
     fn page(dir: &Path) -> PapRights {
         let installed: InstalledApps = Rc::new(|| {
             vec![
                 (NOTES.to_owned(), "Notes".to_owned()),
+                (CONTACTS.to_owned(), "Contacts".to_owned()),
                 (MAIL.to_owned(), "Mail".to_owned()),
                 (KEEPASS.to_owned(), "KeePassXC".to_owned()),
             ]
@@ -290,6 +291,10 @@ mod tests {
         let mail = row(&p, MAIL);
         assert_eq!(mail.rights, on(false, false, false, false, true));
         assert!(mail.asks_first);
+        // So is Contacts, though it's Plutos's own.
+        let contacts = row(&p, CONTACTS);
+        assert_eq!(contacts.rights, mail.rights);
+        assert!(contacts.asks_first);
         // A never-show app: nothing, ever.
         let keepass = row(&p, KEEPASS);
         assert!(keepass.never_shown);
@@ -297,7 +302,7 @@ mod tests {
         assert!(!keepass.asks_first);
         // In name order.
         let names: Vec<String> = rows(&p).into_iter().map(|a| a.name).collect();
-        assert_eq!(names, vec!["KeePassXC", "Mail", "Notes"]);
+        assert_eq!(names, vec!["Contacts", "KeePassXC", "Mail", "Notes"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

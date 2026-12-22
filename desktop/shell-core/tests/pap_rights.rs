@@ -4,11 +4,12 @@ use std::path::PathBuf;
 
 use pikko_shell_core::nevershow::NeverShow;
 use pikko_shell_core::pap_rights::{
-    AdminOp, BUILTIN_APPS, DAMAGED, GrantUntil, NEVER_READABLE, NEVER_SHOWN, Rights, RightsFile,
-    RightsTable, defaults_for, load, parse, save, to_toml,
+    AdminOp, BUILTIN_APPS, DAMAGED, FIRST_USE_YES, GrantUntil, NEVER_READABLE, NEVER_SHOWN, Rights,
+    RightsFile, RightsTable, defaults_for, load, parse, save, to_toml,
 };
 
 const MAIL: &str = "org.example.Mail";
+const CONTACTS: &str = "org.pikkoos.Contacts";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 
 /// A fresh folder of this test's own.
@@ -40,17 +41,24 @@ fn set(app: &str, rights: u8, flags: u32) -> AdminOp {
 #[test]
 fn builtin_defaults_match_spec_table() {
     // see on, see text on, act on (asks first by tier), pixels off, teach on.
-    let want = Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH;
+    // Contacts waits for the person's answer, as an app from outside does.
+    let want = |id: &str| match id {
+        CONTACTS => Rights::TEACH,
+        _ => Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH,
+    };
     for id in BUILTIN_APPS {
-        let d = defaults_for(id, true);
-        assert_eq!(d, want, "{id}");
-        assert!(!d.contains(Rights::PIXELS), "{id}");
+        assert_eq!(defaults_for(id, true), want(id), "{id}");
     }
     let mut t = table(RightsFile::default());
     let ops = t.sync();
     for id in BUILTIN_APPS {
-        assert!(ops.contains(&set(id, want.bits(), 0)), "{id}: {ops:?}");
+        assert!(ops.contains(&set(id, want(id).bits(), 0)), "{id}: {ops:?}");
     }
+    // A yes gives it the rest, for this session.
+    t.grant(CONTACTS, FIRST_USE_YES, GrantUntil::Session);
+    assert_eq!(t.sync(), vec![set(CONTACTS, FIRST_USE_YES.bits(), 0)]);
+    t.end_session();
+    assert_eq!(t.sync(), vec![set(CONTACTS, Rights::TEACH.bits(), 0)]);
 }
 
 #[test]

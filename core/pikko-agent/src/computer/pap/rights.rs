@@ -5,8 +5,8 @@
 //! - An app's rights come from, first to last: the never-show list (no
 //!   right at all, never asked), this session's answers, the person's saved
 //!   `pap-rights.toml` (the shell writes it; agentd only reads it), and the
-//!   defaults (a built-in app may be seen, read and used; any other app
-//!   waits for its answer). A damaged file counts for nothing.
+//!   defaults (a built-in app may be seen, read and used; Contacts and any
+//!   other app wait for an answer). A damaged file counts for nothing.
 //! - Only the text loop asks, for native and accessibility trees alike, and
 //!   for a window the helper hid whole because it couldn't read it (an app
 //!   with a tree of its own gets no scene before its yes). Today's
@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pap_tree::{Mirror, Node, RectI, Role, Site, States, is_browser};
-use pikko_ipc::pap_rights::{Rights, RightsDoc, defaults_for, is_builtin};
+use pikko_ipc::pap_rights::{Rights, RightsDoc, asks_first, defaults_for, is_builtin};
 
 use crate::computer::rules::NeverShow;
 
@@ -348,7 +348,7 @@ impl PapRights {
         if let Some(r) = self.saved.get(app_id) {
             return Decision::Decided(*r);
         }
-        if is_builtin(app_id) {
+        if !asks_first(app_id) {
             return Decision::Decided(defaults_for(app_id, true));
         }
         Decision::Undecided
