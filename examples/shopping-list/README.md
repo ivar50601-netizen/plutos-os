@@ -1,6 +1,6 @@
 # Shopping list
 
-A small GTK 4 app that a person and an assistant can both use. It's the example in the [developer tutorial](../../docs/developers/tutorial.md), which walks through the code.
+A small GTK 4 app that a person and an assistant can both use.
 
 ## Run it
 
@@ -21,4 +21,14 @@ A window opens with a field, a button with a plus sign, and "The list is empty".
 | [`org.example.ShoppingList.desktop`](org.example.ShoppingList.desktop) | Its launcher |
 | [`org.example.ShoppingList.svg`](org.example.ShoppingList.svg) | Its icon |
 
-To put it in the launcher, follow [step 6 of the tutorial](../../docs/developers/tutorial.md#6-put-it-in-the-launcher).
+## Put it in the launcher
+
+From this folder:
+
+```sh
+install -D shopping_list.py ~/.local/bin/shopping-list
+install -Dm644 org.example.ShoppingList.desktop -t ~/.local/share/applications
+install -Dm644 org.example.ShoppingList.svg -t ~/.local/share/icons/hicolor/scalable/apps
+```
+
+Search for "Shopping list" in the launcher. If it is listed but doesn't start, log out and in once: `~/.local/bin` may be new.
