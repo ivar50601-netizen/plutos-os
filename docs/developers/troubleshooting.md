@@ -74,6 +74,36 @@ It didn't notice that the first press worked. Write the result down in words, wh
 
 Check the launcher with `desktop-file-validate`. Its file name and the icon's must be your app id. [Fit into the desktop](fit-the-desktop.md) has the folders.
 
+## Logs for a bug report
+
+A bug report helps most with the assistant's recent log and its version.
+
+The last 200 lines of the log:
+
+```sh
+journalctl --user -u pikko-agentd -n 200
+```
+
+If the problem was a while ago, add `--since "1 hour ago"`, or a time such as `--since "2026-12-22 14:00"`.
+
+On a Mac, the log is a file: `tail -n 200 "$(brew --prefix)/var/log/pikko-agentd.log"`.
+
+The version:
+
+```sh
+pikko updates status
+```
+
+It prints three lines, like these:
+
+```text
+Automatic updates: on
+Version: 0.4.1
+Last check: not yet
+```
+
+**Before you post, read the log and take out anything private.** It's mostly status and error messages, but an error can name your files and folders, or your user name in a path. Replace them with something like `[removed]`.
+
 ## Still stuck?
 
-[Open an issue](https://github.com/plutos-operating-system/plutos-os/issues/new) with your toolkit and its version, and what `pikko pap dump` prints for the part that's wrong. Look through the output first: it holds the text of your window.
+[Open an issue](https://github.com/plutos-operating-system/plutos-os/issues/new) with your toolkit and its version, [the log and the version](#logs-for-a-bug-report), and what `pikko pap dump` prints for the part that's wrong. Look through the output first: it holds the text of your window.
