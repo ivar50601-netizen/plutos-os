@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 /// The most episodes read from one feed.
 pub const MAX_EPISODES: usize = 10_000;
+/// The longest episode ID used, in bytes. Addresses are at most as long.
+pub const MAX_ID: usize = 2048;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feed {
@@ -37,7 +39,7 @@ pub struct Audio {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FeedEpisode {
-    /// The `guid` (or Atom `id`); the audio's address when there is none.
+    /// The `guid` (or Atom `id`); the audio's address when there is none, or an endless one.
     pub id: String,
     pub title: String,
     pub description: String,
@@ -109,6 +111,12 @@ fn text_of(n: Node, space: Ns, name: &str) -> Option<String> {
     let t = inner_text(child(n, space, name)?);
     let t = t.trim();
     (!t.is_empty()).then(|| t.to_string())
+}
+
+fn id_of(n: Node, space: Ns, name: &str, audio: &Audio) -> String {
+    text_of(n, space, name)
+        .filter(|id| id.len() <= MAX_ID)
+        .unwrap_or_else(|| audio.url.clone())
 }
 
 fn number(n: Node, space: Ns, name: &str) -> Option<u32> {
@@ -218,9 +226,8 @@ fn rss_item(item: Node) -> Option<FeedEpisode> {
                 mime: attr(e, "type").map(|t| t.trim().to_ascii_lowercase()),
             })
         })?;
-    let id = text_of(item, Ns::None, "guid").unwrap_or_else(|| audio.url.clone());
     Some(FeedEpisode {
-        id,
+        id: id_of(item, Ns::None, "guid", &audio),
         title: text_of(item, Ns::None, "title")
             .or_else(|| text_of(item, Ns::Itunes, "title"))
             .map(|t| plain_line(&t))
@@ -290,7 +297,7 @@ fn atom_entry(entry: Node) -> Option<FeedEpisode> {
         mime: attr(enclosure, "type").map(|t| t.trim().to_ascii_lowercase()),
     };
     Some(FeedEpisode {
-        id: text_of(entry, Ns::Atom, "id").unwrap_or_else(|| audio.url.clone()),
+        id: id_of(entry, Ns::Atom, "id", &audio),
         title: text_of(entry, Ns::Atom, "title")
             .map(|t| plain_line(&t))
             .unwrap_or_default(),

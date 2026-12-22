@@ -25,6 +25,7 @@ use crate::apps::music::MusicApp;
 use crate::apps::notes::Notes;
 use crate::apps::office::OfficeApp;
 use crate::apps::photos::PhotosApp;
+use crate::apps::podcasts::PodcastsApp;
 use crate::apps::settings::Settings;
 use crate::apps::sheets::SheetsApp;
 use crate::apps::slides::SlidesApp;
@@ -253,6 +254,10 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
         },
         AppId::Music => match MusicApp::new() {
+            Ok(d) => Rc::new(d) as Rc<dyn AppBackend>,
+            Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
+        },
+        AppId::Podcasts => match PodcastsApp::new() {
             Ok(d) => Rc::new(d) as Rc<dyn AppBackend>,
             Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
         },

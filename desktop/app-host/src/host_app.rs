@@ -103,6 +103,7 @@ fn legacy_title(app: AppId) -> &'static str {
         AppId::Slides => "Slides",
         AppId::Photos => "Photos",
         AppId::Music => "Music",
+        AppId::Podcasts => "Podcasts",
         AppId::MadeApp => "App",
         AppId::Camera => "Camera",
         AppId::Settings => "Settings",

@@ -879,6 +879,79 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
   });
 }
 
+const A11Y_PODCASTS = {
+  revision: 1,
+  shows: [
+    { id: "s1", name: "Bread at home", art: null, new: 2 },
+    { id: "s2", name: "Rome, slowly", art: null, new: 0 },
+  ],
+  new: 2,
+  player: {
+    show: "s1",
+    episode: "rye",
+    title: "All about rye",
+    show_name: "Bread at home",
+    play: "paused",
+    position_s: 600,
+    length_s: 3600,
+    speed: 100,
+    sleep_s: 900,
+    problem: "The connection was lost. Press play to carry on from here.",
+  },
+};
+
+const PODCASTS_APP = {
+  "a show with an episode open, and the player": async (page: Page) => {
+    await page.getByRole("navigation").getByRole("button", { name: /^Bread at home/ }).click();
+    await page.getByRole("button", { name: "All about rye", exact: true }).click();
+    await expect(page.getByText("Why rye is different.")).toBeVisible();
+  },
+  "an address that is no show, and a show that went, with Undo": async (page: Page) => {
+    await page.getByRole("navigation").getByRole("button", { name: /^Rome/ }).click();
+    await page.getByRole("button", { name: "Unfollow" }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+    await page.getByRole("button", { name: "Add a show" }).click();
+    await page.getByRole("textbox", { name: "Address of the show's feed" }).fill("bread.example");
+    await page.getByRole("button", { name: "Follow", exact: true }).click();
+    await expect(page.getByText("There's no show at that address.")).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(PODCASTS_APP)) {
+  test(`Podcasts, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const episode = { show: "s1", published: 1_796_376_600, length_s: 3600, position_s: 0, played: false, new: false };
+    await mountApp(page, "podcasts", {
+      replies: {
+        podcasts_state: A11Y_PODCASTS,
+        podcasts_list: {
+          about: { author: "Ana Baker", text: "Loaves for every day.", problem: "Its server hasn't answered lately." },
+          shows: ["s2"],
+          episodes: [
+            { ...episode, id: "rye", title: "All about rye" },
+            { ...episode, id: "oven", title: "A cold oven", new: true },
+          ],
+          total: 130,
+        },
+        podcasts_about: "Why rye is different.",
+        podcasts_follow: { err: "There's no show at that address." },
+      },
+    });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
 test("Viewer, a page of text with find and Show more: axe, high contrast, no motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const text = "Oven guide\n\nHeat the oven for 40 minutes before the first tray.\n\nLet the oven cool before you clean it.";

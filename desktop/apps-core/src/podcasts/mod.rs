@@ -16,6 +16,11 @@ use unicode_normalization::char::is_combining_mark;
 pub const MAX_XML_BYTES: usize = 64 << 20;
 /// The longest description kept, in characters.
 pub const MAX_TEXT: usize = 20_000;
+/// The most of a text with tags that is looked at, in bytes.
+const MAX_SOURCE: usize = 1 << 20;
+/// The most attributes of a tag, and names of namespaces in use at one place. `roxmltree` compares
+/// or copies all of them again and again.
+const MAX_NAMES: usize = 64;
 /// The longest title kept, in characters.
 pub const MAX_TITLE: usize = 500;
 
@@ -180,9 +185,12 @@ const STYLE_TAGS: &[&str] = &[
 ];
 
 fn plain(s: &str, only: Option<&[&str]>) -> String {
+    let s = &s[..s.floor_char_boundary(MAX_SOURCE)];
     let html = has_tags(s);
     let mut out = String::new();
     let mut rest = s;
+    // The next one, found once and not again for every "<" before it.
+    let mut close = s.find('>');
     while let Some(i) = rest.find('<').filter(|_| html) {
         push_text(&mut out, &rest[..i], true);
         rest = &rest[i..];
@@ -190,7 +198,11 @@ fn plain(s: &str, only: Option<&[&str]>) -> String {
             rest = after.find("-->").map_or("", |j| &after[j + 3..]);
             continue;
         }
-        let Some(end) = rest.find('>') else {
+        let here = s.len() - rest.len();
+        if close.is_some_and(|c| c < here) {
+            close = rest.find('>').map(|j| here + j);
+        }
+        let Some(end) = close.map(|c| c - here) else {
             push_text(&mut out, rest, true);
             rest = "";
             break;
@@ -413,7 +425,69 @@ fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
     (enc != UTF_16LE && enc != UTF_16BE).then_some(enc)
 }
 
+/// How many attributes a tag has, how many of them name a namespace, and where it ends.
+fn tag(s: &[u8]) -> Option<(usize, usize, usize)> {
+    let (mut values, mut names, mut i) = (0, 0, 0);
+    loop {
+        match s.get(i)? {
+            b'>' => return Some((values, names, i)),
+            q @ (b'"' | b'\'') => {
+                i += 1 + s[i + 1..].iter().position(|c| c == q)?;
+                values += 1;
+            }
+            b'x' if s[i..].starts_with(b"xmlns") => names += 1,
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Whether no tag has, or is inside, more than [`MAX_NAMES`]. What isn't XML is left to the parser.
+fn few_names(text: &str) -> bool {
+    let s = text.as_bytes();
+    let mut around = Vec::new();
+    let mut used = 0;
+    let mut i = 0;
+    while let Some(j) = s[i..].iter().position(|c| *c == b'<') {
+        i += j;
+        let skip = [
+            ("<!--", "-->"),
+            ("<![CDATA[", "]]>"),
+            ("<?", "?>"),
+            ("<!", ">"),
+            ("</", ">"),
+        ];
+        if let Some((start, end)) = skip.iter().find(|(p, _)| s[i..].starts_with(p.as_bytes())) {
+            if *start == "</" {
+                used -= around.pop().unwrap_or(0);
+            }
+            let after = i + start.len();
+            // Between characters: both ends are ASCII.
+            let Some(end_at) = text[after..].find(end) else {
+                return true;
+            };
+            i = after + end_at + end.len();
+            continue;
+        }
+        let Some((values, names, end)) = tag(&s[i..]) else {
+            return true;
+        };
+        if values > MAX_NAMES || used + names > MAX_NAMES {
+            return false;
+        }
+        if s[i + end - 1] != b'/' {
+            around.push(names);
+            used += names;
+        }
+        i += end + 1;
+    }
+    true
+}
+
 pub(crate) fn parse_xml(text: &str) -> Option<roxmltree::Document<'_>> {
+    if !few_names(text) {
+        return None;
+    }
     roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {

@@ -4,11 +4,12 @@
 //! answer fills it in. Refreshing a feed never loses where someone stopped, what they played or
 //! what they downloaded, also when the feed reorders, renames, changes its IDs or moves.
 
-use super::feed::{self, Audio, Feed, FeedEpisode};
+use super::feed::{self, Audio, Feed, FeedEpisode, FeedError};
 use super::refresh::{self, Answer, Response, State};
 use super::{fold, normalise_url, opml};
 use crate::drafts::{sync_dir, write_atomic};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -171,17 +172,81 @@ pub struct Hit {
     pub episode: Option<String>,
 }
 
+/// What a search found: shows by name, episodes newest first and without their descriptions.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub shows: Vec<Uuid>,
+    pub episodes: Vec<(Uuid, Episode)>,
+}
+
+/// A show without its episodes, for a list of all of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Brief {
+    pub id: Uuid,
+    pub url: String,
+    pub name: String,
+    pub image: Option<String>,
+    /// Its episodes in the "New" list.
+    pub new: usize,
+    pub downloads: usize,
+    /// The space its downloads take.
+    pub bytes: u64,
+    pub refresh: State,
+}
+
+impl Brief {
+    fn of(s: &Show) -> Brief {
+        let files = || s.episodes.iter().filter_map(|e| e.download.as_ref());
+        Brief {
+            id: s.id,
+            url: s.url.clone(),
+            name: s.name(),
+            image: s.image.clone(),
+            new: s.episodes.iter().filter(|e| e.new).count(),
+            downloads: files().count(),
+            bytes: files().map(|d| d.bytes).sum(),
+            refresh: s.refresh.clone(),
+        }
+    }
+}
+
 pub struct Library {
     root: PathBuf,
+    /// Kept in memory, so a question about every show doesn't read every episode again.
+    briefs: RefCell<HashMap<Uuid, Brief>>,
+    /// The shows in the bin by their addresses, once someone asked.
+    bin: RefCell<Option<HashMap<String, Uuid>>>,
+}
+
+fn without_scheme(url: &str) -> &str {
+    url.split_once("://").map_or(url, |(_, rest)| rest)
 }
 
 impl Library {
     pub fn open(root: &Path) -> io::Result<Library> {
         fs::create_dir_all(root.join("shows"))?;
         fs::create_dir_all(root.join("deleted"))?;
+        let mut briefs = HashMap::new();
+        each_json(&root.join("shows"), |s: Show| {
+            briefs.insert(s.id, Brief::of(&s));
+        })?;
         Ok(Library {
             root: root.to_path_buf(),
+            briefs: RefCell::new(briefs),
+            bin: RefCell::default(),
         })
+    }
+
+    /// The shows without their episodes, by name.
+    pub fn briefs(&self) -> Vec<Brief> {
+        let mut out: Vec<Brief> = self.briefs.borrow().values().cloned().collect();
+        out.sort_by_cached_key(|b| (fold(&b.name), b.id));
+        out
+    }
+
+    /// The shows where `f` holds, by name.
+    fn ids(&self, f: impl Fn(&Brief) -> bool) -> Vec<Uuid> {
+        self.briefs().into_iter().filter(f).map(|b| b.id).collect()
     }
 
     fn path(&self, id: Uuid) -> PathBuf {
@@ -195,12 +260,14 @@ impl Library {
     fn save(&self, show: &Show) -> Result<()> {
         let json = serde_json::to_vec_pretty(show).map_err(io::Error::other)?;
         write_atomic(&self.path(show.id), &json)?;
+        self.briefs.borrow_mut().insert(show.id, Brief::of(show));
         Ok(())
     }
 
     /// The shows, by name. A file that can't be read is left alone and not listed.
     pub fn shows(&self) -> io::Result<Vec<Show>> {
-        let mut out: Vec<Show> = read_dir_json(&self.root.join("shows"))?;
+        let mut out: Vec<Show> = Vec::new();
+        each_json(&self.root.join("shows"), |s| out.push(s))?;
         out.sort_by_cached_key(|s| (fold(&s.name()), s.id));
         Ok(out)
     }
@@ -220,19 +287,44 @@ impl Library {
         Ok(out)
     }
 
-    fn following(&self, url: &str) -> io::Result<Option<Uuid>> {
-        Ok(self
-            .shows()?
-            .into_iter()
-            .find(|s| s.url == url)
-            .map(|s| s.id))
+    /// The followed show at this address, in the form [`normalise_url`] gives.
+    pub fn following(&self, url: &str) -> Option<Uuid> {
+        let briefs = self.briefs.borrow();
+        briefs.values().find(|b| b.url == url).map(|b| b.id)
     }
 
-    /// Follows the show at `url`. It's due for a check at once.
+    /// The show from this address that is in the bin, with `http` or `https`.
+    fn binned(&self, url: &str) -> io::Result<Option<Uuid>> {
+        let mut bin = self.bin.borrow_mut();
+        if bin.is_none() {
+            let mut shows = Vec::new();
+            each_json(&self.root.join("deleted"), |s: Show| {
+                shows.push((s.url, s.id))
+            })?;
+            let since = |id: Uuid| {
+                fs::metadata(self.bin_path(id))
+                    .and_then(|m| m.modified())
+                    .ok()
+            };
+            // The last to go wins.
+            shows.sort_by_cached_key(|(_, id)| since(*id));
+            let by_url = |(url, id): (String, Uuid)| (without_scheme(&url).to_string(), id);
+            *bin = Some(shows.into_iter().map(by_url).collect());
+        }
+        let bin = bin.as_ref().and_then(|b| b.get(without_scheme(url)));
+        Ok(bin.copied())
+    }
+
+    /// Follows the show at `url`, with everything as it was if it is in the bin. A new one is due
+    /// for a check at once.
     pub fn follow(&self, url: &str, title_hint: Option<&str>, now: i64) -> Result<Uuid> {
         let url = normalise_url(url).ok_or(LibraryError::NotAUrl)?;
-        if let Some(id) = self.following(&url)? {
+        if let Some(id) = self.following(&url) {
             return Err(LibraryError::AlreadyFollowing(id));
+        }
+        if let Some(id) = self.binned(&url)? {
+            self.restore(id)?;
+            return Ok(id);
         }
         let show = Show {
             id: Uuid::new_v4(),
@@ -267,18 +359,19 @@ impl Library {
     }
 
     pub fn export_opml(&self) -> io::Result<String> {
-        let shows: Vec<(String, String)> = self
-            .shows()?
-            .into_iter()
-            .map(|s| (s.name(), s.url))
-            .collect();
+        let shows: Vec<(String, String)> =
+            self.briefs().into_iter().map(|b| (b.name, b.url)).collect();
         Ok(opml::write("Podcasts", &shows))
+    }
+
+    pub fn export_to(&self, file: &Path) -> io::Result<()> {
+        write_atomic(file, self.export_opml()?.as_bytes())
     }
 
     /// The shows to check now, the longest-waiting first.
     pub fn due(&self, now: i64) -> io::Result<Vec<Check>> {
-        let mut shows: Vec<Show> = self
-            .shows()?
+        let mut shows: Vec<Brief> = self
+            .briefs()
             .into_iter()
             .filter(|s| s.refresh.due(now))
             .collect();
@@ -295,8 +388,20 @@ impl Library {
 
     /// Takes in the answer to a [`Check`].
     pub fn refreshed(&self, id: Uuid, r: &Response, now: i64) -> Result<Refreshed> {
+        let feed = (r.status == 200).then(|| feed::read(r.body));
+        self.refreshed_with(id, r, feed, now)
+    }
+
+    /// [`Library::refreshed`] with the feed that was in the answer, read before.
+    pub fn refreshed_with(
+        &self,
+        id: Uuid,
+        r: &Response,
+        feed: Option<std::result::Result<Feed, FeedError>>,
+        now: i64,
+    ) -> Result<Refreshed> {
         let others: HashSet<String> = self
-            .shows()?
+            .briefs()
             .into_iter()
             .filter(|s| s.id != id)
             .map(|s| s.url)
@@ -320,8 +425,8 @@ impl Library {
                     return Ok(out);
                 }
                 Answer::Same => {}
-                Answer::Feed(bytes) => match feed::read(bytes) {
-                    Ok(feed) => {
+                Answer::Feed(_) => match feed {
+                    Some(Ok(feed)) => {
                         show.refresh.fed(r, now);
                         let (added, new) = merge(show, &feed, first, now);
                         out.added = added;
@@ -332,7 +437,7 @@ impl Library {
                             move_to(show, to, &others, &mut out);
                         }
                     }
-                    Err(_) => {
+                    _ => {
                         show.refresh.failed(now);
                         out.problem = Some(Problem::NotAFeed);
                         return Ok(out);
@@ -364,7 +469,7 @@ impl Library {
         })
     }
 
-    /// Where playing stopped. Within the last 5% or the last 10 seconds counts as played, and
+    /// Where playing stopped. With at most a minute and at most 5% left it counts as played, and
     /// the next play starts at the beginning. `duration` is what the player found, if it knows.
     pub fn set_position(
         &self,
@@ -381,7 +486,7 @@ impl Library {
             e.new = false;
             let near_end = e.duration.filter(|d| *d > 0).is_some_and(|d| {
                 let left = d.saturating_sub(secs);
-                left <= 10 || u64::from(left) * 20 <= u64::from(d)
+                left <= 60 && u64::from(left) * 20 <= u64::from(d)
             });
             if near_end {
                 e.played = true;
@@ -406,26 +511,31 @@ impl Library {
 
     /// The "New" list: newest first.
     pub fn new_episodes(&self) -> io::Result<Vec<(Uuid, Episode)>> {
-        let mut out: Vec<(Uuid, Episode)> = self
-            .shows()?
-            .into_iter()
-            .flat_map(|s| {
-                let id = s.id;
-                s.episodes
-                    .into_iter()
-                    .filter(|e| e.new)
-                    .map(move |e| (id, e))
-            })
-            .collect();
+        let mut out = self.episodes_where(|b| b.new > 0, |e| e.new);
         out.sort_by_key(|(_, e)| std::cmp::Reverse((e.published, e.first_seen)));
         Ok(out)
+    }
+
+    fn episodes_where(
+        &self,
+        show: impl Fn(&Brief) -> bool,
+        episode: impl Fn(&Episode) -> bool,
+    ) -> Vec<(Uuid, Episode)> {
+        let mut out = Vec::new();
+        for id in self.ids(show) {
+            // One that can't be read is left out, as in `shows`.
+            let Ok(s) = self.show(id) else { continue };
+            let some = s.episodes.into_iter().filter(|e| episode(e));
+            out.extend(some.map(|e| (id, e)));
+        }
+        out
     }
 
     /// Empties the "New" list, of one show or of all.
     pub fn clear_new(&self, show: Option<Uuid>) -> Result<()> {
         let ids: Vec<Uuid> = match show {
             Some(id) => vec![id],
-            None => self.shows()?.into_iter().map(|s| s.id).collect(),
+            None => self.ids(|b| b.new > 0),
         };
         for id in ids {
             self.change(id, |s| {
@@ -461,67 +571,67 @@ impl Library {
     ) -> io::Result<Vec<(Uuid, String, String)>> {
         let before = now - i64::from(keep_days) * 86_400;
         Ok(self
-            .shows()?
+            .episodes_where(|b| b.downloads > 0, |e| e.played)
             .into_iter()
-            .flat_map(|s| {
-                let id = s.id;
-                s.episodes.into_iter().filter_map(move |e| {
-                    let d = e.download.as_ref()?;
-                    (e.played && d.at <= before).then(|| (id, e.id.clone(), d.file.clone()))
-                })
+            .filter_map(|(id, e)| {
+                let d = e.download.filter(|d| d.at <= before)?;
+                Some((id, e.id, d.file))
             })
             .collect())
     }
 
     /// The space downloads take, in bytes.
     pub fn download_space(&self) -> io::Result<u64> {
-        Ok(self
-            .shows()?
-            .iter()
-            .flat_map(|s| &s.episodes)
-            .filter_map(|e| e.download.as_ref())
-            .map(|d| d.bytes)
-            .sum())
+        Ok(self.briefs.borrow().values().map(|b| b.bytes).sum())
     }
 
     /// Shows and episodes that have every word of `query` in their title, author or
     /// description, ignoring case and accents: shows first, then episodes, newest first.
     pub fn search(&self, query: &str) -> io::Result<Vec<Hit>> {
+        let found = self.find(query);
+        let shows = found.shows.into_iter().map(|id| (id, None));
+        let episodes = found.episodes.into_iter().map(|(id, e)| (id, Some(e.id)));
+        Ok(shows
+            .chain(episodes)
+            .map(|(show, episode)| Hit { show, episode })
+            .collect())
+    }
+
+    /// [`Library::search`], with the episodes themselves. At most [`MAX_HITS`] in all.
+    pub fn find(&self, query: &str) -> Found {
         let words: Vec<String> = fold(query).split(' ').map(str::to_string).collect();
+        let mut out = Found::default();
         if words.iter().all(|w| w.is_empty()) {
-            return Ok(Vec::new());
+            return out;
         }
         let matches = |text: String| {
             let t = fold(&text);
             words.iter().all(|w| t.contains(w.as_str()))
         };
-        let shows = self.shows()?;
-        let mut hits: Vec<Hit> = shows
-            .iter()
-            .filter(|s| matches(format!("{} {} {}", s.name(), s.author, s.description)))
-            .map(|s| Hit {
-                show: s.id,
-                episode: None,
-            })
-            .collect();
-        let mut eps: Vec<(Option<i64>, Hit)> = shows
-            .iter()
-            .flat_map(|s| s.episodes.iter().map(move |e| (s.id, e)))
-            .filter(|(_, e)| matches(format!("{} {}", e.title, e.description)))
-            .map(|(id, e)| {
-                (
-                    e.published,
-                    Hit {
-                        show: id,
-                        episode: Some(e.id.clone()),
-                    },
-                )
-            })
-            .collect();
-        eps.sort_by_key(|(p, _)| std::cmp::Reverse(*p));
-        hits.extend(eps.into_iter().map(|(_, h)| h));
-        hits.truncate(MAX_HITS);
-        Ok(hits)
+        // One show at a time: all of them together can be a lot of text.
+        for id in self.ids(|_| true) {
+            let Ok(show) = self.show(id) else { continue };
+            if matches(format!(
+                "{} {} {}",
+                show.name(),
+                show.author,
+                show.description
+            )) {
+                out.shows.push(id);
+            }
+            for mut e in show.episodes {
+                if matches(format!("{} {}", e.title, e.description)) {
+                    e.description = String::new();
+                    out.episodes.push((id, e));
+                }
+            }
+            out.episodes
+                .sort_by_key(|(_, e)| std::cmp::Reverse(e.published));
+            out.episodes.truncate(MAX_HITS);
+        }
+        out.shows.truncate(MAX_HITS);
+        out.episodes.truncate(MAX_HITS - out.shows.len());
+        out
     }
 
     /// Stops following a show. It waits in the bin for [`BIN_DAYS`], with its downloads.
@@ -532,6 +642,8 @@ impl Library {
         }
         let to = self.bin_path(id);
         fs::rename(&from, &to)?;
+        self.briefs.borrow_mut().remove(&id);
+        self.bin.take();
         // The bin's age is the file's time.
         fs::File::options()
             .write(true)
@@ -544,16 +656,23 @@ impl Library {
 
     /// Follows a show from the bin again, with everything as it was.
     pub fn restore(&self, id: Uuid) -> Result<()> {
+        if self.briefs.borrow().contains_key(&id) {
+            return Ok(());
+        }
         let from = self.bin_path(id);
         let bytes = fs::read(&from).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound => LibraryError::NoSuchShow,
             _ => LibraryError::Io(e),
         })?;
         let show: Show = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if let Some(other) = self.following(&show.url)? {
+        if let Some(other) = self.following(&show.url) {
             return Err(LibraryError::AlreadyFollowing(other));
         }
         fs::rename(&from, self.path(id))?;
+        self.briefs.borrow_mut().insert(id, Brief::of(&show));
+        if let Some(bin) = self.bin.borrow_mut().as_mut() {
+            bin.retain(|_, binned| *binned != id);
+        }
         sync_dir(&self.root.join("deleted"))?;
         sync_dir(&self.root.join("shows"))?;
         Ok(())
@@ -562,6 +681,7 @@ impl Library {
     /// Empties the bin of shows unfollowed more than [`BIN_DAYS`] ago. Returns their downloads,
     /// for the host to delete.
     pub fn purge_deleted(&self, now: SystemTime) -> io::Result<Vec<String>> {
+        self.bin.take();
         let limit = Duration::from_secs(BIN_DAYS * 86_400);
         let mut files = Vec::new();
         for entry in fs::read_dir(self.root.join("deleted"))? {
@@ -589,18 +709,17 @@ impl Library {
     }
 }
 
-fn read_dir_json<T: for<'de> Deserialize<'de>>(dir: &Path) -> io::Result<Vec<T>> {
-    let mut out = Vec::new();
+fn each_json<T: for<'de> Deserialize<'de>>(dir: &Path, mut f: impl FnMut(T)) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
         if let Ok(Ok(v)) = fs::read(&path).map(|b| serde_json::from_slice(&b)) {
-            out.push(v);
+            f(v);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn move_to(show: &mut Show, to: String, others: &HashSet<String>, out: &mut Refreshed) {
@@ -717,10 +836,17 @@ pub fn download_path(show: Uuid, e: &Episode) -> String {
         crc32fast::hash(e.id.as_bytes()),
         crc32fast::hash(e.audio.url.as_bytes())
     );
-    format!("{show}/{key}.{}", extension(&e.audio))
+    format!("{show}/{key}.{}", kind(&e.audio))
 }
 
-fn extension(a: &Audio) -> &'static str {
+/// The name of the small copy of a show's picture: another one when the picture has another
+/// address.
+pub fn picture_name(show: Uuid, image: &str) -> String {
+    format!("{show}-{:08x}.jpg", crc32fast::hash(image.as_bytes()))
+}
+
+/// What kind of recording it is, as the end of a file name.
+pub fn kind(a: &Audio) -> &'static str {
     const KNOWN: [&str; 12] = [
         "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav", "mp4", "m4v", "mov", "webm",
     ];
