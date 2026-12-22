@@ -1,0 +1,391 @@
+use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono_tz::Tz;
+use pikko_apps_core::calendar::*;
+use pikko_apps_core::ical::{read, write, write_deleted};
+use uuid::Uuid;
+
+fn sample(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/data/calendar/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
+    day(y, m, d).and_hms_opt(h, min, 0).unwrap()
+}
+
+fn find<'a>(events: &'a [Event], uid: &str) -> &'a Event {
+    events.iter().find(|e| e.uid == uid).unwrap_or_else(|| {
+        panic!(
+            "no {uid} in {:#?}",
+            events.iter().map(|e| &e.uid).collect::<Vec<_>>()
+        )
+    })
+}
+
+fn has_line(e: &Event, start: &str) -> bool {
+    e.extras.iter().any(|l| l.0.starts_with(start))
+}
+
+#[test]
+fn google_repeats_exceptions_and_a_moved_meeting() {
+    let r = read(&sample("google.ics"), 1);
+    assert_eq!(r.skipped, 0);
+    assert_eq!(r.name.as_deref(), Some("Work (made up)"));
+    let standup = find(&r.events, "standup-0001@example.com");
+    assert_eq!(standup.title, "Stand-up");
+    assert_eq!(standup.notes, "Bring:\n- the plan, and\n- questions");
+    assert_eq!(standup.location, "Room 4");
+    assert_eq!(
+        standup.when,
+        When::Timed {
+            start: at(2027, 3, 1, 9, 0),
+            end: at(2027, 3, 1, 9, 30),
+            zone: Zone::Named("Europe/Berlin".into())
+        }
+    );
+    let Repeat::Rule(rule) = &standup.repeat else {
+        panic!("{:?}", standup.repeat)
+    };
+    assert_eq!(rule.freq, Freq::Weekly);
+    assert_eq!(rule.by_day, [(None, Weekday::Mon), (None, Weekday::Wed)]);
+    // The EXDATE, the moved Monday, and the cancelled Wednesday (written in UTC).
+    assert_eq!(
+        standup.except,
+        [
+            at(2027, 3, 3, 9, 0),
+            at(2027, 3, 8, 9, 0),
+            at(2027, 3, 10, 9, 0)
+        ]
+    );
+    assert_eq!(standup.reminders, [10]);
+    assert_eq!(
+        standup.created,
+        Utc.with_ymd_and_hms(2026, 11, 20, 8, 0, 0)
+            .unwrap()
+            .timestamp()
+    );
+    assert!(has_line(standup, "ATTENDEE;CN=Ana Ruiz"));
+    // The moved Monday is an event of its own; the cancelled Wednesday isn't one at all.
+    let moved = find(&r.events, "standup-0001@example.com#20270308T090000");
+    assert_eq!(moved.title, "Stand-up (later)");
+    assert_eq!(moved.repeat, Repeat::Never);
+    assert_eq!(r.events.len(), 3);
+
+    let birthday = find(&r.events, "birthday-astrid@example.com");
+    assert_eq!(
+        birthday.when,
+        When::AllDay {
+            start: day(2027, 3, 14),
+            end: day(2027, 3, 15)
+        }
+    );
+    assert!(matches!(&birthday.repeat, Repeat::Rule(r) if r.freq == Freq::Yearly));
+}
+
+#[test]
+fn what_google_shows_in_the_first_half_of_march() {
+    let events = read(&sample("google.ics"), 1).events;
+    let berlin = chrono_tz::Europe::Berlin;
+    let mut titles: Vec<(NaiveDate, String)> = events
+        .iter()
+        .flat_map(|e| {
+            occurrences_of(
+                Uuid::nil(),
+                e,
+                Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2027, 3, 16, 0, 0, 0).unwrap(),
+                &berlin,
+            )
+        })
+        .map(|o| (o.instance.date(), o.title))
+        .collect();
+    titles.sort();
+    assert_eq!(
+        titles,
+        [
+            (day(2027, 3, 1), "Stand-up".to_string()),
+            (day(2027, 3, 8), "Stand-up (later)".to_string()),
+            (day(2027, 3, 14), "Astrid's birthday".to_string()),
+            (day(2027, 3, 15), "Stand-up".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn apple_last_friday_and_alarms_it_cannot_show() {
+    let r = read(&sample("apple.ics"), 1);
+    assert_eq!(r.events.len(), 3);
+    let club = find(&r.events, "9C0E2A66-0000-4000-8000-000000000001");
+    let Repeat::Rule(rule) = &club.repeat else {
+        panic!()
+    };
+    assert_eq!(rule.by_day, [(Some(-1), Weekday::Fri)]);
+    assert_eq!(club.reminders, [90]);
+    // An alarm at a fixed time and one after the end are kept as they were, with their lines.
+    assert!(has_line(club, "TRIGGER;VALUE=DATE-TIME:20270129T120000Z"));
+    assert!(has_line(club, "TRIGGER;RELATED=END:PT5M"));
+    assert_eq!(
+        club.extras.iter().filter(|l| l.0 == "BEGIN:VALARM").count(),
+        2
+    );
+    assert!(has_line(club, "X-APPLE-TRAVEL-ADVISORY-BEHAVIOR"));
+
+    let trip = find(&r.events, "9C0E2A66-0000-4000-8000-000000000002");
+    assert_eq!(
+        trip.when,
+        When::AllDay {
+            start: day(2027, 4, 10),
+            end: day(2027, 4, 13)
+        }
+    );
+    let run = find(&r.events, "9C0E2A66-0000-4000-8000-000000000003");
+    assert_eq!(
+        run.when,
+        When::Timed {
+            start: at(2027, 1, 15, 7, 0),
+            end: at(2027, 1, 15, 7, 45),
+            zone: Zone::Floating
+        }
+    );
+}
+
+#[test]
+fn outlook_windows_zones_and_a_rule_calendar_cannot_follow() {
+    let r = read(&sample("outlook.ics"), 1);
+    assert_eq!(r.events.len(), 4);
+    let zone = |uid: &str| match &find(&r.events, uid).when {
+        When::Timed { zone, .. } => zone.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        zone("040000008200E00074C5B7101A82E00800000000AAAA"),
+        Zone::Named("Europe/Berlin".into())
+    );
+    assert_eq!(
+        zone("040000008200E00074C5B7101A82E00800000000BBBB"),
+        Zone::Named("Asia/Dubai".into())
+    );
+    // A zone Outlook made up itself can't be known: the time follows the person.
+    assert_eq!(
+        zone("040000008200E00074C5B7101A82E00800000000DDDD"),
+        Zone::Floating
+    );
+    assert_eq!(
+        find(&r.events, "040000008200E00074C5B7101A82E00800000000BBBB").repeat,
+        Repeat::Unsupported("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1".into())
+    );
+    let planning = find(&r.events, "040000008200E00074C5B7101A82E00800000000AAAA");
+    assert_eq!(planning.title, "Planning");
+    assert!(!has_line(planning, "SUMMARY;LANGUAGE=en-us:Planning"));
+    let anniversary = find(&r.events, "040000008200E00074C5B7101A82E00800000000CCCC");
+    let Repeat::Rule(rule) = &anniversary.repeat else {
+        panic!()
+    };
+    assert_eq!(
+        (rule.by_month, rule.by_month_day.as_slice()),
+        (Some(3), &[14][..])
+    );
+}
+
+#[test]
+fn thunderbird_zone_names_with_a_prefix() {
+    let r = read(&sample("thunderbird.ics"), 1);
+    let e = &r.events[0];
+    assert_eq!(
+        e.when,
+        When::Timed {
+            start: at(2027, 11, 7, 1, 30),
+            end: at(2027, 11, 7, 2, 0),
+            zone: Zone::Named("America/New_York".into())
+        }
+    );
+}
+
+#[test]
+fn broken_events_are_skipped_and_counted() {
+    let r = read(&sample("broken.ics"), 1);
+    let titles: Vec<&str> = r.events.iter().map(|e| e.title.as_str()).collect();
+    // No start, ends before it starts, and cut off at the end of the file.
+    assert_eq!(titles, ["Good"]);
+    assert_eq!(r.skipped, 3);
+}
+
+#[test]
+fn not_a_calendar_reads_as_nothing() {
+    let r = read(b"just some text\nwith lines", 1);
+    assert!(r.events.is_empty() && r.skipped == 0);
+    let r = read(&[0xff, 0xfe, 0x00], 1);
+    assert!(r.events.is_empty());
+}
+
+#[test]
+fn every_sample_survives_writing_and_reading() {
+    for name in [
+        "google.ics",
+        "apple.ics",
+        "outlook.ics",
+        "thunderbird.ics",
+        "broken.ics",
+    ] {
+        let first = read(&sample(name), 1);
+        let text = write("Copy", &first.events);
+        let second = read(text.as_bytes(), 1);
+        assert_eq!(second.skipped, 0, "{name}:\n{text}");
+        assert_eq!(second.events, first.events, "{name}:\n{text}");
+        assert_eq!(second.name.as_deref(), Some("Copy"));
+    }
+}
+
+#[test]
+fn written_files_have_crlf_and_short_lines() {
+    let mut e = Event::new(
+        &"Ünïcødé title that goes on and on ".repeat(5),
+        When::AllDay {
+            start: day(2027, 1, 1),
+            end: day(2027, 1, 2),
+        },
+        0,
+    );
+    e.notes = "a;b,c\\d\ne".into();
+    let text = write("Mine", &[e.clone()]);
+    assert!(text.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
+    assert!(text.ends_with("END:VCALENDAR\r\n"));
+    assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
+    for line in text.split("\r\n") {
+        assert!(line.len() <= 75, "{} bytes: {line}", line.len());
+    }
+    assert!(text.contains("DTSTART;VALUE=DATE:20270101\r\n"));
+    assert_eq!(read(text.as_bytes(), 0).events, [e]);
+}
+
+#[test]
+fn times_are_written_in_their_own_form() {
+    let make = |zone: Zone| {
+        Event::new(
+            "x",
+            When::Timed {
+                start: at(2027, 1, 1, 9, 0),
+                end: at(2027, 1, 1, 10, 0),
+                zone,
+            },
+            0,
+        )
+    };
+    let text = write(
+        "x",
+        &[
+            make(Zone::Utc),
+            make(Zone::Named("Asia/Dubai".into())),
+            make(Zone::Floating),
+        ],
+    );
+    assert!(text.contains("DTSTART:20270101T090000Z\r\n"));
+    assert!(text.contains("DTSTART;TZID=Asia/Dubai:20270101T090000\r\n"));
+    assert!(text.contains("DTSTART:20270101T090000\r\n"));
+}
+
+#[test]
+fn reminders_are_written_as_alarms_before_the_start() {
+    let mut e = Event::new(
+        "x",
+        When::AllDay {
+            start: day(2027, 1, 1),
+            end: day(2027, 1, 2),
+        },
+        0,
+    );
+    e.reminders = vec![0, 90];
+    let text = write("x", &[e.clone()]);
+    assert!(text.contains("TRIGGER:PT0S\r\n"));
+    assert!(text.contains("TRIGGER:-PT90M\r\n"));
+    assert_eq!(read(text.as_bytes(), 0).events[0].reminders, [0, 90]);
+}
+
+#[test]
+fn a_deleted_event_remembers_its_calendar() {
+    let e = Event::new(
+        "x",
+        When::AllDay {
+            start: day(2027, 1, 1),
+            end: day(2027, 1, 2),
+        },
+        0,
+    );
+    let from = Uuid::new_v4();
+    let r = read(write_deleted(from, &e).as_bytes(), 0);
+    assert_eq!(r.from, Some(from.to_string()));
+    assert_eq!(r.events, [e]);
+}
+
+#[test]
+fn rules_are_written_back_as_they_mean() {
+    let mut rule = Rule::every(Freq::Monthly);
+    rule.interval = 2;
+    rule.until = Some(Until::Utc(
+        Utc.with_ymd_and_hms(2027, 12, 31, 23, 0, 0).unwrap(),
+    ));
+    rule.by_day = vec![(Some(-1), Weekday::Fri), (Some(2), Weekday::Tue)];
+    let mut e = Event::new(
+        "x",
+        When::AllDay {
+            start: day(2027, 1, 1),
+            end: day(2027, 1, 2),
+        },
+        0,
+    );
+    e.repeat = Repeat::Rule(rule);
+    let text = write("x", &[e.clone()]);
+    assert!(
+        text.contains("RRULE:FREQ=MONTHLY;INTERVAL=2;UNTIL=20271231T230000Z;BYDAY=-1FR,2TU\r\n"),
+        "{text}"
+    );
+    assert_eq!(read(text.as_bytes(), 0).events, [e]);
+}
+
+#[test]
+fn rules_that_are_kept_as_written() {
+    for rule in [
+        "FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO",
+        "FREQ=HOURLY",
+        "FREQ=WEEKLY;BYDAY=2MO",
+        "FREQ=DAILY;COUNT=3;UNTIL=20270101",
+        "FREQ=MONTHLY;BYDAY=MO;BYMONTHDAY=1",
+        "FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=MO,SU",
+        "FREQ=MONTHLY;BYDAY=1ⅯO",
+    ] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART:20270101T090000Z\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n"
+        );
+        let r = read(ics.as_bytes(), 0);
+        assert_eq!(
+            r.events[0].repeat,
+            Repeat::Unsupported(rule.into()),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn occurrences_of_an_imported_outlook_meeting_are_in_berlin_time() {
+    let events = read(&sample("outlook.ics"), 1).events;
+    let planning = find(&events, "040000008200E00074C5B7101A82E00800000000AAAA");
+    let o = occurrences_of(
+        Uuid::nil(),
+        planning,
+        Utc.with_ymd_and_hms(2027, 4, 1, 0, 0, 0).unwrap(),
+        Utc.with_ymd_and_hms(2027, 4, 2, 0, 0, 0).unwrap(),
+        &Tz::UTC,
+    );
+    // 14:00 in Berlin in summer time.
+    assert_eq!(
+        o[0].starts(&Tz::UTC),
+        Utc.with_ymd_and_hms(2027, 4, 1, 12, 0, 0).unwrap()
+    );
+}

@@ -1,0 +1,796 @@
+//! Calendar: events, how they repeat, and what is on in a stretch of time. The store keeps one
+//! `.ics` file per calendar (agent mode design, section 1.5); reading and writing them is in
+//! [`crate::ical`].
+//!
+//! Nothing here reads the clock: the time and the person's time zone are passed in, as Clock
+//! does. Times inside an event are wall-clock times in the event's own zone, so a weekly 9:00
+//! meeting stays at 9:00 when the clocks change.
+
+use crate::drafts::{sync_dir, write_atomic};
+use chrono::{
+    DateTime, Datelike, Days, LocalResult, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset,
+    TimeDelta, TimeZone, Utc, Weekday,
+};
+use chrono_tz::Tz;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+const BIN_DAYS: i64 = 30;
+/// A repeat is followed for at most this many steps (days, weeks, months or years), so a rule
+/// that never matches can't run forever. A daily event is followed for over 270 years.
+const MAX_STEPS: i64 = 100_000;
+/// The most occurrences one query returns.
+pub const MAX_OCCURRENCES: usize = 10_000;
+/// Reminders further ahead than this (four weeks) aren't kept.
+pub const MAX_REMINDER_MINUTES: i64 = 4 * 7 * 24 * 60;
+pub const MAX_TITLE: usize = 500;
+
+/// Where a time is on the clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Zone {
+    Utc,
+    /// An IANA name, such as `Europe/Berlin`.
+    Named(String),
+    /// The person's own zone, whatever it is when they look.
+    Floating,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum When {
+    /// Whole days; `end` is the day after the last one, as in iCalendar.
+    AllDay { start: NaiveDate, end: NaiveDate },
+    Timed {
+        start: NaiveDateTime,
+        end: NaiveDateTime,
+        zone: Zone,
+    },
+}
+
+impl When {
+    fn start_local(&self) -> NaiveDateTime {
+        match self {
+            When::AllDay { start, .. } => start.and_time(NaiveTime::MIN),
+            When::Timed { start, .. } => *start,
+        }
+    }
+
+    fn length(&self) -> TimeDelta {
+        match self {
+            When::AllDay { start, end } => *end - *start,
+            When::Timed { start, end, .. } => *end - *start,
+        }
+    }
+
+    /// The end is before the start (an empty event, start equal to end, is fine for times;
+    /// an all-day event has at least one day).
+    pub fn is_backwards(&self) -> bool {
+        match self {
+            When::AllDay { start, end } => end <= start,
+            When::Timed { start, end, .. } => end < start,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Until {
+    Date(NaiveDate),
+    /// In the event's own zone.
+    Local(NaiveDateTime),
+    Utc(DateTime<Utc>),
+}
+
+/// The part of RFC 5545's RRULE that Calendar follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rule {
+    pub freq: Freq,
+    pub interval: u32,
+    pub count: Option<u32>,
+    pub until: Option<Until>,
+    /// A weekday, with which one in the month or year: `Some(2)` is the second, `Some(-1)` the
+    /// last. Monthly and yearly rules only; daily and weekly ones take bare days.
+    pub by_day: Vec<(Option<i8>, Weekday)>,
+    pub by_month_day: Vec<i8>,
+    /// Yearly rules only.
+    pub by_month: Option<u32>,
+}
+
+impl Rule {
+    pub fn every(freq: Freq) -> Rule {
+        Rule {
+            freq,
+            interval: 1,
+            count: None,
+            until: None,
+            by_day: Vec::new(),
+            by_month_day: Vec::new(),
+            by_month: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repeat {
+    Never,
+    Rule(Rule),
+    /// A rule Calendar can't follow, kept as written (`FREQ=...`). The event shows once.
+    Unsupported(String),
+}
+
+/// A line of the file that Calendar doesn't use, kept so that saving gives it back. Folded
+/// lines are joined; it's written folded again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Event {
+    /// The iCalendar UID. Unique in a calendar.
+    pub uid: String,
+    pub title: String,
+    pub when: When,
+    pub location: String,
+    pub notes: String,
+    pub repeat: Repeat,
+    /// Start times of repeats that were taken out, in the event's own zone.
+    pub except: Vec<NaiveDateTime>,
+    /// Minutes before the start. `0` is at the start.
+    pub reminders: Vec<i64>,
+    /// Unix seconds.
+    pub created: i64,
+    pub updated: i64,
+    /// Lines and parts (alarms Calendar can't show, attendees, ...) kept as they were.
+    pub extras: Vec<Line>,
+}
+
+impl Event {
+    pub fn new(title: &str, when: When, now: i64) -> Event {
+        Event {
+            uid: format!("{}@plutos", Uuid::new_v4()),
+            title: title.to_string(),
+            when,
+            location: String::new(),
+            notes: String::new(),
+            repeat: Repeat::Never,
+            except: Vec::new(),
+            reminders: Vec::new(),
+            created: now,
+            updated: now,
+            extras: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Span {
+    AllDay {
+        start: NaiveDate,
+        end: NaiveDate,
+    },
+    Timed {
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    },
+}
+
+/// One time an event is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Occurrence {
+    pub calendar: Uuid,
+    pub uid: String,
+    pub title: String,
+    pub span: Span,
+    /// The start in the event's own zone: which repeat this is.
+    pub instance: NaiveDateTime,
+    pub repeats: bool,
+    /// The event repeats in a way Calendar can't follow; this is its first time only.
+    pub repeat_unknown: bool,
+}
+
+impl Occurrence {
+    /// When it starts, for sorting and reminders. All-day events start at midnight in `zone`.
+    pub fn starts(&self, zone: &Tz) -> DateTime<Utc> {
+        match &self.span {
+            Span::AllDay { start, .. } => to_utc(zone, start.and_time(NaiveTime::MIN)),
+            Span::Timed { start, .. } => *start,
+        }
+    }
+
+    fn ends(&self, zone: &Tz) -> DateTime<Utc> {
+        match &self.span {
+            Span::AllDay { end, .. } => to_utc(zone, end.and_time(NaiveTime::MIN)),
+            Span::Timed { end, .. } => *end,
+        }
+    }
+}
+
+/// A wall-clock time in `zone` as an instant. A time the clocks skipped (spring forward) is
+/// read with the offset from before the change, as RFC 5545 says, so 02:30 on the night the
+/// clocks go from 02:00 to 03:00 is 03:30; a time they passed twice (fall back) is the first.
+pub fn to_utc<Z: TimeZone>(zone: &Z, t: NaiveDateTime) -> DateTime<Utc> {
+    match zone.from_local_datetime(&t) {
+        LocalResult::Single(d) | LocalResult::Ambiguous(d, _) => d.with_timezone(&Utc),
+        LocalResult::None => {
+            let before = (1..=6).find_map(|h| {
+                zone.offset_from_local_datetime(&(t - TimeDelta::hours(h)))
+                    .single()
+            });
+            let offset = before.map_or(0, |o| o.fix().local_minus_utc() as i64);
+            Utc.from_utc_datetime(&(t - TimeDelta::seconds(offset)))
+        }
+    }
+}
+
+/// A named zone, if it's one chrono-tz knows; else the person's.
+fn zone_of(zone: &Zone, person: &Tz) -> Tz {
+    match zone {
+        Zone::Utc => Tz::UTC,
+        Zone::Named(name) => name.parse().unwrap_or(*person),
+        Zone::Floating => *person,
+    }
+}
+
+fn days_in_month(y: i32, m: u32) -> u32 {
+    let first = NaiveDate::from_ymd_opt(y, m, 1).expect("month 1..=12");
+    let next = first + Months::new(1);
+    (next - first).num_days() as u32
+}
+
+/// The days of month `m` of year `y` that `rule` picks, in order. With nothing to pick by, the
+/// day of the month the event started on (and none, when the month is too short).
+fn days_in(rule: &Rule, y: i32, m: u32, start_day: u32) -> Vec<u32> {
+    let dim = days_in_month(y, m);
+    let mut out: Vec<u32> = Vec::new();
+    for &d in &rule.by_month_day {
+        let day = if d > 0 {
+            d as i64
+        } else {
+            dim as i64 + d as i64 + 1
+        };
+        if (1..=dim as i64).contains(&day) {
+            out.push(day as u32);
+        }
+    }
+    for &(which, wd) in &rule.by_day {
+        let all: Vec<u32> = (1..=dim)
+            .filter(|&d| NaiveDate::from_ymd_opt(y, m, d).is_some_and(|date| date.weekday() == wd))
+            .collect();
+        match which {
+            None => out.extend(all),
+            Some(n) if n > 0 => out.extend(all.get(n as usize - 1)),
+            Some(n) => out.extend(
+                all.len()
+                    .checked_sub(n.unsigned_abs() as usize)
+                    .map(|i| all[i]),
+            ),
+        }
+    }
+    if rule.by_month_day.is_empty() && rule.by_day.is_empty() && start_day <= dim {
+        out.push(start_day);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The starts that period `k` of `rule` gives, for an event that first starts at `first`.
+fn period(rule: &Rule, first: NaiveDateTime, k: i64) -> Vec<NaiveDateTime> {
+    let step = k * rule.interval as i64;
+    let date = first.date();
+    let time = first.time();
+    let at = |d: NaiveDate| d.and_time(time);
+    match rule.freq {
+        Freq::Daily => {
+            let Some(d) = date.checked_add_days(Days::new(step as u64)) else {
+                return vec![];
+            };
+            let ok = rule.by_day.is_empty() || rule.by_day.iter().any(|(_, wd)| *wd == d.weekday());
+            if ok { vec![at(d)] } else { vec![] }
+        }
+        Freq::Weekly => {
+            let monday = date - Days::new(date.weekday().num_days_from_monday() as u64);
+            let Some(week) = monday.checked_add_days(Days::new(7 * step as u64)) else {
+                return vec![];
+            };
+            let mut days: Vec<u32> = if rule.by_day.is_empty() {
+                vec![date.weekday().num_days_from_monday()]
+            } else {
+                rule.by_day
+                    .iter()
+                    .map(|(_, wd)| wd.num_days_from_monday())
+                    .collect()
+            };
+            days.sort_unstable();
+            days.dedup();
+            days.into_iter()
+                .map(|d| at(week + Days::new(d as u64)))
+                .collect()
+        }
+        Freq::Monthly => {
+            let Some(month) = date
+                .with_day(1)
+                .and_then(|d| d.checked_add_months(Months::new(step as u32)))
+            else {
+                return vec![];
+            };
+            days_in(rule, month.year(), month.month(), date.day())
+                .into_iter()
+                .filter_map(|d| month.with_day(d).map(at))
+                .collect()
+        }
+        Freq::Yearly => {
+            let y = date.year() + step as i32;
+            let m = rule.by_month.unwrap_or(date.month());
+            if NaiveDate::from_ymd_opt(y, m, 1).is_none() {
+                return vec![];
+            }
+            days_in(rule, y, m, date.day())
+                .into_iter()
+                .filter_map(|d| NaiveDate::from_ymd_opt(y, m, d).map(at))
+                .collect()
+        }
+    }
+}
+
+/// The starts of `event`, in its own zone, up to and including `last`, before the excepted
+/// ones are taken out. The first start always counts, as RFC 5545 says, and so does every
+/// excepted one towards COUNT.
+fn starts(event: &Event, last: NaiveDateTime, person: &Tz) -> Vec<NaiveDateTime> {
+    let first = event.when.start_local();
+    let Repeat::Rule(rule) = &event.repeat else {
+        return if first <= last { vec![first] } else { vec![] };
+    };
+    let zone = match &event.when {
+        When::Timed { zone, .. } => zone_of(zone, person),
+        When::AllDay { .. } => *person,
+    };
+    let within_until = |t: NaiveDateTime| match &rule.until {
+        None => true,
+        Some(Until::Date(d)) => t.date() <= *d,
+        Some(Until::Local(u)) => t <= *u,
+        Some(Until::Utc(u)) => to_utc(&zone, t) <= *u,
+    };
+    let mut out = vec![first];
+    let limit = rule.count.map(|c| c as usize).unwrap_or(usize::MAX);
+    'periods: for k in 0..MAX_STEPS {
+        for t in period(rule, first, k) {
+            if t <= first {
+                continue;
+            }
+            if out.len() >= limit || !within_until(t) || t > last {
+                break 'periods;
+            }
+            out.push(t);
+            if out.len() > MAX_OCCURRENCES * 10 {
+                break 'periods;
+            }
+        }
+    }
+    if out.len() > limit {
+        out.truncate(limit);
+    }
+    out
+}
+
+/// Every time `event` (in calendar `calendar`) is on that overlaps `from..to`, in order.
+pub fn occurrences_of(
+    calendar: Uuid,
+    event: &Event,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    person: &Tz,
+) -> Vec<Occurrence> {
+    let length = event.when.length();
+    let zone = match &event.when {
+        When::Timed { zone, .. } => zone_of(zone, person),
+        When::AllDay { .. } => *person,
+    };
+    // A day either side covers any offset between the zones.
+    let last = to.with_timezone(&zone).naive_local() + TimeDelta::days(1);
+    let repeats = matches!(event.repeat, Repeat::Rule(_));
+    let mut out = Vec::new();
+    for start in starts(event, last, person) {
+        if event.except.contains(&start) {
+            continue;
+        }
+        let span = match &event.when {
+            When::AllDay { .. } => Span::AllDay {
+                start: start.date(),
+                end: start.date() + length,
+            },
+            When::Timed { .. } => Span::Timed {
+                start: to_utc(&zone, start),
+                end: to_utc(&zone, start + length),
+            },
+        };
+        let o = Occurrence {
+            calendar,
+            uid: event.uid.clone(),
+            title: event.title.clone(),
+            span,
+            instance: start,
+            repeats,
+            repeat_unknown: matches!(event.repeat, Repeat::Unsupported(_)),
+        };
+        // Overlaps: starts before the end of the range, and ends after its start (an event
+        // with no length counts when it starts inside).
+        let (s, e) = (o.starts(person), o.ends(person));
+        if s < to && (e > from || (s == e && s >= from)) {
+            out.push(o);
+        }
+    }
+    out
+}
+
+/// A reminder to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub at: DateTime<Utc>,
+    pub minutes_before: i64,
+    pub occurrence: Occurrence,
+}
+
+/// Reminders that fall after `after` and up to `until`, in order. The caller keeps `after`
+/// (the last time it looked) on disk, so reminders missed while the computer was off show
+/// when it's back.
+pub fn reminders_due(
+    events: &[(Uuid, Event)],
+    after: DateTime<Utc>,
+    until: DateTime<Utc>,
+    person: &Tz,
+) -> Vec<Due> {
+    let mut out = Vec::new();
+    for (cal, ev) in events {
+        if ev.reminders.is_empty() {
+            continue;
+        }
+        let lead = ev.reminders.iter().copied().max().unwrap_or(0).max(0);
+        let to = until + TimeDelta::minutes(lead) + TimeDelta::seconds(1);
+        for o in occurrences_of(*cal, ev, after, to, person) {
+            let start = o.starts(person);
+            for &m in &ev.reminders {
+                let at = start - TimeDelta::minutes(m);
+                if at > after && at <= until {
+                    out.push(Due {
+                        at,
+                        minutes_before: m,
+                        occurrence: o.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        a.at.cmp(&b.at)
+            .then(a.occurrence.uid.cmp(&b.occurrence.uid))
+    });
+    out
+}
+
+#[derive(Debug)]
+pub enum CalendarError {
+    /// The end is before the start.
+    Backwards,
+    TitleTooLong,
+    ReminderTooEarly,
+    /// No event with this UID in this calendar, or already one when adding.
+    NoSuchEvent,
+    AlreadyThere,
+    NoSuchCalendar,
+    Io(io::Error),
+}
+
+impl From<io::Error> for CalendarError {
+    fn from(e: io::Error) -> Self {
+        CalendarError::Io(e)
+    }
+}
+
+impl std::fmt::Display for CalendarError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CalendarError::Backwards => write!(f, "The end is before the start."),
+            CalendarError::TitleTooLong => write!(f, "The title is too long."),
+            CalendarError::ReminderTooEarly => {
+                write!(f, "A reminder can be at most four weeks before.")
+            }
+            CalendarError::NoSuchEvent => write!(f, "That event isn't there any more."),
+            CalendarError::AlreadyThere => write!(f, "That event is there already."),
+            CalendarError::NoSuchCalendar => write!(f, "That calendar isn't there any more."),
+            CalendarError::Io(e) => write!(f, "Could not save the calendar: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CalendarError {}
+
+fn check(e: &Event) -> Result<(), CalendarError> {
+    if e.when.is_backwards() {
+        return Err(CalendarError::Backwards);
+    }
+    if e.title.chars().count() > MAX_TITLE {
+        return Err(CalendarError::TitleTooLong);
+    }
+    if e.reminders
+        .iter()
+        .any(|&m| !(0..=MAX_REMINDER_MINUTES).contains(&m))
+    {
+        return Err(CalendarError::ReminderTooEarly);
+    }
+    Ok(())
+}
+
+/// A calendar file's name and events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Calendar {
+    pub id: Uuid,
+    pub name: String,
+    pub events: Vec<Event>,
+}
+
+/// What an import did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    pub added: usize,
+    /// Events with a UID the calendar has already, left as they are.
+    pub already: usize,
+    /// Events that couldn't be read.
+    pub skipped: usize,
+}
+
+/// `<root>/calendars/<id>.ics`, one per calendar, and `<root>/deleted/` for the bin.
+pub struct CalendarStore {
+    root: PathBuf,
+}
+
+impl CalendarStore {
+    /// Opens the store, making a "Personal" calendar when there's none.
+    pub fn open(root: &Path) -> io::Result<CalendarStore> {
+        fs::create_dir_all(root.join("calendars"))?;
+        fs::create_dir_all(root.join("deleted"))?;
+        let s = CalendarStore {
+            root: root.to_path_buf(),
+        };
+        if s.ids()?.is_empty() {
+            s.add_calendar("Personal")?;
+        }
+        Ok(s)
+    }
+
+    fn path(&self, id: Uuid) -> PathBuf {
+        self.root.join("calendars").join(format!("{id}.ics"))
+    }
+
+    fn ids(&self) -> io::Result<Vec<Uuid>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(self.root.join("calendars"))?.flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "ics")
+                && let Some(id) = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.parse::<Uuid>().ok())
+            {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every calendar, by name.
+    pub fn calendars(&self) -> io::Result<Vec<Calendar>> {
+        let mut out = Vec::new();
+        for id in self.ids()? {
+            out.push(self.calendar(id)?);
+        }
+        out.sort_by_cached_key(|c| (c.name.to_lowercase(), c.id));
+        Ok(out)
+    }
+
+    pub fn calendar(&self, id: Uuid) -> io::Result<Calendar> {
+        let bytes = fs::read(self.path(id))?;
+        let read = crate::ical::read(&bytes, 0);
+        Ok(Calendar {
+            id,
+            name: read.name.unwrap_or_default(),
+            events: read.events,
+        })
+    }
+
+    fn write(&self, c: &Calendar) -> io::Result<()> {
+        write_atomic(
+            &self.path(c.id),
+            crate::ical::write(&c.name, &c.events).as_bytes(),
+        )
+    }
+
+    pub fn add_calendar(&self, name: &str) -> io::Result<Uuid> {
+        let c = Calendar {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            events: Vec::new(),
+        };
+        self.write(&c)?;
+        Ok(c.id)
+    }
+
+    pub fn rename_calendar(&self, id: Uuid, name: &str) -> Result<(), CalendarError> {
+        let mut c = self.existing(id)?;
+        c.name = name.to_string();
+        Ok(self.write(&c)?)
+    }
+
+    fn existing(&self, id: Uuid) -> Result<Calendar, CalendarError> {
+        self.calendar(id).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => CalendarError::NoSuchCalendar,
+            _ => CalendarError::Io(e),
+        })
+    }
+
+    pub fn add(&self, calendar: Uuid, event: &Event) -> Result<(), CalendarError> {
+        check(event)?;
+        let mut c = self.existing(calendar)?;
+        if c.events.iter().any(|e| e.uid == event.uid) {
+            return Err(CalendarError::AlreadyThere);
+        }
+        c.events.push(event.clone());
+        Ok(self.write(&c)?)
+    }
+
+    /// Replaces the event with the same UID.
+    pub fn change(&self, calendar: Uuid, event: &Event) -> Result<(), CalendarError> {
+        check(event)?;
+        let mut c = self.existing(calendar)?;
+        let slot = c
+            .events
+            .iter_mut()
+            .find(|e| e.uid == event.uid)
+            .ok_or(CalendarError::NoSuchEvent)?;
+        *slot = event.clone();
+        Ok(self.write(&c)?)
+    }
+
+    /// Takes the event out and keeps it in the bin for 30 days, with the calendar it was in.
+    pub fn delete(&self, calendar: Uuid, uid: &str) -> Result<(), CalendarError> {
+        let mut c = self.existing(calendar)?;
+        let i = c
+            .events
+            .iter()
+            .position(|e| e.uid == uid)
+            .ok_or(CalendarError::NoSuchEvent)?;
+        let event = c.events.remove(i);
+        let bin = self
+            .root
+            .join("deleted")
+            .join(format!("{}.ics", Uuid::new_v4()));
+        write_atomic(
+            &bin,
+            crate::ical::write_deleted(calendar, &event).as_bytes(),
+        )?;
+        self.write(&c)?;
+        sync_dir(&self.root.join("deleted"))?;
+        Ok(())
+    }
+
+    /// Puts a deleted event back in the calendar it came from, or in the first calendar when
+    /// that one is gone. Returns the calendar.
+    pub fn restore(&self, uid: &str) -> Result<Uuid, CalendarError> {
+        for e in fs::read_dir(self.root.join("deleted"))?.flatten() {
+            let Ok(bytes) = fs::read(e.path()) else {
+                continue;
+            };
+            let read = crate::ical::read(&bytes, 0);
+            let from = read.from.and_then(|f| f.parse::<Uuid>().ok());
+            let Some(event) = read.events.into_iter().find(|ev| ev.uid == uid) else {
+                continue;
+            };
+            let target = match from {
+                Some(id) if self.path(id).exists() => id,
+                _ => *self.ids()?.first().ok_or(CalendarError::NoSuchCalendar)?,
+            };
+            self.add(target, &event)?;
+            fs::remove_file(e.path())?;
+            sync_dir(&self.root.join("deleted"))?;
+            return Ok(target);
+        }
+        Err(CalendarError::NoSuchEvent)
+    }
+
+    /// Removes bin entries deleted more than 30 days before `now`. Returns how many.
+    pub fn purge_deleted(&self, now: i64) -> usize {
+        let Ok(rd) = fs::read_dir(self.root.join("deleted")) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in rd.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|d| now - d.as_secs() as i64 > BIN_DAYS * 86_400);
+            if old && fs::remove_file(e.path()).is_ok() {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Adds the events of an `.ics` file to `calendar`. Events it has already (by UID) are left
+    /// as they are, so importing the same file twice adds nothing.
+    pub fn import_ics(
+        &self,
+        calendar: Uuid,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<Imported, CalendarError> {
+        let read = crate::ical::read(bytes, now);
+        let mut c = self.existing(calendar)?;
+        let mut done = Imported {
+            added: 0,
+            already: 0,
+            skipped: read.skipped,
+        };
+        for ev in read.events {
+            if c.events.iter().any(|e| e.uid == ev.uid) {
+                done.already += 1;
+            } else if check(&ev).is_err() {
+                done.skipped += 1;
+            } else {
+                c.events.push(ev);
+                done.added += 1;
+            }
+        }
+        self.write(&c)?;
+        Ok(done)
+    }
+
+    pub fn export_ics(&self, calendar: Uuid) -> Result<String, CalendarError> {
+        let c = self.existing(calendar)?;
+        Ok(crate::ical::write(&c.name, &c.events))
+    }
+
+    /// Everything on in `from..to`, in every calendar, by start time.
+    pub fn occurrences(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        person: &Tz,
+    ) -> io::Result<Vec<Occurrence>> {
+        let mut out = Vec::new();
+        for c in self.calendars()? {
+            for ev in &c.events {
+                out.extend(occurrences_of(c.id, ev, from, to, person));
+            }
+        }
+        out.sort_by(|a, b| {
+            a.starts(person)
+                .cmp(&b.starts(person))
+                .then_with(|| a.title.cmp(&b.title))
+        });
+        out.truncate(MAX_OCCURRENCES);
+        Ok(out)
+    }
+
+    /// See [`reminders_due`].
+    pub fn reminders_due(
+        &self,
+        after: DateTime<Utc>,
+        until: DateTime<Utc>,
+        person: &Tz,
+    ) -> io::Result<Vec<Due>> {
+        let mut all = Vec::new();
+        for c in self.calendars()? {
+            all.extend(c.events.into_iter().map(|e| (c.id, e)));
+        }
+        Ok(reminders_due(&all, after, until, person))
+    }
+}

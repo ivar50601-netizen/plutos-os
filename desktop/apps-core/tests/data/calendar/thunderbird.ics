@@ -1,0 +1,10 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Mozilla.org/NONSGML Mozilla Calendar V1.1//EN
+BEGIN:VEVENT
+UID:tb-1@example.org
+DTSTART;TZID=/mozilla.org/20050126_1/America/New_York:20271107T013000
+DTEND;TZID=/mozilla.org/20050126_1/America/New_York:20271107T020000
+SUMMARY:Night shift hand-over
+END:VEVENT
+END:VCALENDAR
