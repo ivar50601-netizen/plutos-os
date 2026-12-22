@@ -1,0 +1,934 @@
+use pikko_apps_core::podcasts::feed::{self, FeedError, parse_duration};
+use pikko_apps_core::podcasts::library::*;
+use pikko_apps_core::podcasts::opml;
+use pikko_apps_core::podcasts::refresh::{
+    self, AFTER_FAILURE, AT_MOST, Answer, EVERY, Response, State,
+};
+use pikko_apps_core::podcasts::{normalise_url, parse_date, plain_line, plain_text};
+use std::time::{Duration, SystemTime};
+use tempfile::tempdir;
+
+fn sample(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/tests/data/podcasts/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// Tue, 08 Jun 2027 06:00:00 GMT, when episode 3 came out.
+const EP3: i64 = 1_812_434_400;
+const DAY: i64 = 86_400;
+
+// Feeds
+
+#[test]
+fn a_hosted_rss_feed() {
+    let f = feed::read(&sample("hosted.xml")).unwrap();
+    assert_eq!(f.title, "Garden Talk (made up)");
+    assert_eq!(f.author, "Ana & Ben");
+    assert_eq!(
+        f.description,
+        "Two friends talk about small gardens.\n\nEvery week & sometimes more."
+    );
+    assert_eq!(
+        f.image.as_deref(),
+        Some("https://cdn.example.com/garden/cover.jpg")
+    );
+    assert_eq!(
+        f.link.as_deref(),
+        Some("https://podcast.example.com/garden")
+    );
+    assert_eq!(f.min_interval, Some(3600));
+    assert_eq!((f.new_url, f.complete), (None, false));
+    // A post without audio, a hidden episode, and the same ID twice.
+    assert_eq!(f.skipped, 3);
+    let ids: Vec<&str> = f.episodes.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "garden-0003",
+            "garden-0002",
+            "https://cdn.example.com/garden/ep1.mp3"
+        ]
+    );
+
+    let e3 = &f.episodes[0];
+    assert_eq!(e3.title, "Ep. 3: Tomatoes & patience");
+    assert_eq!(
+        e3.description,
+        "We grow tomatoes on a balcony.\n\n• Pots\n• Sun\n\nLinks: our site — thanks!"
+    );
+    assert_eq!(e3.published, Some(EP3));
+    assert_eq!(
+        e3.audio.url,
+        "https://cdn.example.com/garden/ep3.mp3?source=feed"
+    );
+    assert_eq!(e3.audio.bytes, Some(24_000_000));
+    assert_eq!(e3.audio.mime.as_deref(), Some("audio/mpeg"));
+    assert_eq!(
+        (e3.duration, e3.season, e3.number),
+        (Some(2467), Some(1), Some(3))
+    );
+
+    let e2 = &f.episodes[1];
+    assert_eq!(
+        e2.description,
+        "Plain text,\nwith its own lines.\n\nAnd a paragraph."
+    );
+    assert_eq!((e2.audio.bytes, e2.duration), (None, Some(2400)));
+    assert_eq!(e2.published, Some(EP3 - 7 * DAY));
+
+    // A two-digit year, no seconds, a zone name and the wrong weekday.
+    let e1 = &f.episodes[2];
+    assert_eq!(e1.published, Some(1_811_242_800));
+    assert_eq!(e1.duration, Some(2300));
+}
+
+#[test]
+fn a_feed_that_moved_and_finished() {
+    let f = feed::read(&sample("moved.xml")).unwrap();
+    assert_eq!(
+        f.new_url.as_deref(),
+        Some("https://new.example.org/garden/feed")
+    );
+    assert!(f.complete);
+    // Twice a day.
+    assert_eq!(f.min_interval, Some(12 * 3600));
+}
+
+#[test]
+fn an_atom_feed() {
+    let f = feed::read(&sample("atom.xml")).unwrap();
+    assert_eq!(f.title, "Night Sky Notes (made up)");
+    assert_eq!(f.author, "Observatory Club");
+    assert_eq!(f.description, "What to look for this month.");
+    assert_eq!(f.link.as_deref(), Some("https://sky.example.net/"));
+    assert_eq!(f.image.as_deref(), Some("https://sky.example.net/logo.png"));
+    assert_eq!((f.episodes.len(), f.skipped), (1, 1));
+    let e = &f.episodes[0];
+    assert_eq!(e.id, "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a");
+    assert_eq!(e.published, Some(1_811_953_802));
+    assert_eq!(e.duration, Some(3723));
+    assert_eq!(e.description, "Three bright stars.");
+    assert_eq!(e.audio.mime.as_deref(), Some("audio/opus"));
+    assert_eq!(e.link.as_deref(), Some("https://sky.example.net/june"));
+}
+
+#[test]
+fn feeds_in_other_encodings_and_old_ones_with_a_doctype() {
+    let f = feed::read(&sample("latin1.xml")).unwrap();
+    assert_eq!(f.title, "Café Klänge (made up)");
+    assert_eq!(f.episodes[0].title, "Épisode un");
+    let f = feed::read(&sample("old.xml")).unwrap();
+    assert_eq!(f.title, "Old Radio Hour (made up)");
+    assert_eq!(f.episodes[0].id, "http://old.example.com/1.mp3");
+    assert_eq!(
+        f.episodes[0].link.as_deref(),
+        Some("http://old.example.com/1")
+    );
+    // UTF-16 with a byte order mark.
+    let text = "<?xml version=\"1.0\" encoding=\"UTF-16\"?><rss><channel><title>Ünï</title></channel></rss>";
+    let mut bytes = vec![0xff, 0xfe];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    assert_eq!(feed::read(&bytes).unwrap().title, "Ünï");
+}
+
+#[test]
+fn a_long_start_never_cuts_a_character_in_two() {
+    // Byte 4,096 is in the middle of an "é".
+    let mut x = String::from("<?xml version=\"1.0\"?><!-- ");
+    x.push_str(&"a".repeat(4095 - x.len()));
+    x.push_str(&"é".repeat(10));
+    x.push_str(" --><rss><channel><title>Long</title></channel></rss>");
+    assert!(!x.is_char_boundary(4096));
+    assert_eq!(feed::read(x.as_bytes()).unwrap().title, "Long");
+}
+
+#[test]
+fn what_isnt_a_feed_is_refused() {
+    assert_eq!(
+        feed::read(&sample("not-a-feed.html")),
+        Err(FeedError::NotAFeed)
+    );
+    assert_eq!(feed::read(b"Service unavailable"), Err(FeedError::NotXml));
+    assert_eq!(
+        feed::read(b"<rss><channel><title>cut off"),
+        Err(FeedError::NotXml)
+    );
+    assert_eq!(
+        feed::read(b"<rss version=\"2.0\"/>"),
+        Err(FeedError::NotAFeed)
+    );
+    assert_eq!(
+        feed::read(&vec![b' '; (64 << 20) + 1]),
+        Err(FeedError::TooBig)
+    );
+}
+
+#[test]
+fn a_feed_built_to_eat_memory_is_refused_quickly() {
+    let mut x =
+        String::from("<?xml version=\"1.0\"?>\n<!DOCTYPE rss [\n<!ENTITY a \"aaaaaaaaaa\">\n");
+    for i in 1..10 {
+        let prev = if i == 1 {
+            "a".to_string()
+        } else {
+            format!("a{}", i - 1)
+        };
+        x.push_str(&format!(
+            "<!ENTITY a{i} \"{}\">\n",
+            format!("&{prev};").repeat(10)
+        ));
+    }
+    x.push_str("]>\n<rss><channel><title>&a9;</title></channel></rss>");
+    let t = std::time::Instant::now();
+    assert_eq!(feed::read(x.as_bytes()), Err(FeedError::NotXml));
+    assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn durations_in_every_form() {
+    for (s, want) in [
+        ("3600", Some(3600)),
+        (" 3600.5 ", Some(3600)),
+        ("62:03", Some(3723)),
+        ("1:02:03", Some(3723)),
+        ("01:02:03.250", Some(3723)),
+        ("0", Some(0)),
+        ("1:60:00", None),
+        ("1:02:03:04", None),
+        ("1::03", None),
+        ("", None),
+        ("an hour", None),
+        ("-5", None),
+        ("PT1H", None),
+        ("3600001", None),
+        ("1.5.5", None),
+    ] {
+        assert_eq!(parse_duration(s), want, "{s:?}");
+    }
+}
+
+#[test]
+fn dates_in_every_form() {
+    let june_8 = Some(EP3);
+    for (s, want) in [
+        ("Tue, 08 Jun 2027 06:00:00 GMT", june_8),
+        ("Tue, 8 Jun 2027 06:00:00 +0000", june_8),
+        ("Mon, 08 Jun 2027 06:00:00 GMT", june_8),
+        ("08 June 2027 06:00:00 UT", june_8),
+        ("Tue, 08 Jun 2027 6:00 Z", june_8),
+        ("Tue, 08 Jun 27 06:00:00 GMT", june_8),
+        ("Tue, 08 Jun 2027 08:00:00 +02:00", june_8),
+        ("Tue, 08 Jun 2027 08:00:00 GMT+0200", june_8),
+        ("Tue, 08 Jun 2027 02:00:00 EDT", june_8),
+        ("Mon, 07 Jun 2027 23:00:00 PDT", june_8),
+        ("Tue, 08 Jun 2027 11:30:00 +0530", june_8),
+        ("Tue, 08 Jun 2027 06:00:00 XYZ", june_8),
+        ("Tue, 08 Jun 2027 06:00:00.000 GMT", june_8),
+        ("2027-06-08T06:00:00Z", june_8),
+        ("2027-06-08T08:00:00+02:00", june_8),
+        ("2027-06-08T06:00:00", june_8),
+        ("2027-06-08", Some(EP3 - 6 * 3600)),
+        ("Tue, 08 Jun 2027", Some(EP3 - 6 * 3600)),
+        ("Tue, 31 Jun 2027 06:00:00 GMT", None),
+        ("Tue, 08 Jux 2027 06:00:00 GMT", None),
+        ("sometime in June", None),
+        ("Tue, 08 Jun 1960 06:00:00 GMT", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_date(s), want, "{s:?}");
+    }
+}
+
+#[test]
+fn html_becomes_plain_text_and_is_never_kept() {
+    for (html, want) in [
+        ("<p>One</p><p>Two</p>", "One\n\nTwo"),
+        ("a<br>b<br/>c", "a\nb\nc"),
+        ("<ul><li>x</li><li>y</li></ul>", "• x\n• y"),
+        ("<b>bold</b> and <i>it</i>", "bold and it"),
+        ("<style>p{}</style><SCRIPT>bad()</SCRIPT>ok", "ok"),
+        ("<!-- hidden -->shown", "shown"),
+        ("1 < 2 and 3 > 2", "1 < 2 and 3 > 2"),
+        (
+            "Tom &amp; Jerry &#8217;s &#x1F600; &bogus; & more",
+            "Tom & Jerry ’s 😀 &bogus; & more",
+        ),
+        ("&#0; &#xD800; &#99999999;", "\u{fffd} \u{fffd} \u{fffd}"),
+        ("<p>  lots   of\n\n   space  </p>", "lots of space"),
+        ("<img src=x onerror=alert(1)>picture", "picture"),
+        ("<a href=\"javascript:alert(1)\">link</a>", "link"),
+        ("never closed <b", "never closed <b"),
+        ("tabs\tand\u{7}bells", "tabs\tandbells"),
+    ] {
+        assert_eq!(plain_text(html), want, "{html:?}");
+    }
+    assert_eq!(plain_line("<p>A</p><p>title</p>\n"), "A title");
+    assert_eq!(plain_text(&"word ".repeat(10_000)).chars().count(), 20_000);
+}
+
+#[test]
+fn addresses_in_one_form() {
+    for (s, want) in [
+        (
+            "https://Feeds.Example.com/Show.xml",
+            Some("https://feeds.example.com/Show.xml"),
+        ),
+        ("  HTTP://example.com  ", Some("http://example.com")),
+        ("feed://example.com/rss", Some("http://example.com/rss")),
+        (
+            "feed:https://example.com/rss",
+            Some("https://example.com/rss"),
+        ),
+        ("itpc://example.com/rss", Some("http://example.com/rss")),
+        ("pcast://example.com/rss", Some("http://example.com/rss")),
+        (
+            "https://example.com/rss#latest",
+            Some("https://example.com/rss"),
+        ),
+        ("https://example.com?id=1", Some("https://example.com?id=1")),
+        (
+            "https://User:Secret@Example.com/private",
+            Some("https://User:Secret@example.com/private"),
+        ),
+        ("file:///etc/passwd", None),
+        ("javascript:alert(1)", None),
+        ("example.com/rss", None),
+        ("https://", None),
+        ("https://exa mple.com", None),
+        ("https://@/x", None),
+        ("", None),
+    ] {
+        assert_eq!(normalise_url(s).as_deref(), want, "{s:?}");
+    }
+    assert_eq!(
+        normalise_url(&format!("https://e.com/{}", "a".repeat(2100))),
+        None
+    );
+}
+
+// Lists of shows
+
+#[test]
+fn a_list_of_shows_from_another_app() {
+    let r = opml::read(&sample("subscriptions.opml")).unwrap();
+    let got: Vec<(&str, Option<&str>, Option<&str>)> = r
+        .shows
+        .iter()
+        .map(|o| (o.url.as_str(), o.title.as_deref(), o.folder.as_deref()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "https://feeds.example.com/garden.xml",
+                Some("Garden Talk"),
+                Some("Gardening")
+            ),
+            (
+                "http://plants.example.com/rss",
+                Some("Balcony Plants"),
+                Some("Gardening")
+            ),
+            (
+                "https://sky.example.net/feed.atom",
+                Some("Night Sky Notes"),
+                Some("Space")
+            ),
+            ("http://old.example.com/rss", Some("Old Radio Hour"), None),
+        ]
+    );
+    // The same show twice, and a file on the computer.
+    assert_eq!(r.skipped, 2);
+}
+
+#[test]
+fn a_written_list_reads_back() {
+    let shows = vec![
+        (
+            "Tom & \"Jerry\" <live>\n".to_string(),
+            "https://example.com/a?x=1&y=2".to_string(),
+        ),
+        ("Café".to_string(), "https://example.com/b".to_string()),
+    ];
+    let text = opml::write("Mine", &shows);
+    let r = opml::read(text.as_bytes()).unwrap();
+    assert_eq!(r.shows[0].url, "https://example.com/a?x=1&y=2");
+    assert_eq!(r.shows[0].title.as_deref(), Some("Tom & \"Jerry\" <live>"));
+    assert_eq!(r.shows[1].title.as_deref(), Some("Café"));
+    assert!(opml::read(b"<rss/>").is_err());
+    assert!(opml::read(b"nothing").is_err());
+}
+
+// When to check
+
+fn ok(body: &[u8]) -> Response<'_> {
+    Response {
+        status: 200,
+        body,
+        ..Response::default()
+    }
+}
+
+#[test]
+fn a_show_is_checked_a_few_times_a_day_at_most() {
+    let mut s = State::default();
+    assert!(s.due(0), "never checked: at once");
+    assert_eq!(refresh::answer(&mut s, &ok(b"x"), 1000), Answer::Feed(b"x"));
+    assert_eq!(s.next(), Some(1000 + EVERY));
+    // A show that asks for less is checked less; never less than weekly.
+    s.feed_interval = Some(EVERY * 3);
+    assert_eq!(s.next(), Some(1000 + EVERY * 3));
+    s.feed_interval = Some(AT_MOST * 10);
+    assert_eq!(s.next(), Some(1000 + AT_MOST));
+    // One that asks for more isn't checked more.
+    s.feed_interval = Some(60);
+    assert_eq!(s.next(), Some(1000 + EVERY));
+    s.finished = true;
+    assert_eq!(s.next(), Some(1000 + AT_MOST));
+}
+
+#[test]
+fn failures_back_off_and_the_server_is_listened_to() {
+    let mut s = State::default();
+    let err = Response {
+        status: 500,
+        ..Response::default()
+    };
+    let mut waits = Vec::new();
+    for i in 0..12 {
+        assert_eq!(refresh::answer(&mut s, &err, i), Answer::Failed);
+        waits.push(s.next().unwrap() - i);
+    }
+    assert_eq!(
+        &waits[..4],
+        [
+            AFTER_FAILURE,
+            AFTER_FAILURE * 2,
+            AFTER_FAILURE * 4,
+            AFTER_FAILURE * 8
+        ]
+    );
+    assert_eq!(*waits.last().unwrap(), AT_MOST);
+    // Back to normal after one good answer.
+    refresh::answer(&mut s, &ok(b""), 0);
+    assert_eq!((s.failures, s.next()), (0, Some(EVERY)));
+    // Retry-After, in seconds and as a date.
+    let busy = |v| Response {
+        status: 429,
+        retry_after: Some(v),
+        ..Response::default()
+    };
+    refresh::answer(&mut s, &busy("86400"), 0);
+    assert_eq!(s.next(), Some(86_400));
+    refresh::answer(
+        &mut s,
+        &busy("Tue, 08 Jun 2027 06:00:00 GMT"),
+        EP3 - 2 * DAY,
+    );
+    assert_eq!(s.next(), Some(EP3));
+    refresh::answer(&mut s, &busy("99999999"), 0);
+    assert_eq!(s.next(), Some(AT_MOST), "never more than a week");
+    // No answer at all.
+    assert_eq!(
+        refresh::answer(&mut s, &Response::default(), 0),
+        Answer::Failed
+    );
+}
+
+#[test]
+fn what_the_server_said_is_sent_back_and_nothing_else() {
+    let mut s = State::default();
+    let r = Response {
+        status: 200,
+        etag: Some("\"abc\""),
+        last_modified: Some("Tue, 08 Jun 2027 06:00:00 GMT"),
+        ..Response::default()
+    };
+    refresh::answer(&mut s, &r, 0);
+    assert_eq!(
+        s.headers(),
+        [
+            ("If-None-Match", "\"abc\"".to_string()),
+            (
+                "If-Modified-Since",
+                "Tue, 08 Jun 2027 06:00:00 GMT".to_string()
+            )
+        ]
+    );
+    // An unchanged feed keeps them; a value that could add headers is never stored.
+    let same = Response {
+        status: 304,
+        etag: Some("\"x\"\r\nCookie: y"),
+        ..Response::default()
+    };
+    assert_eq!(refresh::answer(&mut s, &same, 1), Answer::Same);
+    assert_eq!(s.etag.as_deref(), Some("\"abc\""));
+}
+
+#[test]
+fn a_show_that_is_gone_is_not_checked_again() {
+    let mut s = State::default();
+    let gone = Response {
+        status: 410,
+        ..Response::default()
+    };
+    assert_eq!(refresh::answer(&mut s, &gone, 0), Answer::Gone);
+    assert_eq!(s.next(), None);
+    assert!(!s.due(i64::MAX));
+}
+
+// The library
+
+fn library() -> (tempfile::TempDir, Library) {
+    let d = tempdir().unwrap();
+    let l = Library::open(d.path()).unwrap();
+    (d, l)
+}
+
+/// The garden feed with a fourth episode, and an old one the host added late.
+fn garden_later() -> Vec<u8> {
+    let text = String::from_utf8(sample("hosted.xml")).unwrap();
+    let item = "<item><title>Ep. 4: Water</title><guid>garden-0004</guid>\
+        <pubDate>Tue, 15 Jun 2027 06:00:00 GMT</pubDate>\
+        <enclosure url=\"https://cdn.example.com/garden/ep4.mp3\" type=\"audio/mpeg\"/></item>\
+        <item><title>Bonus from 2020</title><guid>garden-bonus</guid>\
+        <pubDate>Mon, 01 Jun 2020 06:00:00 GMT</pubDate>\
+        <enclosure url=\"https://cdn.example.com/garden/bonus.mp3\" type=\"audio/mpeg\"/></item>";
+    text.replacen("<item>", &format!("{item}<item>"), 1)
+        .into_bytes()
+}
+
+fn followed(l: &Library) -> uuid::Uuid {
+    let id = l
+        .follow("https://feeds.example.com/garden.xml", Some("Garden"), EP3)
+        .unwrap();
+    let body = sample("hosted.xml");
+    let r = Response {
+        status: 200,
+        etag: Some("\"v1\""),
+        body: &body,
+        ..Response::default()
+    };
+    let done = l.refreshed(id, &r, EP3).unwrap();
+    assert_eq!((done.added, done.new, done.problem), (3, 0, None));
+    id
+}
+
+#[test]
+fn following_a_show_then_its_first_check() {
+    let (_d, l) = library();
+    let id = l
+        .follow("feed://Feeds.Example.com/garden.xml", Some("Garden"), EP3)
+        .unwrap();
+    let show = l.show(id).unwrap();
+    assert_eq!(show.url, "http://feeds.example.com/garden.xml");
+    assert_eq!(show.name(), "Garden");
+    assert_eq!(
+        l.due(EP3).unwrap(),
+        [Check {
+            show: id,
+            url: show.url.clone(),
+            headers: vec![]
+        }]
+    );
+    let body = sample("hosted.xml");
+    let r = Response {
+        status: 200,
+        etag: Some("\"v1\""),
+        body: &body,
+        ..Response::default()
+    };
+    l.refreshed(id, &r, EP3).unwrap();
+    let show = l.show(id).unwrap();
+    assert_eq!(show.name(), "Garden Talk (made up)");
+    assert_eq!(show.episodes.len(), 3);
+    assert!(
+        show.episodes
+            .iter()
+            .all(|e| !e.new && !e.played && e.first_seen == EP3)
+    );
+    assert!(
+        l.new_episodes().unwrap().is_empty(),
+        "a show's past isn't new"
+    );
+    assert!(l.due(EP3 + EVERY - 1).unwrap().is_empty());
+    let due = l.due(EP3 + EVERY).unwrap();
+    assert_eq!(due[0].headers, [("If-None-Match", "\"v1\"".to_string())]);
+}
+
+#[test]
+fn a_name_until_the_feed_gives_one() {
+    let (_d, l) = library();
+    let a = l
+        .follow("https://Sky.example.net/feed.atom", None, 0)
+        .unwrap();
+    assert_eq!(l.show(a).unwrap().name(), "sky.example.net");
+}
+
+#[test]
+fn the_same_show_twice_or_not_a_show() {
+    let (_d, l) = library();
+    let id = l
+        .follow("https://feeds.example.com/garden.xml", None, 0)
+        .unwrap();
+    for again in [
+        "https://FEEDS.example.com/garden.xml",
+        "https://feeds.example.com/garden.xml#x",
+    ] {
+        assert!(
+            matches!(l.follow(again, None, 0), Err(LibraryError::AlreadyFollowing(x)) if x == id)
+        );
+    }
+    assert!(matches!(
+        l.follow("garden.xml", None, 0),
+        Err(LibraryError::NotAUrl)
+    ));
+    assert_eq!(l.shows().unwrap().len(), 1);
+}
+
+#[test]
+fn new_episodes_and_what_someone_did_stay_put() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    l.set_position(id, "garden-0002", 600, None, EP3).unwrap();
+    l.downloaded(id, "garden-0003", 24_000_000, EP3).unwrap();
+    let later = garden_later();
+    let done = l.refreshed(id, &ok(&later), EP3 + 8 * DAY).unwrap();
+    // Two came; the one from 2020 isn't new.
+    assert_eq!((done.added, done.new), (2, 1));
+    let new = l.new_episodes().unwrap();
+    assert_eq!(new.len(), 1);
+    assert_eq!((new[0].0, new[0].1.title.as_str()), (id, "Ep. 4: Water"));
+    let show = l.show(id).unwrap();
+    let ids: Vec<&str> = show.episodes.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "garden-0004",
+            "garden-0003",
+            "garden-0002",
+            "https://cdn.example.com/garden/ep1.mp3",
+            "garden-bonus"
+        ]
+    );
+    assert_eq!(show.episode("garden-0002").unwrap().position, 600);
+    assert!(show.episode("garden-0003").unwrap().download.is_some());
+    l.clear_new(None).unwrap();
+    assert!(l.new_episodes().unwrap().is_empty());
+}
+
+#[test]
+fn playing_an_episode_takes_it_out_of_new() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    l.refreshed(id, &ok(&garden_later()), EP3 + 8 * DAY)
+        .unwrap();
+    l.set_position(id, "garden-0004", 5, Some(1800), 0).unwrap();
+    assert!(l.new_episodes().unwrap().is_empty());
+    assert_eq!(
+        l.show(id).unwrap().episode("garden-0004").unwrap().duration,
+        Some(1800)
+    );
+}
+
+#[test]
+fn nearly_finished_counts_as_played() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    // Episode 3 is 2,467 seconds: the last 5% is from 2,344.
+    let at = |l: &Library| {
+        let s = l.show(id).unwrap();
+        let e = s.episode("garden-0003").unwrap();
+        (e.position, e.played)
+    };
+    l.set_position(id, "garden-0003", 2300, None, 0).unwrap();
+    assert_eq!(at(&l), (2300, false));
+    l.set_position(id, "garden-0003", 2345, None, 0).unwrap();
+    assert_eq!(at(&l), (0, true));
+    // Starting it again makes it not played.
+    l.set_position(id, "garden-0003", 30, None, 0).unwrap();
+    assert_eq!(at(&l), (30, false));
+    l.set_played(id, "garden-0003", true).unwrap();
+    assert_eq!(at(&l), (0, true));
+    // A short one: within the last 10 seconds.
+    l.set_position(id, "garden-0002", 95, Some(100), 0).unwrap();
+    assert!(l.show(id).unwrap().episode("garden-0002").unwrap().played);
+    assert!(matches!(
+        l.set_played(id, "nope", true),
+        Err(LibraryError::NoSuchEpisode)
+    ));
+    assert!(matches!(
+        l.set_played(uuid::Uuid::nil(), "x", true),
+        Err(LibraryError::NoSuchShow)
+    ));
+}
+
+#[test]
+fn a_show_that_moves_and_changes_its_ids_keeps_everything() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    l.set_position(id, "garden-0003", 1000, None, 0).unwrap();
+    let moved = sample("moved.xml");
+    let done = l.refreshed(id, &ok(&moved), EP3 + DAY).unwrap();
+    assert_eq!(
+        done.moved_to.as_deref(),
+        Some("https://new.example.org/garden/feed")
+    );
+    assert_eq!(done.added, 0, "the same audio is the same episode");
+    let show = l.show(id).unwrap();
+    assert_eq!(show.url, "https://new.example.org/garden/feed");
+    assert_eq!(
+        show.refresh.etag, None,
+        "the old server's tag means nothing to the new one"
+    );
+    assert!(show.refresh.finished);
+    let e = show.episode("new-host-3").unwrap();
+    assert_eq!((e.position, e.gone), (1000, false));
+    // The ones no longer in the feed are kept.
+    assert_eq!(show.episodes.len(), 3);
+    assert!(show.episode("garden-0002").unwrap().gone);
+}
+
+#[test]
+fn a_permanent_redirect_moves_the_show_unless_another_is_there() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let other = l.follow("https://other.example.com/feed", None, 0).unwrap();
+    let body = sample("hosted.xml");
+    let r = Response {
+        status: 200,
+        moved_to: Some("https://other.example.com/feed"),
+        body: &body,
+        ..Response::default()
+    };
+    assert_eq!(l.refreshed(id, &r, EP3 + DAY).unwrap().moved_to, None);
+    let r = Response {
+        moved_to: Some("https://Third.example.com/feed"),
+        ..r
+    };
+    assert_eq!(
+        l.refreshed(id, &r, EP3 + 2 * DAY)
+            .unwrap()
+            .moved_to
+            .as_deref(),
+        Some("https://third.example.com/feed")
+    );
+    assert_ne!(l.show(other).unwrap().url, l.show(id).unwrap().url);
+}
+
+#[test]
+fn a_bad_answer_changes_nothing_but_when_to_try_again() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let before = l.show(id).unwrap();
+    let page = sample("not-a-feed.html");
+    let done = l.refreshed(id, &ok(&page), EP3 + EVERY).unwrap();
+    assert_eq!(done.problem, Some(Problem::NotAFeed));
+    let after = l.show(id).unwrap();
+    assert_eq!(after.episodes, before.episodes);
+    assert_eq!(after.refresh.failures, 1);
+    assert_eq!(after.refresh.next(), Some(EP3 + EVERY + AFTER_FAILURE));
+    let gone = Response {
+        status: 410,
+        ..Response::default()
+    };
+    assert_eq!(
+        l.refreshed(id, &gone, EP3 + 2 * EVERY).unwrap().problem,
+        Some(Problem::Gone)
+    );
+    assert!(l.due(i64::MAX).unwrap().is_empty());
+}
+
+#[test]
+fn importing_and_exporting_a_list() {
+    let (_d, l) = library();
+    let list = sample("subscriptions.opml");
+    assert_eq!(
+        l.import_opml(&list, 0).unwrap(),
+        Imported {
+            added: 4,
+            already: 0,
+            skipped: 2
+        }
+    );
+    assert_eq!(l.import_opml(&list, 0).unwrap().already, 4);
+    let names: Vec<String> = l.shows().unwrap().iter().map(|s| s.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "Balcony Plants",
+            "Garden Talk",
+            "Night Sky Notes",
+            "Old Radio Hour"
+        ]
+    );
+    let back = opml::read(l.export_opml().unwrap().as_bytes()).unwrap();
+    let mut urls: Vec<String> = back.shows.into_iter().map(|o| o.url).collect();
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "http://old.example.com/rss",
+            "http://plants.example.com/rss",
+            "https://feeds.example.com/garden.xml",
+            "https://sky.example.net/feed.atom"
+        ]
+    );
+    assert!(l.import_opml(b"<html/>", 0).is_err());
+}
+
+#[test]
+fn downloads_their_names_their_space_and_cleaning_up() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    l.downloaded(id, "garden-0003", 24_000_000, EP3).unwrap();
+    l.downloaded(id, "garden-0002", 1_000, EP3 + 5 * DAY)
+        .unwrap();
+    let show = l.show(id).unwrap();
+    let file = show
+        .episode("garden-0003")
+        .unwrap()
+        .download
+        .clone()
+        .unwrap()
+        .file;
+    let (folder, name) = file.split_once('/').unwrap();
+    assert_eq!(folder, id.to_string());
+    assert!(name.ends_with(".mp3") && name.len() == 20, "{name}");
+    assert!(name[..16].chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(
+        show.episode("garden-0002")
+            .unwrap()
+            .download
+            .as_ref()
+            .unwrap()
+            .file
+            .ends_with(".m4a")
+    );
+    assert_eq!(l.download_space().unwrap(), 24_001_000);
+    // Only played ones, downloaded long enough ago.
+    assert!(l.downloads_to_delete(EP3 + 30 * DAY, 7).unwrap().is_empty());
+    l.set_played(id, "garden-0003", true).unwrap();
+    l.set_played(id, "garden-0002", true).unwrap();
+    assert_eq!(
+        l.downloads_to_delete(EP3 + 7 * DAY, 7).unwrap(),
+        [(id, "garden-0003".to_string(), file)]
+    );
+    l.download_removed(id, "garden-0003").unwrap();
+    assert_eq!(l.download_space().unwrap(), 1_000);
+}
+
+#[test]
+fn download_names_from_the_type_when_the_address_has_none() {
+    let mut e = Episode {
+        id: "a".into(),
+        ..Episode::default()
+    };
+    e.audio.url = "https://example.com/play?id=7".into();
+    e.audio.mime = Some("audio/mp4".into());
+    assert!(download_path(uuid::Uuid::nil(), &e).ends_with(".m4a"));
+    e.audio.mime = None;
+    assert!(download_path(uuid::Uuid::nil(), &e).ends_with(".media"));
+    e.audio.url = "https://example.com/../../x.sh".into();
+    assert!(download_path(uuid::Uuid::nil(), &e).ends_with(".media"));
+    let other = Episode {
+        id: "b".into(),
+        ..e.clone()
+    };
+    assert_ne!(
+        download_path(uuid::Uuid::nil(), &e),
+        download_path(uuid::Uuid::nil(), &other)
+    );
+}
+
+#[test]
+fn search_ignores_case_and_accents() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let cafe = l.follow("http://radio.example.fr/feed", None, 0).unwrap();
+    let latin = sample("latin1.xml");
+    l.refreshed(cafe, &ok(&latin), 0).unwrap();
+    let hit = |q: &str| l.search(q).unwrap();
+    assert_eq!(
+        hit("cafe klange"),
+        [Hit {
+            show: cafe,
+            episode: None
+        }]
+    );
+    assert_eq!(
+        hit("EPISODE UN"),
+        [Hit {
+            show: cafe,
+            episode: Some("c1".into())
+        }]
+    );
+    assert_eq!(
+        hit("tomato balcony"),
+        [Hit {
+            show: id,
+            episode: Some("garden-0003".into())
+        }]
+    );
+    // Shows first, then episodes, newest first.
+    let garden = hit("garden");
+    assert_eq!(
+        garden[0],
+        Hit {
+            show: id,
+            episode: None
+        }
+    );
+    assert!(hit("").is_empty() && hit("   ").is_empty());
+    assert!(hit("tomato zebra").is_empty());
+}
+
+#[test]
+fn unfollow_restore_and_the_bin() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    l.downloaded(id, "garden-0003", 10, 0).unwrap();
+    l.set_position(id, "garden-0002", 100, None, 0).unwrap();
+    let before = l.show(id).unwrap();
+    l.unfollow(id).unwrap();
+    assert!(l.shows().unwrap().is_empty());
+    assert!(matches!(l.unfollow(id), Err(LibraryError::NoSuchShow)));
+    l.restore(id).unwrap();
+    assert_eq!(l.show(id).unwrap(), before);
+    // Followed again in the meantime: restoring would make two.
+    l.unfollow(id).unwrap();
+    let again = l.follow(&before.url, None, 0).unwrap();
+    assert!(matches!(l.restore(id), Err(LibraryError::AlreadyFollowing(x)) if x == again));
+    let now = SystemTime::now();
+    assert!(
+        l.purge_deleted(now + Duration::from_secs(29 * 86_400))
+            .unwrap()
+            .is_empty()
+    );
+    let files = l
+        .purge_deleted(now + Duration::from_secs(31 * 86_400))
+        .unwrap();
+    assert_eq!(
+        files,
+        [before
+            .episode("garden-0003")
+            .unwrap()
+            .download
+            .clone()
+            .unwrap()
+            .file]
+    );
+    assert!(matches!(l.restore(id), Err(LibraryError::NoSuchShow)));
+}
+
+#[test]
+fn a_broken_file_is_left_alone() {
+    let (d, l) = library();
+    let id = followed(&l);
+    std::fs::write(d.path().join("shows").join("broken.json"), b"{ not json").unwrap();
+    assert_eq!(l.shows().unwrap().len(), 1);
+    assert_eq!(l.shows().unwrap()[0].id, id);
+}

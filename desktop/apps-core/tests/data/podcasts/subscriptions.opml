@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="1.0">
+  <head><title>My podcasts (made up)</title></head>
+  <body>
+    <outline text="Gardening">
+      <outline type="rss" text="Garden Talk" title="Garden Talk" xmlUrl="https://feeds.example.com/garden.xml" htmlUrl="https://podcast.example.com/garden"/>
+      <outline type="rss" text="Balcony Plants" xmlurl="feed://plants.example.com/rss"/>
+    </outline>
+    <outline text="Science" title="Science">
+      <outline text="Space">
+        <outline type="rss" text="Night Sky Notes" XMLURL="https://sky.example.net/feed.atom"/>
+      </outline>
+    </outline>
+    <outline type="link" text="Old Radio Hour" url="http://old.example.com/rss"/>
+    <outline type="rss" text="Garden Talk again" xmlUrl="https://FEEDS.example.com/garden.xml#top"/>
+    <outline type="rss" text="Not a web address" xmlUrl="file:///etc/passwd"/>
+    <outline text="Just a note, no feed"/>
+  </body>
+</opml>

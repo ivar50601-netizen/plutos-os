@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Garden Talk (made up)</title>
+    <link>https://podcast.example.com/garden</link>
+    <atom:link href="https://feeds.example.com/garden.xml" rel="self" type="application/rss+xml"/>
+    <description><![CDATA[<p>Two friends talk about <b>small gardens</b>.</p><p>Every week &amp; sometimes more.</p>]]></description>
+    <language>en</language>
+    <ttl>60</ttl>
+    <itunes:author>Ana &amp; Ben</itunes:author>
+    <itunes:image href="https://cdn.example.com/garden/cover.jpg"/>
+    <itunes:category text="Leisure"><itunes:category text="Home &amp; Garden"/></itunes:category>
+    <item>
+      <title>Ep. 3: Tomatoes &amp;amp; patience</title>
+      <guid isPermaLink="false">garden-0003</guid>
+      <pubDate>Tue, 08 Jun 2027 06:00:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.com/garden/ep3.mp3?source=feed" length="24000000" type="audio/mpeg"/>
+      <itunes:duration>00:41:07</itunes:duration>
+      <itunes:season>1</itunes:season>
+      <itunes:episode>3</itunes:episode>
+      <description>Short text.</description>
+      <content:encoded><![CDATA[<p>We grow tomatoes on a balcony.</p><ul><li>Pots</li><li>Sun</li></ul><script>alert(1)</script><p>Links: <a href="https://example.com">our site</a>&nbsp;&mdash; thanks!</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>Ep. 2: Seeds</title>
+      <guid>garden-0002</guid>
+      <pubDate>Tue, 01 Jun 2027 06:00:00 +0000</pubDate>
+      <enclosure url="https://cdn.example.com/garden/ep2.m4a" length="0" type="audio/x-m4a"/>
+      <itunes:duration>2400</itunes:duration>
+      <description>Plain text,
+with its own lines.
+
+And a paragraph.</description>
+    </item>
+    <item>
+      <title>Ep. 1: Why a garden</title>
+      <pubDate>Wed, 25 May 27 06:00 EST</pubDate>
+      <enclosure url="https://cdn.example.com/garden/ep1.mp3" type="audio/mpeg"/>
+      <itunes:duration>38:20</itunes:duration>
+    </item>
+    <item>
+      <title>A blog post, not an episode</title>
+      <guid>garden-post-1</guid>
+      <description>No audio here.</description>
+    </item>
+    <item>
+      <title>Hidden episode</title>
+      <guid>garden-hidden</guid>
+      <itunes:block>Yes</itunes:block>
+      <enclosure url="https://cdn.example.com/garden/hidden.mp3" type="audio/mpeg"/>
+    </item>
+    <item>
+      <title>Ep. 2 again, by mistake</title>
+      <guid>garden-0002</guid>
+      <enclosure url="https://cdn.example.com/garden/ep2-copy.m4a" type="audio/x-m4a"/>
+    </item>
+  </channel>
+</rss>

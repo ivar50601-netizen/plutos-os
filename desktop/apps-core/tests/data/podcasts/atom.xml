@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <title type="text">Night Sky Notes (made up)</title>
+  <subtitle>What to look for this month.</subtitle>
+  <author><name>Observatory Club</name></author>
+  <link rel="alternate" href="https://sky.example.net/"/>
+  <link rel="self" href="https://sky.example.net/feed.atom"/>
+  <logo>https://sky.example.net/logo.png</logo>
+  <id>urn:uuid:60a76c80-d399-11d9-b93c-0003939e0af6</id>
+  <updated>2027-06-02T18:30:02Z</updated>
+  <entry>
+    <title>June: the summer triangle</title>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+    <published>2027-06-02T18:30:02+02:00</published>
+    <link rel="alternate" href="https://sky.example.net/june"/>
+    <link rel="enclosure" href="https://sky.example.net/audio/june.opus" length="9000000" type="audio/opus"/>
+    <itunes:duration>1:02:03.5</itunes:duration>
+    <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Three bright stars.</p></div></content>
+  </entry>
+  <entry>
+    <title>A post without sound</title>
+    <id>urn:uuid:no-audio</id>
+    <updated>2027-05-01T00:00:00Z</updated>
+  </entry>
+</feed>

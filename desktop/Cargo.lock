@@ -2511,9 +2511,11 @@ dependencies = [
  "deflate64",
  "encoding_rs",
  "flate2",
+ "roxmltree",
  "serde",
  "serde_json",
  "tempfile",
+ "unicode-normalization",
  "uuid",
 ]
 
