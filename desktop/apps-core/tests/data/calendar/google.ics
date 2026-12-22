@@ -23,7 +23,9 @@ UID:standup-0001@example.com
 CREATED:20261120T080000Z
 LAST-MODIFIED:20261125T080000Z
 SUMMARY:Stand-up
-DESCRIPTION:Bring:\n- the plan\, and\n- questions
+DESCRIPTION:Bring:\n- the plan\
+ , and\n
+	- questions
 LOCATION:Room 4
 ATTENDEE;CN=Ana Ruiz;PARTSTAT=ACCEPTED:mailto:ana@example.com
 BEGIN:VALARM

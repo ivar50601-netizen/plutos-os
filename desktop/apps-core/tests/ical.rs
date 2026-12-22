@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
 use pikko_apps_core::calendar::*;
 use pikko_apps_core::ical::{read, write, write_deleted};
@@ -40,6 +40,7 @@ fn google_repeats_exceptions_and_a_moved_meeting() {
     assert_eq!(r.name.as_deref(), Some("Work (made up)"));
     let standup = find(&r.events, "standup-0001@example.com");
     assert_eq!(standup.title, "Stand-up");
+    // Folded over three lines: once right after a backslash, once with a tab.
     assert_eq!(standup.notes, "Bring:\n- the plan, and\n- questions");
     assert_eq!(standup.location, "Room 4");
     assert_eq!(
@@ -127,10 +128,11 @@ fn apple_last_friday_and_alarms_it_cannot_show() {
         panic!()
     };
     assert_eq!(rule.by_day, [(Some(-1), Weekday::Fri)]);
+    // An alarm at a fixed time and one before the end are kept as they were, with their lines;
+    // 15 minutes before the end isn't 15 minutes before the start.
     assert_eq!(club.reminders, [90]);
-    // An alarm at a fixed time and one after the end are kept as they were, with their lines.
     assert!(has_line(club, "TRIGGER;VALUE=DATE-TIME:20270129T120000Z"));
-    assert!(has_line(club, "TRIGGER;RELATED=END:PT5M"));
+    assert!(has_line(club, "TRIGGER;RELATED=END:-PT15M"));
     assert_eq!(
         club.extras.iter().filter(|l| l.0 == "BEGIN:VALARM").count(),
         2
@@ -154,6 +156,14 @@ fn apple_last_friday_and_alarms_it_cannot_show() {
             zone: Zone::Floating
         }
     );
+    let runs = occurrences_of(
+        Uuid::nil(),
+        run,
+        Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap(),
+        Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap(),
+        &Tz::UTC,
+    );
+    assert_eq!(runs.len(), 5, "COUNT=5");
 }
 
 #[test]
@@ -204,6 +214,21 @@ fn thunderbird_zone_names_with_a_prefix() {
             start: at(2027, 11, 7, 1, 30),
             end: at(2027, 11, 7, 2, 0),
             zone: Zone::Named("America/New_York".into())
+        }
+    );
+    // 01:30 happens twice that night: it's the first one, in summer time. 02:00 is winter time.
+    let o = occurrences_of(
+        Uuid::nil(),
+        e,
+        Utc.with_ymd_and_hms(2027, 11, 7, 0, 0, 0).unwrap(),
+        Utc.with_ymd_and_hms(2027, 11, 8, 0, 0, 0).unwrap(),
+        &Tz::UTC,
+    );
+    assert_eq!(
+        o[0].span,
+        Span::Timed {
+            start: Utc.with_ymd_and_hms(2027, 11, 7, 5, 30, 0).unwrap(),
+            end: Utc.with_ymd_and_hms(2027, 11, 7, 7, 0, 0).unwrap(),
         }
     );
 }
@@ -325,6 +350,20 @@ fn a_deleted_event_remembers_its_calendar() {
 }
 
 #[test]
+fn commas_and_semicolons_are_escaped_on_the_wire() {
+    let e = Event::new(
+        "a,b;c",
+        When::AllDay {
+            start: day(2027, 1, 1),
+            end: day(2027, 1, 2),
+        },
+        0,
+    );
+    let text = write("x", &[e]);
+    assert!(text.contains("SUMMARY:a\\,b\\;c\r\n"), "{text}");
+}
+
+#[test]
 fn rules_are_written_back_as_they_mean() {
     let mut rule = Rule::every(Freq::Monthly);
     rule.interval = 2;
@@ -334,9 +373,10 @@ fn rules_are_written_back_as_they_mean() {
     rule.by_day = vec![(Some(-1), Weekday::Fri), (Some(2), Weekday::Tue)];
     let mut e = Event::new(
         "x",
-        When::AllDay {
-            start: day(2027, 1, 1),
-            end: day(2027, 1, 2),
+        When::Timed {
+            start: at(2027, 1, 1, 9, 0),
+            end: at(2027, 1, 1, 10, 0),
+            zone: Zone::Named("Europe/Berlin".into()),
         },
         0,
     );
@@ -350,6 +390,49 @@ fn rules_are_written_back_as_they_mean() {
 }
 
 #[test]
+fn until_is_written_in_the_form_of_the_start() {
+    let with_until = |when: When, until: Until| {
+        let mut rule = Rule::every(Freq::Daily);
+        rule.until = Some(until);
+        let mut e = Event::new("x", when, 0);
+        e.repeat = Repeat::Rule(rule);
+        let text = write("x", &[e]);
+        let rrule = text.lines().find(|l| l.starts_with("RRULE:")).unwrap();
+        rrule.trim_end().to_string()
+    };
+    let all_day = When::AllDay {
+        start: day(2027, 1, 1),
+        end: day(2027, 1, 2),
+    };
+    let berlin = When::Timed {
+        start: at(2027, 1, 1, 9, 0),
+        end: at(2027, 1, 1, 10, 0),
+        zone: Zone::Named("Europe/Berlin".into()),
+    };
+    // An all-day event ends on a date.
+    assert_eq!(
+        with_until(all_day.clone(), Until::Date(day(2027, 12, 31))),
+        "RRULE:FREQ=DAILY;UNTIL=20271231"
+    );
+    assert_eq!(
+        with_until(
+            all_day,
+            Until::Utc(Utc.with_ymd_and_hms(2027, 12, 31, 23, 0, 0).unwrap())
+        ),
+        "RRULE:FREQ=DAILY;UNTIL=20271231"
+    );
+    // A time in a zone ends in UTC: 9:00 in Berlin in winter is 8:00 UTC.
+    assert_eq!(
+        with_until(berlin.clone(), Until::Local(at(2027, 12, 31, 9, 0))),
+        "RRULE:FREQ=DAILY;UNTIL=20271231T080000Z"
+    );
+    assert_eq!(
+        with_until(berlin, Until::Date(day(2027, 12, 31))),
+        "RRULE:FREQ=DAILY;UNTIL=20271231T225959Z"
+    );
+}
+
+#[test]
 fn rules_that_are_kept_as_written() {
     for rule in [
         "FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO",
@@ -359,6 +442,9 @@ fn rules_that_are_kept_as_written() {
         "FREQ=MONTHLY;BYDAY=MO;BYMONTHDAY=1",
         "FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=MO,SU",
         "FREQ=MONTHLY;BYDAY=1ⅯO",
+        // Without BYMONTH, these are days in every month of the year.
+        "FREQ=YEARLY;BYDAY=-1FR",
+        "FREQ=YEARLY;BYMONTHDAY=1",
     ] {
         let ics = format!(
             "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART:20270101T090000Z\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n"
@@ -388,4 +474,108 @@ fn occurrences_of_an_imported_outlook_meeting_are_in_berlin_time() {
         o[0].starts(&Tz::UTC),
         Utc.with_ymd_and_hms(2027, 4, 1, 12, 0, 0).unwrap()
     );
+}
+
+#[test]
+fn a_list_of_exceptions_takes_out_each_of_them() {
+    let ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART;TZID=Europe/Berlin:20270301T090000\nRRULE:FREQ=DAILY\nEXDATE;TZID=Europe/Berlin:20270303T090000,20270315T090000\nEND:VEVENT\nEND:VCALENDAR\n";
+    let e = &read(ics.as_bytes(), 0).events[0];
+    assert_eq!(e.except, [at(2027, 3, 3, 9, 0), at(2027, 3, 15, 9, 0)]);
+}
+
+#[test]
+fn a_moved_repeat_written_in_another_zone_replaces_the_right_one() {
+    let ics = "BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:m
+DTSTART;TZID=Europe/Berlin:20270301T090000
+DTEND;TZID=Europe/Berlin:20270301T093000
+RRULE:FREQ=DAILY;COUNT=3
+SUMMARY:Daily
+END:VEVENT
+BEGIN:VEVENT
+UID:m
+RECURRENCE-ID;TZID=Europe/Berlin:20270302T090000
+DTSTART:20270302T120000Z
+DTEND:20270302T123000Z
+SUMMARY:Moved
+END:VEVENT
+END:VCALENDAR
+";
+    let events = read(ics.as_bytes(), 0).events;
+    assert_eq!(find(&events, "m").except, [at(2027, 3, 2, 9, 0)]);
+    let mut on_the_2nd: Vec<(String, DateTime<Utc>)> = events
+        .iter()
+        .flat_map(|e| {
+            occurrences_of(
+                Uuid::nil(),
+                e,
+                Utc.with_ymd_and_hms(2027, 3, 2, 0, 0, 0).unwrap(),
+                Utc.with_ymd_and_hms(2027, 3, 3, 0, 0, 0).unwrap(),
+                &Tz::UTC,
+            )
+        })
+        .map(|o| (o.title.clone(), o.starts(&Tz::UTC)))
+        .collect();
+    on_the_2nd.sort();
+    assert_eq!(
+        on_the_2nd,
+        [(
+            "Moved".to_string(),
+            Utc.with_ymd_and_hms(2027, 3, 2, 12, 0, 0).unwrap()
+        )]
+    );
+}
+
+#[test]
+fn a_missing_end_is_one_day_or_no_time_at_all() {
+    let ics = "BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:day
+DTSTART;VALUE=DATE:20270301
+END:VEVENT
+BEGIN:VEVENT
+UID:moment
+DTSTART:20270301T090000Z
+END:VEVENT
+BEGIN:VEVENT
+UID:days
+DTSTART;VALUE=DATE:20270301
+DURATION:P2D
+END:VEVENT
+END:VCALENDAR
+";
+    let events = read(ics.as_bytes(), 0).events;
+    assert_eq!(
+        find(&events, "day").when,
+        When::AllDay {
+            start: day(2027, 3, 1),
+            end: day(2027, 3, 2)
+        }
+    );
+    assert_eq!(
+        find(&events, "moment").when,
+        When::Timed {
+            start: at(2027, 3, 1, 9, 0),
+            end: at(2027, 3, 1, 9, 0),
+            zone: Zone::Utc
+        }
+    );
+    // A DURATION on an all-day event is whole days.
+    assert_eq!(
+        find(&events, "days").when,
+        When::AllDay {
+            start: day(2027, 3, 1),
+            end: day(2027, 3, 3)
+        }
+    );
+}
+
+#[test]
+fn a_byte_order_mark_at_the_start_is_ignored() {
+    let mut bytes = b"\xEF\xBB\xBF".to_vec();
+    bytes.extend(sample("apple.ics"));
+    let r = read(&bytes, 1);
+    assert_eq!(r.name.as_deref(), Some("Home (made up)"));
+    assert_eq!(r.events, read(&sample("apple.ics"), 1).events);
 }

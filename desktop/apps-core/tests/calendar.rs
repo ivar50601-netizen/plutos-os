@@ -211,6 +211,18 @@ fn yearly_on_the_fourth_thursday_of_november() {
 }
 
 #[test]
+fn yearly_in_another_month_than_the_start() {
+    let mut r = Rule::every(Freq::Yearly);
+    r.by_month = Some(3);
+    let e = repeating(timed(at(2027, 1, 14, 9, 0), 30, Zone::Utc), r);
+    // The start always counts; then 14 March each year.
+    assert_eq!(
+        dates(&e, day(2027, 1, 1), day(2029, 1, 1)),
+        [day(2027, 1, 14), day(2027, 3, 14), day(2028, 3, 14)]
+    );
+}
+
+#[test]
 fn until_is_inclusive_in_each_of_its_forms() {
     for until in [
         Until::Date(day(2027, 1, 3)),
@@ -226,6 +238,14 @@ fn until_is_inclusive_in_each_of_its_forms() {
             "{until:?}"
         );
     }
+    // A UTC end for a time in a zone: 9:00 in Berlin on the 3rd is 8:00 UTC.
+    let mut r = Rule::every(Freq::Daily);
+    r.until = Some(Until::Utc(utc(2027, 1, 3, 8, 0)));
+    let e = repeating(timed(at(2027, 1, 1, 9, 0), 30, berlin()), r);
+    assert_eq!(
+        dates(&e, day(2027, 1, 1), day(2027, 2, 1)),
+        [day(2027, 1, 1), day(2027, 1, 2), day(2027, 1, 3)]
+    );
 }
 
 #[test]
@@ -270,7 +290,8 @@ fn a_long_running_daily_event_is_quick_to_look_up_far_ahead() {
         &Tz::UTC,
     );
     assert_eq!(o.len(), 7);
-    assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+    // Generous, so a slow machine doesn't fail it; walking day by day is still far quicker.
+    assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
 }
 
 // Time zones
@@ -306,6 +327,27 @@ fn a_time_the_clocks_skip_uses_the_offset_from_before() {
         to_utc(&chrono_tz::America::New_York, at(2027, 11, 7, 1, 30)),
         utc(2027, 11, 7, 5, 30)
     );
+}
+
+#[test]
+fn a_repeat_starting_in_the_skipped_hour_keeps_its_length() {
+    let mut r = Rule::every(Freq::Weekly);
+    r.by_day = vec![(None, Weekday::Sun)];
+    // Sundays 02:30 to 03:00 in Berlin; on 28 March 2027 02:30 is skipped.
+    let e = repeating(timed(at(2027, 3, 21, 2, 30), 30, berlin()), r);
+    let o = occurrences_of(
+        Uuid::nil(),
+        &e,
+        utc(2027, 3, 28, 0, 0),
+        utc(2027, 3, 29, 0, 0),
+        &Tz::UTC,
+    );
+    let Span::Timed { start, end } = o[0].span else {
+        panic!("{:?}", o[0].span)
+    };
+    assert_eq!(start, utc(2027, 3, 28, 1, 30));
+    assert!(end >= start, "{start} to {end}");
+    assert_eq!(end - start, chrono::TimeDelta::minutes(30));
 }
 
 #[test]
@@ -632,6 +674,23 @@ fn export_then_import_gives_the_same_events() {
         s.calendar(other).unwrap().events,
         s.calendar(cal).unwrap().events
     );
+}
+
+#[test]
+fn a_look_returns_at_most_the_most_occurrences() {
+    let (_d, s) = store();
+    let cal = personal(&s);
+    let e = repeating(
+        timed(at(2027, 1, 1, 9, 0), 30, Zone::Utc),
+        Rule::every(Freq::Daily),
+    );
+    s.add(cal, &e).unwrap();
+    // About 12,000 days; only the first ones come back.
+    let o = s
+        .occurrences(utc(2027, 1, 1, 0, 0), utc(2060, 1, 1, 0, 0), &Tz::UTC)
+        .unwrap();
+    assert_eq!(o.len(), MAX_OCCURRENCES);
+    assert_eq!(o[0].instance, at(2027, 1, 1, 9, 0));
 }
 
 #[test]

@@ -111,7 +111,7 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
 /// An event as read, with what makes it a changed repeat of another.
 struct Parsed {
     event: Event,
-    recurrence_id: Option<NaiveDateTime>,
+    recurrence_id: Option<Stamp>,
     cancelled: bool,
 }
 
@@ -129,7 +129,11 @@ fn with_exceptions(parsed: Vec<Parsed>) -> Vec<Event> {
     }
     let mut out = masters;
     for p in changed {
-        let at = p.recurrence_id.expect("only changed repeats");
+        let id = p.recurrence_id.expect("only changed repeats");
+        // The repeat it changes, in the form and zone of the event it repeats: the changed
+        // one may be written in another zone.
+        let master = out.iter().find(|m| m.uid == p.event.uid);
+        let at = instance_at(&id, master.map_or(&p.event.when, |m| &m.when));
         if let Some(m) = out.iter_mut().find(|m| m.uid == p.event.uid)
             && !m.except.contains(&at)
         {
@@ -408,6 +412,18 @@ fn local_in(stamp: &Stamp, zone: &Zone) -> NaiveDateTime {
     }
 }
 
+/// `stamp` as a start of an event that is `when`: the day, for an all-day event; else the
+/// wall-clock time in its zone, with a date alone at the event's own time of day.
+fn instance_at(stamp: &Stamp, when: &When) -> NaiveDateTime {
+    match (when, stamp) {
+        (When::AllDay { .. }, _) => local_in(stamp, &Zone::Floating)
+            .date()
+            .and_time(NaiveTime::MIN),
+        (When::Timed { start, .. }, Stamp::Date(d)) => d.and_time(start.time()),
+        (When::Timed { zone, .. }, _) => local_in(stamp, zone),
+    }
+}
+
 /// `[+-]P[nW][nD][T[nH][nM][nS]]`.
 fn parse_duration(s: &str) -> Option<TimeDelta> {
     let s = s.trim();
@@ -536,14 +552,55 @@ fn parse_rule(value: &str) -> Option<Rule> {
                 && (wkst_monday || rule.interval == 1 || rule.by_day.len() <= 1)
         }
         Freq::Monthly => rule.by_month.is_none(),
-        Freq::Yearly => true,
+        // Without BYMONTH, these pick days in every month (or week) of the year; Calendar only
+        // looks in the month of the start.
+        Freq::Yearly => {
+            rule.by_month.is_some() || (rule.by_day.is_empty() && rule.by_month_day.is_empty())
+        }
     };
     let one_way_to_pick = rule.by_day.is_empty() || rule.by_month_day.is_empty();
     let one_end = rule.count.is_none() || rule.until.is_none();
     (ok && one_way_to_pick && one_end).then_some(rule)
 }
 
-fn rule_text(r: &Rule) -> String {
+/// UNTIL in the form RFC 5545 (3.3.10) asks for: a date for an all-day event, UTC for a time in
+/// a zone, and a wall-clock time for a floating one (a UTC one there can't be moved, so it stays).
+fn until_text(u: &Until, when: &When) -> String {
+    let date = |d: NaiveDate| d.format("%Y%m%d").to_string();
+    let local = |t: NaiveDateTime| t.format("%Y%m%dT%H%M%S").to_string();
+    let utc = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+    // A date counts to its end.
+    let last = |d: NaiveDate| d.and_hms_opt(23, 59, 59).expect("a time of day");
+    let zone: Option<Tz> = match when {
+        When::AllDay { .. } => {
+            return match u {
+                Until::Date(d) => date(*d),
+                Until::Local(t) => date(t.date()),
+                Until::Utc(t) => date(t.date_naive()),
+            };
+        }
+        When::Timed {
+            zone: Zone::Utc, ..
+        } => Some(Tz::UTC),
+        When::Timed {
+            zone: Zone::Named(n),
+            ..
+        } => n.parse().ok(),
+        When::Timed {
+            zone: Zone::Floating,
+            ..
+        } => None,
+    };
+    match (u, zone) {
+        (Until::Utc(t), _) => utc(*t),
+        (Until::Local(t), Some(z)) => utc(to_utc(&z, *t)),
+        (Until::Local(t), None) => local(*t),
+        (Until::Date(d), Some(z)) => utc(to_utc(&z, last(*d))),
+        (Until::Date(d), None) => local(last(*d)),
+    }
+}
+
+fn rule_text(r: &Rule, when: &When) -> String {
     let mut parts = vec![format!(
         "FREQ={}",
         match r.freq {
@@ -559,11 +616,8 @@ fn rule_text(r: &Rule) -> String {
     if let Some(c) = r.count {
         parts.push(format!("COUNT={c}"));
     }
-    match &r.until {
-        None => {}
-        Some(Until::Date(d)) => parts.push(format!("UNTIL={}", d.format("%Y%m%d"))),
-        Some(Until::Local(t)) => parts.push(format!("UNTIL={}", t.format("%Y%m%dT%H%M%S"))),
-        Some(Until::Utc(t)) => parts.push(format!("UNTIL={}", t.format("%Y%m%dT%H%M%SZ"))),
+    if let Some(u) = &r.until {
+        parts.push(format!("UNTIL={}", until_text(u, when)));
     }
     if let Some(m) = r.by_month {
         parts.push(format!("BYMONTH={m}"));
@@ -610,10 +664,6 @@ fn reminder_of(alarm: &[Prop]) -> Option<i64> {
 fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> Option<Parsed> {
     let get = |name: &str| props.iter().find(|p| p.name == name);
     let start = stamp_of(get("DTSTART")?)?;
-    let zone = match &start {
-        Stamp::Date(_) => Zone::Floating,
-        Stamp::Time(_, z) => z.clone(),
-    };
     let when = match &start {
         Stamp::Date(d) => {
             let end = match (get("DTEND").and_then(stamp_of), get("DURATION")) {
@@ -663,12 +713,8 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
                 .param("VALUE")
                 .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
             if let Some(s) = parse_stamp(v, p.param("TZID"), date_only) {
-                let at = match (&when, &s) {
-                    (When::AllDay { .. }, _) => local_in(&s, &zone).date().and_time(NaiveTime::MIN),
-                    // A date alone takes out the repeat on that day.
-                    (When::Timed { start, .. }, Stamp::Date(d)) => d.and_time(start.time()),
-                    _ => local_in(&s, &zone),
-                };
+                // A date alone takes out the repeat on that day.
+                let at = instance_at(&s, &when);
                 if !except.contains(&at) {
                     except.push(at);
                 }
@@ -706,12 +752,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     extras.extend(kept.iter().cloned());
     let created = unix("CREATED").or(unix("DTSTAMP")).unwrap_or(now);
     let updated = unix("LAST-MODIFIED").unwrap_or(created);
-    let recurrence_id = get("RECURRENCE-ID")
-        .and_then(stamp_of)
-        .map(|s| match (&when, &s) {
-            (When::AllDay { .. }, _) => local_in(&s, &zone).date().and_time(NaiveTime::MIN),
-            _ => local_in(&s, &zone),
-        });
+    let recurrence_id = get("RECURRENCE-ID").and_then(stamp_of);
     let cancelled = get("STATUS").is_some_and(|s| s.value.trim().eq_ignore_ascii_case("CANCELLED"));
     let uid = get("UID")
         .map(|p| p.value.trim().to_string())
@@ -809,7 +850,7 @@ fn write_with(header: &[(&str, &str)], events: &[Event]) -> String {
         }
         match &e.repeat {
             Repeat::Never => {}
-            Repeat::Rule(r) => line(&mut out, &format!("RRULE:{}", rule_text(r))),
+            Repeat::Rule(r) => line(&mut out, &format!("RRULE:{}", rule_text(r, &e.when))),
             Repeat::Unsupported(raw) => line(&mut out, &format!("RRULE:{raw}")),
         }
         for x in &e.except {

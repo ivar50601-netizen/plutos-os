@@ -406,10 +406,20 @@ pub fn occurrences_of(
                 start: start.date(),
                 end: start.date() + length,
             },
-            When::Timed { .. } => Span::Timed {
-                start: to_utc(&zone, start),
-                end: to_utc(&zone, start + length),
-            },
+            When::Timed { .. } => {
+                let begins = to_utc(&zone, start);
+                // A start the clocks skipped is moved forward; its end goes with it, so it keeps
+                // its length and doesn't end before it starts.
+                let skipped = matches!(zone.from_local_datetime(&start), LocalResult::None);
+                Span::Timed {
+                    start: begins,
+                    end: if skipped {
+                        begins + length
+                    } else {
+                        to_utc(&zone, start + length)
+                    },
+                }
+            }
         };
         let o = Occurrence {
             calendar,
