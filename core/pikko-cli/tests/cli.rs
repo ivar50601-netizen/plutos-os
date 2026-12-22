@@ -548,3 +548,26 @@ fn version_flag_prints_the_crate_version() {
         "unexpected output: {stdout}"
     );
 }
+
+#[test]
+fn completions_print_a_script_for_each_shell() {
+    for shell in ["bash", "zsh", "fish"] {
+        let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+            .args(["completions", shell])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{shell}: {out:?}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(!stdout.trim().is_empty(), "{shell}: empty script");
+        assert!(stdout.contains("ask"), "{shell}: no `ask` in\n{stdout}");
+    }
+}
+
+#[test]
+fn completions_reject_an_unknown_shell() {
+    let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+        .args(["completions", "tcsh"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}

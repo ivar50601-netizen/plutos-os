@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use pikko_agent::Tier;
 use pikko_agent::computer::consent::{GsettingsAccess, ScreenAccess};
 use pikko_agent::ipc::{FEATURE_SHOW_ME, Request, Response, Where};
@@ -103,6 +103,26 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ModelsCmd>,
     },
+    /// Print tab completion for your shell, for example:
+    /// pikko completions bash > ~/.local/share/bash-completion/completions/pikko
+    Completions { shell: CompletionShell },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl From<CompletionShell> for clap_complete::Shell {
+    fn from(shell: CompletionShell) -> Self {
+        match shell {
+            CompletionShell::Bash => clap_complete::Shell::Bash,
+            CompletionShell::Zsh => clap_complete::Shell::Zsh,
+            CompletionShell::Fish => clap_complete::Shell::Fish,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -435,6 +455,16 @@ fn screen_access(state: Option<ScreenState>) -> u8 {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Completions come from the command line's own shape; the daemon isn't needed.
+    if let Cmd::Completions { shell } = cli.command {
+        clap_complete::generate(
+            clap_complete::Shell::from(shell),
+            &mut Cli::command(),
+            "pikko",
+            &mut std::io::stdout(),
+        );
+        return ExitCode::SUCCESS;
+    }
     if let Cmd::ScreenAccess { state } = cli.command {
         return ExitCode::from(screen_access(state));
     }
@@ -525,7 +555,9 @@ fn main() -> ExitCode {
         Cmd::Tiers {
             action: Some(TierCmd::Ok),
         } => Request::ClearSafeMode,
-        Cmd::Updates { .. } | Cmd::Models { .. } => unreachable!("handled above"),
+        Cmd::Updates { .. } | Cmd::Models { .. } | Cmd::Completions { .. } => {
+            unreachable!("handled above")
+        }
         Cmd::Tiers {
             action: Some(TierCmd::Set { action, tier }),
         } => {
