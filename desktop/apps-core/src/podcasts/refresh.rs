@@ -72,6 +72,20 @@ impl State {
         h
     }
 
+    /// The server gave a feed, or said it hadn't changed. Only then is what it said kept, so a
+    /// page that isn't a feed (a parked domain, a login page) fails like any other error and
+    /// its `ETag` is never sent back.
+    pub fn fed(&mut self, r: &Response, now: i64) {
+        self.succeeded = Some(now);
+        self.failures = 0;
+        if let Some(e) = r.etag.and_then(header) {
+            self.etag = Some(e);
+        }
+        if let Some(m) = r.last_modified.and_then(header) {
+            self.last_modified = Some(m);
+        }
+    }
+
     /// The check failed in a way the server didn't say: no answer, or an answer that isn't a feed.
     pub fn failed(&mut self, now: i64) {
         self.checked = Some(now);
@@ -103,7 +117,8 @@ pub enum Answer<'a> {
     Failed,
 }
 
-/// Records an answer in `state` and says what it was.
+/// Records an answer in `state` and says what it was. A 200 isn't a success yet: call
+/// [`State::fed`] once its body reads as a feed, or [`State::failed`] if it doesn't.
 pub fn answer<'a>(state: &mut State, r: &Response<'a>, now: i64) -> Answer<'a> {
     state.checked = Some(now);
     state.wait_until = r
@@ -111,20 +126,10 @@ pub fn answer<'a>(state: &mut State, r: &Response<'a>, now: i64) -> Answer<'a> {
         .and_then(|v| retry_after(v, now))
         .map(|t| t.min(now + AT_MOST));
     match r.status {
-        200 | 304 => {
-            state.succeeded = Some(now);
-            state.failures = 0;
-            if let Some(e) = r.etag.and_then(header) {
-                state.etag = Some(e);
-            }
-            if let Some(m) = r.last_modified.and_then(header) {
-                state.last_modified = Some(m);
-            }
-            if r.status == 200 {
-                Answer::Feed(r.body)
-            } else {
-                Answer::Same
-            }
+        200 => Answer::Feed(r.body),
+        304 => {
+            state.fed(r, now);
+            Answer::Same
         }
         410 => {
             state.gone = true;

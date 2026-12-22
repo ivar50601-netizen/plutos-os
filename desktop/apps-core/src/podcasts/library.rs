@@ -322,6 +322,7 @@ impl Library {
                 Answer::Same => {}
                 Answer::Feed(bytes) => match feed::read(bytes) {
                     Ok(feed) => {
+                        show.refresh.fed(r, now);
                         let (added, new) = merge(show, &feed, first, now);
                         out.added = added;
                         out.new = new;

@@ -169,6 +169,17 @@ fn offset(z: &str) -> i64 {
 /// and line breaks kept as new lines, entities decoded, at most [`MAX_TEXT`] characters. Text
 /// without tags keeps its own line breaks.
 pub fn plain_text(s: &str) -> String {
+    plain(s, None)
+}
+
+/// Tags that only style or wrap text. A title is plain text, so these are the only tags taken
+/// out of one; anything else in angle brackets ("The <video> element") is part of the title.
+const STYLE_TAGS: &[&str] = &[
+    "a", "abbr", "b", "big", "br", "cite", "code", "div", "em", "font", "i", "img", "mark", "p",
+    "q", "s", "small", "span", "strike", "strong", "sub", "sup", "u",
+];
+
+fn plain(s: &str, only: Option<&[&str]>) -> String {
     let html = has_tags(s);
     let mut out = String::new();
     let mut rest = s;
@@ -192,7 +203,8 @@ pub fn plain_text(s: &str) -> String {
             .take_while(char::is_ascii_alphanumeric)
             .collect::<String>()
             .to_ascii_lowercase();
-        if name.is_empty() && !closing && !tag.starts_with('!') {
+        let kept = only.is_some_and(|tags| !tags.contains(&name.as_str()));
+        if kept || (name.is_empty() && !closing && !tag.starts_with('!')) {
             // "a < b" is text.
             push_text(&mut out, "<", true);
             rest = &rest[1..];
@@ -218,9 +230,10 @@ pub fn plain_text(s: &str) -> String {
     tidy(&out)
 }
 
-/// Plain text on one line, for titles.
+/// Plain text on one line, for titles: like [`plain_text`], but only tags that style text
+/// ([`STYLE_TAGS`]) are taken out.
 pub fn plain_line(s: &str) -> String {
-    let t = plain_text(s);
+    let t = plain(s, Some(STYLE_TAGS));
     let one = t.split_whitespace().collect::<Vec<_>>().join(" ");
     one.chars().take(MAX_TITLE).collect()
 }

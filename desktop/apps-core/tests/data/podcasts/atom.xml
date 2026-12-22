@@ -18,6 +18,13 @@
     <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>Three bright stars.</p></div></content>
   </entry>
   <entry>
+    <title>May: no date but when it changed</title>
+    <id>urn:uuid:may</id>
+    <updated>2027-05-02T00:00:00Z</updated>
+    <link href="https://sky.example.net/may"/>
+    <link rel="enclosure" href="https://sky.example.net/audio/may.mp3" length="123" type="audio/mpeg"/>
+  </entry>
+  <entry>
     <title>A post without sound</title>
     <id>urn:uuid:no-audio</id>
     <updated>2027-05-01T00:00:00Z</updated>

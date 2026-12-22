@@ -105,14 +105,44 @@ fn an_atom_feed() {
     assert_eq!(f.description, "What to look for this month.");
     assert_eq!(f.link.as_deref(), Some("https://sky.example.net/"));
     assert_eq!(f.image.as_deref(), Some("https://sky.example.net/logo.png"));
-    assert_eq!((f.episodes.len(), f.skipped), (1, 1));
+    assert_eq!((f.episodes.len(), f.skipped), (2, 1));
     let e = &f.episodes[0];
+    assert_eq!(e.audio.url, "https://sky.example.net/audio/june.opus");
+    assert_eq!(e.audio.bytes, Some(9_000_000));
     assert_eq!(e.id, "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a");
     assert_eq!(e.published, Some(1_811_953_802));
     assert_eq!(e.duration, Some(3723));
     assert_eq!(e.description, "Three bright stars.");
     assert_eq!(e.audio.mime.as_deref(), Some("audio/opus"));
     assert_eq!(e.link.as_deref(), Some("https://sky.example.net/june"));
+    // No published date: when it was last changed. A link without rel is the page (RFC 4287).
+    let may = &f.episodes[1];
+    assert_eq!(may.published, Some(1_809_216_000));
+    assert_eq!(may.link.as_deref(), Some("https://sky.example.net/may"));
+}
+
+#[test]
+fn a_feed_that_asks_twice_is_checked_as_seldom_as_it_asks() {
+    // ttl says an hour, sy says once a day: the longer one wins.
+    let rss = br#"<rss version="2.0" xmlns:sy="http://purl.org/rss/1.0/modules/syndication/">
+      <channel><title>T</title><ttl>60</ttl>
+        <sy:updatePeriod>daily</sy:updatePeriod><sy:updateFrequency>1</sy:updateFrequency>
+        <item><guid>a</guid><enclosure url="https://x.example/a.mp3" type="audio/mpeg"/></item>
+      </channel></rss>"#;
+    assert_eq!(feed::read(rss).unwrap().min_interval, Some(86_400));
+}
+
+#[test]
+fn a_feed_with_too_many_episodes_is_cut() {
+    let mut rss = String::from("<rss version=\"2.0\"><channel><title>T</title>");
+    for i in 0..=feed::MAX_EPISODES {
+        rss.push_str(&format!(
+            "<item><guid>{i}</guid><enclosure url=\"https://x.example/{i}.mp3\" type=\"audio/mpeg\"/></item>"
+        ));
+    }
+    rss.push_str("</channel></rss>");
+    let f = feed::read(rss.as_bytes()).unwrap();
+    assert_eq!((f.episodes.len(), f.skipped), (feed::MAX_EPISODES, 1));
 }
 
 #[test]
@@ -266,6 +296,14 @@ fn html_becomes_plain_text_and_is_never_kept() {
         assert_eq!(plain_text(html), want, "{html:?}");
     }
     assert_eq!(plain_line("<p>A</p><p>title</p>\n"), "A title");
+    // A title is plain text: only tags that style it are taken out.
+    for (title, want) in [
+        ("The <video> element", "The <video> element"),
+        ("<b>Bold</b> <live> show", "Bold <live> show"),
+        ("AT&amp;T &lt;live&gt;", "AT&T <live>"),
+    ] {
+        assert_eq!(plain_line(title), want, "{title:?}");
+    }
     assert_eq!(plain_text(&"word ".repeat(10_000)).chars().count(), 20_000);
 }
 
@@ -412,8 +450,10 @@ fn failures_back_off_and_the_server_is_listened_to() {
         ]
     );
     assert_eq!(*waits.last().unwrap(), AT_MOST);
-    // Back to normal after one good answer.
-    refresh::answer(&mut s, &ok(b""), 0);
+    // Back to normal after one good answer: a 200 counts once its body reads as a feed.
+    assert_eq!(refresh::answer(&mut s, &ok(b""), 0), Answer::Feed(b""));
+    assert_eq!(s.failures, 12, "not a success until read");
+    s.fed(&ok(b""), 0);
     assert_eq!((s.failures, s.next()), (0, Some(EVERY)));
     // Retry-After, in seconds and as a date.
     let busy = |v| Response {
@@ -447,7 +487,12 @@ fn what_the_server_said_is_sent_back_and_nothing_else() {
         last_modified: Some("Tue, 08 Jun 2027 06:00:00 GMT"),
         ..Response::default()
     };
-    refresh::answer(&mut s, &r, 0);
+    assert_eq!(refresh::answer(&mut s, &r, 0), Answer::Feed(b""));
+    assert!(
+        s.headers().is_empty(),
+        "kept only once the body reads as a feed"
+    );
+    s.fed(&r, 0);
     assert_eq!(
         s.headers(),
         [
@@ -466,6 +511,14 @@ fn what_the_server_said_is_sent_back_and_nothing_else() {
     };
     assert_eq!(refresh::answer(&mut s, &same, 1), Answer::Same);
     assert_eq!(s.etag.as_deref(), Some("\"abc\""));
+    // A 304 can carry a new tag (RFC 9110, 15.4.5): it replaces the old one.
+    let newer = Response {
+        status: 304,
+        etag: Some("\"v2\""),
+        ..Response::default()
+    };
+    refresh::answer(&mut s, &newer, 2);
+    assert_eq!(s.headers()[0], ("If-None-Match", "\"v2\"".to_string()));
 }
 
 #[test]
@@ -653,8 +706,20 @@ fn nearly_finished_counts_as_played() {
     assert_eq!(at(&l), (30, false));
     l.set_played(id, "garden-0003", true).unwrap();
     assert_eq!(at(&l), (0, true));
-    // A short one: within the last 10 seconds.
-    l.set_position(id, "garden-0002", 95, Some(100), 0).unwrap();
+    // Right on the edge of the last 5%.
+    l.set_position(id, "garden-0003", 2343, None, 0).unwrap();
+    assert_eq!(at(&l), (2343, false));
+    l.set_position(id, "garden-0003", 2344, None, 0).unwrap();
+    assert_eq!(at(&l), (0, true));
+    // Exactly the last 5% of 400 seconds is 20 seconds.
+    l.set_position(id, "garden-0002", 379, Some(400), 0)
+        .unwrap();
+    assert!(!l.show(id).unwrap().episode("garden-0002").unwrap().played);
+    l.set_position(id, "garden-0002", 380, Some(400), 0)
+        .unwrap();
+    assert!(l.show(id).unwrap().episode("garden-0002").unwrap().played);
+    // A short one: within the last 10 seconds, though more than the last 5%.
+    l.set_position(id, "garden-0002", 91, Some(100), 0).unwrap();
     assert!(l.show(id).unwrap().episode("garden-0002").unwrap().played);
     assert!(matches!(
         l.set_played(id, "nope", true),
@@ -716,8 +781,127 @@ fn a_permanent_redirect_moves_the_show_unless_another_is_there() {
             .as_deref(),
         Some("https://third.example.com/feed")
     );
-    assert_ne!(l.show(other).unwrap().url, l.show(id).unwrap().url);
+    assert_eq!(l.show(id).unwrap().url, "https://third.example.com/feed");
+    assert_eq!(l.show(other).unwrap().url, "https://other.example.com/feed");
 }
+
+#[test]
+fn a_redirect_counts_only_with_a_good_answer() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let url = l.show(id).unwrap().url;
+    for status in [500, 404, 410] {
+        let r = Response {
+            status,
+            moved_to: Some("https://elsewhere.example.com/feed"),
+            ..Response::default()
+        };
+        assert_eq!(l.refreshed(id, &r, EP3 + DAY).unwrap().moved_to, None);
+        assert_eq!(l.show(id).unwrap().url, url, "{status}");
+    }
+    let (_d, l) = library();
+    let id = followed(&l);
+    let same = Response {
+        status: 304,
+        moved_to: Some("https://elsewhere.example.com/feed"),
+        ..Response::default()
+    };
+    l.refreshed(id, &same, EP3 + DAY).unwrap();
+    assert_eq!(
+        l.show(id).unwrap().url,
+        "https://elsewhere.example.com/feed"
+    );
+}
+
+#[test]
+fn the_feed_saying_where_it_moved_beats_a_redirect() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let moved = sample("moved.xml");
+    let r = Response {
+        moved_to: Some("https://cdn.example.com/garden"),
+        ..ok(&moved)
+    };
+    l.refreshed(id, &r, EP3 + DAY).unwrap();
+    assert_eq!(
+        l.show(id).unwrap().url,
+        "https://new.example.org/garden/feed"
+    );
+}
+
+#[test]
+fn a_page_that_keeps_coming_back_instead_of_the_feed_backs_off() {
+    // A parked domain or a login page: a 200 that isn't a feed, again and again.
+    let (_d, l) = library();
+    let id = followed(&l);
+    let before = l.show(id).unwrap().refresh;
+    let page = sample("not-a-feed.html");
+    let login = Response {
+        etag: Some("\"login\""),
+        last_modified: Some("Wed, 09 Jun 2027 06:00:00 GMT"),
+        ..ok(&page)
+    };
+    let mut at = EP3 + EVERY;
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        let done = l.refreshed(id, &login, at).unwrap();
+        assert_eq!(done.problem, Some(Problem::NotAFeed));
+        let next = l.show(id).unwrap().refresh.next().unwrap();
+        waits.push(next - at);
+        at = next;
+    }
+    assert_eq!(waits, [AFTER_FAILURE, AFTER_FAILURE * 2, AFTER_FAILURE * 4]);
+    let after = l.show(id).unwrap().refresh;
+    assert_eq!(after.failures, 3);
+    assert_eq!(after.succeeded, before.succeeded);
+    assert_eq!(
+        (after.etag, after.last_modified),
+        (before.etag, before.last_modified)
+    );
+}
+
+#[test]
+fn a_page_before_the_first_feed_does_not_make_old_episodes_new() {
+    let (_d, l) = library();
+    let id = l.follow("https://example.com/feed", None, EP3).unwrap();
+    let page = sample("not-a-feed.html");
+    l.refreshed(id, &ok(&page), EP3).unwrap();
+    let feed = sample("hosted.xml");
+    let done = l.refreshed(id, &ok(&feed), EP3 + AFTER_FAILURE).unwrap();
+    assert!(done.added > 0);
+    assert_eq!(done.new, 0, "the first feed's episodes aren't new");
+}
+
+#[test]
+fn a_show_past_the_limit_drops_old_episodes_nobody_touched() {
+    let big = |from: usize| {
+        let mut rss = String::from("<rss version=\"2.0\"><channel><title>T</title>");
+        for i in from..from + feed::MAX_EPISODES {
+            rss.push_str(&format!(
+                "<item><guid>{i}</guid><enclosure url=\"https://x.example/{i}.mp3\" type=\"audio/mpeg\"/></item>"
+            ));
+        }
+        rss + "</channel></rss>"
+    };
+    let (_d, l) = library();
+    let id = l.follow("https://x.example/feed", None, 0).unwrap();
+    l.refreshed(id, &ok(big(0).as_bytes()), 0).unwrap();
+    l.set_position(id, "5", 60, None, 0).unwrap();
+    l.downloaded(id, "6", 1000, 0).unwrap();
+    // A whole new set: the old ones are gone from the feed, and too many to keep.
+    l.refreshed(id, &ok(big(MAX).as_bytes()), DAY).unwrap();
+    let show = l.show(id).unwrap();
+    assert_eq!(show.episodes.len(), feed::MAX_EPISODES + 2);
+    assert_eq!(show.episode("5").unwrap().position, 60, "started: kept");
+    assert!(
+        show.episode("6").unwrap().download.is_some(),
+        "downloaded: kept"
+    );
+    assert!(show.episode("7").is_none());
+    assert!(show.episode(&(2 * MAX - 1).to_string()).is_some());
+}
+
+const MAX: usize = feed::MAX_EPISODES;
 
 #[test]
 fn a_bad_answer_changes_nothing_but_when_to_try_again() {
@@ -882,8 +1066,56 @@ fn search_ignores_case_and_accents() {
             episode: None
         }
     );
+    let episodes: Vec<_> = hit("ep")
+        .into_iter()
+        .filter(|h| h.show == id)
+        .filter_map(|h| h.episode)
+        .collect();
+    assert_eq!(
+        episodes,
+        [
+            "garden-0003",
+            "garden-0002",
+            "https://cdn.example.com/garden/ep1.mp3"
+        ]
+    );
     assert!(hit("").is_empty() && hit("   ").is_empty());
     assert!(hit("tomato zebra").is_empty());
+}
+
+#[test]
+fn found_episodes_come_newest_first_across_shows() {
+    let (_d, l) = library();
+    let show = |url: &str, items: &[(&str, &str)]| {
+        let id = l.follow(url, None, 0).unwrap();
+        let mut rss = String::from("<rss version=\"2.0\"><channel><title>T</title>");
+        for (guid, date) in items {
+            rss.push_str(&format!(
+                "<item><guid>{guid}</guid><title>Planting</title><pubDate>{date}</pubDate>\
+                 <enclosure url=\"{url}/{guid}.mp3\" type=\"audio/mpeg\"/></item>"
+            ));
+        }
+        rss.push_str("</channel></rss>");
+        l.refreshed(id, &ok(rss.as_bytes()), 0).unwrap();
+    };
+    show(
+        "https://a.example/feed",
+        &[
+            ("january", "Fri, 01 Jan 2027 06:00:00 GMT"),
+            ("june", "Tue, 01 Jun 2027 06:00:00 GMT"),
+        ],
+    );
+    show(
+        "https://b.example/feed",
+        &[("march", "Mon, 01 Mar 2027 06:00:00 GMT")],
+    );
+    let found: Vec<_> = l
+        .search("planting")
+        .unwrap()
+        .into_iter()
+        .filter_map(|h| h.episode)
+        .collect();
+    assert_eq!(found, ["june", "march", "january"]);
 }
 
 #[test]
