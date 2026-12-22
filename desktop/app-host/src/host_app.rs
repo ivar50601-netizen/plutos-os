@@ -92,6 +92,7 @@ impl HostApp {
 fn legacy_title(app: AppId) -> &'static str {
     match app {
         AppId::Calculator => "Calculator",
+        AppId::Contacts => "Contacts",
         AppId::Notes => "Notes",
         AppId::Files => "Files",
         AppId::Viewer => "Viewer",

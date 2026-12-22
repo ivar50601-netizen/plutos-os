@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music|contacts> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -74,6 +74,7 @@ pub fn usage() -> String {
 pub fn app_name(app: AppId) -> &'static str {
     match app {
         AppId::Calculator => "calculator",
+        AppId::Contacts => "contacts",
         AppId::Notes => "notes",
         AppId::Files => "files",
         AppId::Viewer => "viewer",
@@ -117,6 +118,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
     }
     [
         AppId::Calculator,
+        AppId::Contacts,
         AppId::Notes,
         AppId::Files,
         AppId::Viewer,
@@ -357,6 +359,19 @@ mod tests {
             &["clock", "--place", "home"],
             &["clock", "--page", "wifi"],
             &["notes", "--alarm", "1"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn contacts_takes_files_and_no_options() {
+        assert_eq!(p(&["contacts"]).unwrap().app, AppId::Contacts);
+        let a = p(&["contacts", "file:///home/u/people.vcf"]).unwrap();
+        assert_eq!(a.targets, ["file:///home/u/people.vcf"]);
+        for bad in [
+            &["contacts", "--place", "home"][..],
+            &["contacts", "--page", "wifi"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

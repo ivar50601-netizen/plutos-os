@@ -879,6 +879,77 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
   });
 }
 
+// Contacts, a white window: nobody yet, a person, the form with its notice, and the duplicates.
+const A11Y_PERSON = {
+  id: "ana",
+  first: "Ana",
+  last: "Pires",
+  shown: "",
+  company: "Rua Bakery",
+  title: "Baker",
+  phones: [{ at: 0, kind: "mobile", label: "", value: "555 0101" }],
+  emails: [{ at: 0, kind: "work", label: "", value: "ana@example.com" }],
+  links: [],
+  addresses: [{ at: 0, kind: "home", label: "", street: "1 Rua Nova", city: "Porto", region: "", postcode: "4000", country: "" }],
+  birthday: { day: 2, month: 4, year: "1990" },
+  note: "Likes rye",
+};
+const A11Y_PEOPLE = [
+  { id: "ana", name: "Ana Pires", line: "555 0101" },
+  { id: "a2", name: "A. Pires", line: "555 0101" },
+];
+
+const CONTACTS_APP = {
+  "nobody yet": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+  },
+  "a person": async (page: Page) => {
+    await page.getByRole("button", { name: /^Ana Pires/ }).click();
+    await page.getByRole("button", { name: "Export all…" }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  },
+  "the form": async (page: Page) => {
+    await page.getByRole("button", { name: /^Ana Pires/ }).click();
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("textbox", { name: "Company" }).fill("");
+    await page.getByRole("button", { name: /^A. Pires/ }).click();
+    await expect(page.getByRole("alert")).toBeVisible();
+  },
+  "the duplicates": async (page: Page) => {
+    await page.getByRole("button", { name: "Find duplicates (1)" }).click();
+    await expect(page.getByRole("group", { name: "The same phone number" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(CONTACTS_APP)) {
+  test(`Contacts, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const people = name === "nobody yet" ? [] : A11Y_PEOPLE;
+    await mountApp(page, "contacts", {
+      replies: {
+        contacts_list: { people, total: people.length, same: people.length / 2, draft: null },
+        contacts_get: { id: "ana", name: "Ana Pires", person: A11Y_PERSON },
+        contacts_import: { err: "There are no people in that file." },
+        contacts_export: { message: "2 people were exported to Contacts.vcf.", undo: true, show: null },
+        contacts_duplicates: [{ because: "The same phone number", people }],
+      },
+    });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
 test("Viewer, a page of text with find and Show more: axe, high contrast, no motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const text = "Oven guide\n\nHeat the oven for 40 minutes before the first tray.\n\nLet the oven cool before you clean it.";

@@ -377,6 +377,67 @@ fn calc_state_survives_a_round_trip() {
     assert_eq!(again, s);
 }
 
+const ANA: &str = r#"{"id":null,"first":"Ana","last":"Ruiz","shown":"","company":"","title":"","phones":[{"at":null,"kind":"mobile","label":"","value":"555-0101"}],"emails":[],"links":[],"addresses":[{"at":0,"kind":"own","label":"Beach","street":"","city":"Springfield","region":"","postcode":"","country":""}],"birthday":{"day":2,"month":4,"year":""},"note":null}"#;
+const WHO: &str = "2b7f3d0e-6b1c-4f64-9d1e-7a3c5b8e9f01";
+
+#[test]
+fn the_contacts_calls_belong_to_contacts_alone() {
+    assert_eq!(AppId::Contacts.app_id(), "org.pikkoos.Contacts");
+    for raw in [
+        call("contacts_list", r#"{"query":"ana"}"#),
+        call("contacts_get", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_save", &format!(r#"{{"person":{ANA}}}"#)),
+        call("contacts_draft", &format!(r#"{{"person":{ANA}}}"#)),
+        call("contacts_draft", r#"{"person":null}"#),
+        call("contacts_delete", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_import", "null"),
+        call("contacts_opened", "null"),
+        call("contacts_export", r#"{"id":null}"#),
+        call("contacts_export", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_duplicates", "null"),
+        call("contacts_merge", &format!(r#"{{"ids":["{WHO}"]}}"#)),
+        call("contacts_undo", "null"),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Contacts, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Contacts, "{raw}");
+        for other in [
+            AppId::Notes,
+            AppId::Files,
+            AppId::Calculator,
+            AppId::Settings,
+        ] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Contacts, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_contacts_calls_refuse_paths_and_what_they_dont_know() {
+    let save = |person: &str| call("contacts_save", &format!(r#"{{"person":{person}}}"#));
+    assert!(decode(AppId::Contacts, &save(ANA)).is_ok());
+    let list = |n: usize| {
+        let query = "ழ".repeat(n);
+        call("contacts_list", &format!(r#"{{"query":"{query}"}}"#))
+    };
+    assert!(decode(AppId::Contacts, &list(200)).is_ok());
+    for raw in [
+        list(201),
+        save(&ANA.replace(r#""note":null"#, r#""note":null,"photo":"x""#)),
+        save(&ANA.replace(r#""kind":"mobile""#, r#""kind":"satellite""#)),
+        save(&ANA.replace(r#""day":2"#, r#""day":-2"#)),
+        save(&ANA.replace(r#""first":"Ana","#, "")),
+        call("contacts_get", r#"{"id":"../notes/1"}"#),
+        call("contacts_import", r#"{"path":"/etc/passwd"}"#),
+        call("contacts_export", r#"{"id":null,"path":"/tmp/x.vcf"}"#),
+    ] {
+        assert!(decode(AppId::Contacts, &raw).is_err(), "{raw}");
+    }
+}
+
 #[test]
 fn error_words_are_plain_english() {
     for e in [
@@ -523,8 +584,8 @@ fn no_call_takes_a_path_or_command() {
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // System monitor's 2 went with it to its own folder.) Contacts: 11.
+        337,
         "{call_inline}"
     );
 
@@ -612,6 +673,11 @@ fn bindings_are_current() {
     CalcEvalReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcLoadReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcGroupingReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactView::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsDone::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsSame::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsView::export_all(&cfg).unwrap();
     pikko_app_bridge::NotesListReply::export_all(&cfg).unwrap();
     pikko_app_bridge::NoteView::export_all(&cfg).unwrap();
     pikko_app_bridge::NotesSummary::export_all(&cfg).unwrap();

@@ -131,6 +131,7 @@ assets = [
   ["../session/data/units/pikko-session.target.d/pikko-ringer.conf", "usr/lib/systemd/user/pikko-session.target.d/", "644"],
   ["../apps/data/org.pikkoos.Camera.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Calculator.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.Contacts.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Clock.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Files.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Notes.desktop", "usr/share/applications/", "644"],
@@ -171,6 +172,7 @@ assets = [
   # (desktop/ui/src/lib/appicons); each .desktop entry names its own.
   ["../ui/src/lib/appicons/org.pikkoos.AppStore.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Calculator.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Contacts.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Camera.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Clock.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Files.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],

@@ -16,6 +16,7 @@ use pikko_web_host::scheme::{Dynamic, Ranged};
 
 use crate::apps::calculator::Calculator;
 use crate::apps::clock::ClockApp;
+use crate::apps::contacts::ContactsApp;
 use crate::apps::convert::Convert;
 use crate::apps::docs::DocsApp;
 use crate::apps::files::Files;
@@ -189,6 +190,12 @@ pub trait AppBackend {
     /// about its unsaved text, so that is kept for a later run.
     fn forget(&self, _session: u32, _keep_draft: bool) {}
 
+    /// The app was started again, with these files, while `window` is open: whether
+    /// that one takes them. Files without a taker open a window of their own.
+    fn takes(&self, _targets: &[TokenTarget], _window: &WindowHandle) -> bool {
+        false
+    }
+
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.
     fn flush(&self, _closing_last: bool) {}
@@ -223,6 +230,10 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             None => Rc::new(NoCalls(None)) as Rc<dyn AppBackend>,
         },
         AppId::Calculator => Rc::new(Calculator::new()),
+        AppId::Contacts => match ContactsApp::new() {
+            Ok(c) => Rc::new(c) as Rc<dyn AppBackend>,
+            Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
+        },
         AppId::Clock => Rc::new(ClockApp::new()),
         AppId::Notes => match Notes::new() {
             Ok(n) => Rc::<Notes>::new(n) as Rc<dyn AppBackend>,

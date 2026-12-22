@@ -6,6 +6,7 @@ inode/directory=org.pikkoos.Files.desktop
 application/zip=org.pikkoos.Files.desktop
 application/pdf=org.pikkoos.Viewer.desktop
 text/plain=org.pikkoos.Viewer.desktop
+text/vcard=org.pikkoos.Contacts.desktop
 application/x-pikko-doc=org.pikkoos.Office.desktop
 application/x-pikko-sheet=org.pikkoos.Office.desktop
 application/x-pikko-slides=org.pikkoos.Office.desktop

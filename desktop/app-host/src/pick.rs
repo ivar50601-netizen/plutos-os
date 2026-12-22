@@ -22,6 +22,8 @@ pub enum PickKind {
     Image,
     /// Any file (a theme to import).
     Any,
+    /// A `.vcf` file (people to add to Contacts).
+    People,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -69,10 +71,19 @@ pub async fn pick_folder() -> Option<PathBuf> {
 pub async fn pick_file(kind: PickKind) -> Option<PathBuf> {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title("Choose a file");
-    if kind == PickKind::Image {
-        let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Pictures"));
-        filter.add_mime_type("image/*");
+    let filter = gtk4::FileFilter::new();
+    match kind {
+        PickKind::Image => {
+            filter.set_name(Some("Pictures"));
+            filter.add_mime_type("image/*");
+        }
+        PickKind::People => {
+            filter.set_name(Some("Contacts (.vcf)"));
+            filter.add_suffix("vcf");
+        }
+        PickKind::Any => {}
+    }
+    if kind != PickKind::Any {
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
         dialog.set_filters(Some(&filters));

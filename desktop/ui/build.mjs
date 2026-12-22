@@ -43,6 +43,7 @@ const TITLES = {
   // The apps' (dist/apps/<name>).
   browser: "Plutos Browser",
   calculator: "Calculator",
+  contacts: "Contacts",
   camera: "Camera",
   clock: "Clock",
   docs: "Docs",

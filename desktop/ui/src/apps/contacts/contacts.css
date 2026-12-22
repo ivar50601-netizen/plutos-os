@@ -1,0 +1,436 @@
+/* Contacts, a white window in the look of Notes. */
+
+.contacts {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / var(--rail) minmax(0, 1fr);
+  position: relative;
+  --rail: clamp(180px, 30%, 270px);
+  --edge: color-mix(in srgb, var(--quiet) 80%, var(--page));
+  --hover: color-mix(in srgb, var(--ink) 4%, var(--page));
+  --press: color-mix(in srgb, var(--ink) 8%, var(--soft-fill));
+  --lift: 0 18px 40px rgba(9, 20, 55, 0.18);
+}
+.contacts.alone {
+  grid-template-columns: minmax(0, 1fr);
+  --rail: 0px;
+}
+[data-hc] .contacts {
+  --edge: var(--ink);
+}
+.contacts :is(h1, h2, p, dl, dd, ul, fieldset) {
+  margin: 0;
+}
+.contacts :is(p, dd, dt, legend, h2) {
+  overflow-wrap: anywhere;
+}
+.contacts :is(button, input, select, textarea):focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.btn:hover {
+  background: var(--press);
+}
+.btn.go {
+  padding-inline: 14px;
+  background: var(--brand);
+  color: var(--page);
+  font-weight: var(--fw-semibold);
+}
+.btn.go:hover {
+  background: color-mix(in srgb, var(--brand) 88%, var(--ink));
+}
+[data-hc] .btn:not(.go) {
+  border-color: var(--ink);
+}
+
+.field,
+.search {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  color-scheme: light;
+}
+.search {
+  border-color: var(--hairline);
+  background: var(--soft-fill);
+}
+.contacts ::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+textarea.field {
+  display: block;
+  resize: vertical;
+}
+
+/* ---------------------------------------------------------------- the list */
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 10px;
+  padding: 14px 8px 10px;
+  border-inline-end: 1px solid var(--hairline);
+  overflow-y: auto;
+}
+.rail-head,
+.rail-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rail-head {
+  justify-content: space-between;
+  padding-inline-start: 4px;
+}
+.rail-head h1 {
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+.rail-foot {
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+.rail-foot .btn {
+  flex: 1 0 auto;
+}
+
+.list {
+  flex: 1 0 8rem;
+  padding: 2px;
+  list-style: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.row {
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+  cursor: pointer;
+}
+.contacts .row:focus-visible {
+  outline-offset: 0;
+}
+.row:hover {
+  background: var(--hover);
+}
+.row[aria-current="true"] {
+  background: var(--chosen-fill);
+}
+[data-hc] .row[aria-current="true"] {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.row-title,
+.row-line {
+  display: block;
+}
+.row .row-title,
+.row .row-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-title {
+  font-weight: var(--fw-semibold);
+}
+.row-line {
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  letter-spacing: var(--ls-caption);
+}
+.row[aria-current="true"] .row-line {
+  color: var(--ink);
+}
+.none {
+  padding: 0 12px;
+  color: var(--quiet);
+}
+
+/* ------------------------------------------------- beside it: one of four */
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 22px 10px;
+}
+.bar h2 {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+/* The room at the end is for the message that lies over it. */
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 22px 84px;
+  border-top: 1px solid var(--hairline);
+}
+.scroll > * {
+  max-width: 620px;
+}
+.pane h2:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.hint,
+.sub {
+  color: var(--quiet);
+}
+.bar ~ .hint,
+.pane > .error {
+  flex: none;
+  padding: 0 22px 10px;
+}
+.pane > .error:first-child {
+  padding-top: 14px;
+}
+.contacts .empty {
+  margin: auto;
+  padding: 22px;
+  color: var(--quiet);
+  font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+.error {
+  font-weight: var(--fw-medium);
+}
+.error::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+  vertical-align: 1px;
+}
+
+.start {
+  margin: auto;
+  max-width: 440px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---- a person ---- */
+
+.contacts .facts {
+  margin-top: 14px;
+}
+.facts > div {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: 2px 14px;
+  padding: 6px 0;
+  border-top: 1px solid var(--hairline);
+}
+.facts dt {
+  color: var(--quiet);
+}
+.facts dd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.facts dd > span {
+  min-width: 0;
+  padding-block: 8px;
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.facts .btn {
+  flex: none;
+}
+
+/* ---- the form ---- */
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+.labelled {
+  display: block;
+}
+.labelled > span,
+.group > legend {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+.contacts fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+.contacts .group {
+  margin-block: 18px;
+}
+.group > legend {
+  padding: 0;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.line select {
+  flex: 0 1 8.5rem;
+  width: auto;
+}
+.line input {
+  flex: 1 1 11rem;
+}
+.line .year {
+  flex: 0 1 5.5rem;
+}
+.line .btn {
+  margin-inline-start: auto;
+}
+.address {
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+.address .labelled {
+  margin-bottom: 10px;
+}
+.address .pair,
+.address .pair .labelled {
+  margin-bottom: 0;
+}
+
+/* ---- the duplicates ---- */
+
+.contacts .same {
+  margin-top: 14px;
+  padding: 10px 14px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+.same > legend {
+  padding: 0 6px;
+  font-weight: var(--fw-medium);
+}
+.pick {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 6px 0;
+  cursor: pointer;
+}
+.pick input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--brand);
+  translate: 0 2px;
+}
+.same .btn {
+  margin-top: 6px;
+}
+
+/* ------------------------------------------------- what was just done, with Undo */
+
+.toast {
+  position: absolute;
+  inset-inline: calc(var(--rail) + 16px) 16px;
+  bottom: 16px;
+  width: fit-content;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 16px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: var(--lift);
+}
+.toast p {
+  margin-inline-end: 8px;
+}
+.toast .btn {
+  flex: none;
+}
+
+/* --------------------------------------- a small window, or very large text */
+
+@media (max-width: 620px) {
+  .bar,
+  .scroll,
+  .bar ~ .hint,
+  .pane > .error {
+    padding-inline: 14px;
+  }
+  .facts > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
