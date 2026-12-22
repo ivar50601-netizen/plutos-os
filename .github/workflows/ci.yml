@@ -1,6 +1,7 @@
 name: CI
 # What gates a merge (the founder's rule, 2026-12-18): a pull request merges
-# once its unit jobs pass: changes, no-attribution, test, desktop-logic
+# once its unit jobs pass: changes, no-attribution, test, test-hooks,
+# core-clippy, desktop-logic
 # (Ubuntu), notices, packaging-scripts, core-office, core-appsrc, pap (the
 # Plutos Agent Protocol's crates and generated copies), ui-lint
 # (ESLint, the markup ban, TypeScript) and gtk-clippy (clippy on the GTK and
@@ -77,18 +78,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.93.1
-        with:
-          components: clippy
       # pikko-appsrc-helper links libflatpak and pikko-input-helper libxkbcommon on Linux.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: core
       - run: cargo test --workspace --locked
+
+  test-hooks:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
       # The helper's own tests, with the test seams its integration tests use.
       - run: cargo test -p pikko-input-helper --features test-hooks --locked
       # The stage 4 bench's idle stamps, which only test builds use (ADR-0038).
-      - run: cargo test -p pap-tree -p pikko-agent --features pap-tree/test-hooks,pikko-agent/test-hooks --locked
+      - run: cargo test -p pap-tree --features test-hooks --locked --lib --test waitfor
+      - run: cargo test -p pikko-agent --features pap-tree/test-hooks,pikko-agent/test-hooks --locked --lib --test computer_bench
+
+  core-clippy:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.93.1
+        with:
+          components: clippy
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
       # The phone link with its rig seam (a file for the secret store), and agentd with its.
       - run: cargo clippy -p pikko-link -p agentd --features pikko-link/test-hooks,agentd/test-hooks --all-targets --locked -- -D warnings
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -575,7 +607,20 @@ jobs:
       - name: The browser's AppArmor profile, live (GitHub's runners)
         if: runner.environment == 'github-hosted'
         run: bash desktop/docker/browser-apparmor-test.sh
-      - run: docker run --rm ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }} "$PKG_IMAGE"
+      - name: The package test (15 minutes at most)
+        env:
+          LIMITS: ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }}
+          NAME: pikko-apps-test-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arch }}
+        run: |
+          status=0
+          # shellcheck disable=SC2086
+          timeout 15m docker run --rm --name "$NAME" $LIMITS "$PKG_IMAGE" || status=$?
+          if [ "$status" = 124 ]; then
+            echo "::error::The package test was still running after 15 minutes. What it was running:"
+            docker exec "$NAME" ps -eo pid,etime,args 2>&1 || true
+            docker rm -f "$NAME" >/dev/null 2>&1 || true
+          fi
+          exit "$status"
       - run: |
           mkdir -p debs
           id="$(docker create "$PKG_IMAGE")"
@@ -870,6 +915,8 @@ jobs:
     needs:
       - changes
       - test
+      - test-hooks
+      - core-clippy
       - test-macos
       - core-package
       - packaging-scripts
@@ -901,6 +948,8 @@ jobs:
     needs:
       - changes
       - test
+      - test-hooks
+      - core-clippy
       - test-macos
       - core-package
       - packaging-scripts
