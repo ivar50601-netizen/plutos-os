@@ -551,15 +551,26 @@ fn version_flag_prints_the_crate_version() {
 
 #[test]
 fn completions_print_a_script_for_each_shell() {
-    for shell in ["bash", "zsh", "fish"] {
+    // Each shell gets its own kind of script, and it knows the commands.
+    for (shell, marker) in [
+        ("bash", "complete -F _pikko"),
+        ("zsh", "#compdef pikko"),
+        ("fish", "complete -c pikko"),
+    ] {
         let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
             .args(["completions", shell])
             .output()
             .unwrap();
         assert!(out.status.success(), "{shell}: {out:?}");
         let stdout = String::from_utf8(out.stdout).unwrap();
-        assert!(!stdout.trim().is_empty(), "{shell}: empty script");
-        assert!(stdout.contains("ask"), "{shell}: no `ask` in\n{stdout}");
+        assert!(
+            stdout.contains(marker),
+            "{shell}: no `{marker}` in\n{stdout}"
+        );
+        assert!(
+            stdout.contains("device-only"),
+            "{shell}: no `device-only` in\n{stdout}"
+        );
     }
 }
 
