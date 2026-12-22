@@ -1,4 +1,4 @@
-// Clock's window below its bar (docs/design/2026-12-17-clock-design.md): its three pages,
+// Clock's window below its bar: its three pages,
 // the box an alarm or a timer is made in, and the line at the bottom. The host is the pretend one in
 // src/lib/mock-appbridge.ts. axe, contrast and motion are in a11y.spec.ts, the assistant's verbs in
 // pap-apps.spec.ts.

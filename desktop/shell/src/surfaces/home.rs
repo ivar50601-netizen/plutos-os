@@ -1,5 +1,5 @@
 //! The conversation home: one web surface on the main display, below every
-//! window and above the wallpaper (docs/design/2026-12-13-conversation-home.md).
+//! window and above the wallpaper.
 //! It is the desktop: the jobs rail, the thread and the composer. It
 //! replaces the dock and the desktop icons at session start.
 //!

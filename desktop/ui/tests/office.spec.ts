@@ -1,4 +1,4 @@
-// The Office window (docs/design/2026-12-12-office-app.md): a Home tab, a tab
+// The Office window: a Home tab, a tab
 // per open file with its own editor in a frame, Ask on Home, opening a file
 // from outside as a tab (or showing the tab that has it), the question before
 // unsaved changes are lost, and the keys that move between tabs. The host is

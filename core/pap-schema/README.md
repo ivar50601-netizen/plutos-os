@@ -4,9 +4,7 @@ The wire format of the Plutos Agent Protocol (PAP): the Protocol Buffers
 schema, the fixed 28-byte frame header, the per-stream string table, snapshot
 parts and the JSON debug mirror.
 
-- Schema: [`docs/design/pap/pap-v1.proto`](../../docs/design/pap/pap-v1.proto)
-- Spec: [`docs/design/2026-12-15-plutos-agent-protocol.md`](../../docs/design/2026-12-15-plutos-agent-protocol.md)
-- Overview, versioning rules and the contributor projects: [`docs/design/pap/README.md`](../../docs/design/pap/README.md)
+- Schema: [`proto/pap-v1.proto`](proto/pap-v1.proto)
 - Licence: Apache-2.0
 
 `src/gen/` is generated from the schema and committed. After changing the
@@ -27,6 +25,3 @@ conformance app ([`core/pap-conformance`](../pap-conformance)) needs a
 compositor, so it runs in full runs only: the `os-labwc` job, rig tests
 `pap_conformance` and `pap_qt`.
 
-## Good first issues
-
-See [`docs/design/pap/good-first-issues.md`](../../docs/design/pap/good-first-issues.md#pap-schema).

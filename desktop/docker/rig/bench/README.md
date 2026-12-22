@@ -3,8 +3,7 @@
 This folder measures the screenshot loop (0.4.0) against the text-first PAP
 loop on the practice app. It records tokens, speed, success, fallbacks and
 the input helper's CPU, memory and wakeups. It was built in stage 1 (Task 7)
-and is reused in stages 2 to 7. The report's rows are the Benchmarks rows of
-`docs/design/2026-12-15-plutos-agent-protocol.md`.
+and is reused in stages 2 to 7.
 
 | File | What it is |
 |---|---|
@@ -23,8 +22,8 @@ on local pages (`web/serve.py`): find and open, fill a form, a 2,000-row
 table, a long article, and a page that changes while it is read. Each runs
 in a fresh Firefox ESR profile, both ways, alternating, with agentd's bench
 log on and the helper and Firefox's whole process tree sampled.
-`web/report_web.py` prints the tables and says whether the add-on meets the
-bar in section 10 of `docs/design/2026-12-17-pap-for-web-apps.md`.
+`web/report_web.py` prints the tables and says whether the add-on meets its
+bar.
 
 ```sh
 desktop/docker/ui-run.sh bash -c "npm ci && PIKKO_UI_ONLY=addon node build.mjs && npm run build:test"

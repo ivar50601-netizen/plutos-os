@@ -143,8 +143,7 @@
      opacity); one that goes away is quicker than it came. Only `transform`
      (also as the individual `scale` and `translate` properties, which leave
      a `transform` that centres an element alone) and `opacity` are animated,
-     so every frame is a compositor frame and no layout runs; see
-     docs/design/2026-12-12-motion-and-smoothness.md. Raw durations and
+     so every frame is a compositor frame and no layout runs. Raw durations and
      easings in a stylesheet are flagged by scripts/lint-check.mjs; a
      deliberate one carries "motion-exception: why".
        fast  120  hover and press, small state changes, every exit

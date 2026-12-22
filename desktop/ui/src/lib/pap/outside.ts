@@ -12,10 +12,10 @@
 //   and at five points of every line the text's own element is on top with
 //   nothing between it and its ground, nor anything hit testing can't find
 //   over it (an element that takes no pointer, a positioned ::before or
-//   ::after of anything but the text's own element). The known limits are
-//   in docs/design/pap/web-limits.md. Field values, editable text and a button's own words pass the
-//   same checks; a placeholder never counts as shown. `hidden` and
-//   `aria-hidden` hide nothing: what shows is read.
+//   ::after of anything but the text's own element). Field values, editable
+//   text and a button's own words pass the same checks; a placeholder never
+//   counts as shown. `hidden` and `aria-hidden` hide nothing: what shows is
+//   read.
 // - A label for screen readers (aria-label, aria-labelledby, alt, title,
 //   hidden text) names only a control (or a picture) with no visible words,
 //   and is then marked "not shown on screen". When a control's name differs

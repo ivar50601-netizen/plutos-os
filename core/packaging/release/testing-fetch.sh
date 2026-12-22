@@ -1,6 +1,6 @@
 #!/bin/sh
-# The test builds of the "testing" channel live as GitHub pre-releases tagged testing-<UTC stamp>
-# (docs/design/2026-12-13-testing-channel.md). Only the newest few are kept.
+# The test builds of the "testing" channel live as GitHub pre-releases tagged testing-<UTC stamp>.
+# Only the newest few are kept.
 #   testing-fetch.sh OUT_DIR [KEEP]     downloads the debs of the newest KEEP builds (default 5)
 #   testing-fetch.sh --prune [KEEP]     deletes the older builds and their tags
 # Only pre-releases whose tag is exactly testing-<12 digits> are ever listed or deleted, and a

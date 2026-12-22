@@ -6,7 +6,7 @@ Exec=pikko-app sheets %U
 Icon=org.pikkoos.Office
 Terminal=false
 # Kept so shortcuts, pinned dock items, xdg-open and MIME defaults that name
-# this app still work: it runs Office (docs/design/2026-12-12-office-app.md),
+# this app still work: it runs Office,
 # and the Apps grid shows only Office.
 NoDisplay=true
 Categories=Office;Spreadsheet;

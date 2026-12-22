@@ -240,7 +240,7 @@ jobs:
           [ -z "$tags" ] || sh core/packaging/release/phase-fetch.sh "$pool" "$RUNNER_TEMP/phase-table" $tags
           ls -1 "$pool"
           cat "$RUNNER_TEMP/phase-table"
-      # The testing channel's suite (docs/design/2026-12-13-testing-channel.md) is rebuilt with every
+      # The testing channel's suite is rebuilt with every
       # site, or this deploy would remove it. A full release does not change what it holds.
       - name: Fetch the last few test builds, for the testing suite
         if: needs.version.outputs.prerelease == 'false'

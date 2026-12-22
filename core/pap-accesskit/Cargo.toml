@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-# PAP's roles are 0.25's (docs/design/pap/pap-v1.proto). src/roles.rs matches
+# PAP's roles are 0.25's (core/pap-schema/proto/pap-v1.proto). src/roles.rs matches
 # on every role, so an update that adds one doesn't build until it is mapped.
 accesskit = "~0.25.2"
 pap-schema = { path = "../pap-schema" }

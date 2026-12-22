@@ -1,5 +1,5 @@
 // What rings, and what was missed: a white bar at the top of the main screen, over everything,
-// full-screen windows too (docs/design/2026-12-17-clock-design.md). The host sends
+// full-screen windows too. The host sends
 // `ringing`: the alarms and timers that ring, alarms first, and a sentence for each one that was
 // missed, which makes no sound and stays until OK. More than one thing makes it a card with rows.
 // With nothing left the host closes the window.

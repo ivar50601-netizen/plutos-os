@@ -13,7 +13,7 @@ A lowercase **p** with a flat shoulder, whose hole is Pluto's heart, upright. On
 | `plutos-mark-ink.svg`, `plutos-mark-white.svg` | One-colour versions for print, stamps, embossing and menu bars |
 | `plutos-app-icon.svg`, `png/plutos-app-icon-*.png` | App icon, 1024 down to 16 px |
 
-`render-png.sh` draws every PNG again from the SVGs, with the boot menu's and the installer's copies (`os/grub/pikko`, `os/calamares/branding/pikko`) and the README's (`docs/images`). The SVGs of the whole word name the Unbounded font; use the PNGs where it can't load. The same drawing is the Preact component `desktop/ui/src/lib/components/Logo.tsx`; keep them together. Plymouth plays the build from PNG frames that `os/plymouth/render-frames.mjs` renders at package build time (not committed).
+`render-png.sh` draws every PNG again from the SVGs, with the boot menu's and the installer's copies (`os/grub/pikko`, `os/calamares/branding/pikko`) and the README's (`brand/images`). The SVGs of the whole word name the Unbounded font; use the PNGs where it can't load. The same drawing is the Preact component `desktop/ui/src/lib/components/Logo.tsx`; keep them together. Plymouth plays the build from PNG frames that `os/plymouth/render-frames.mjs` renders at package build time (not committed).
 
 At 32 px and under the heart is drawn larger (1.8 instead of 1.5), or it closes up.
 

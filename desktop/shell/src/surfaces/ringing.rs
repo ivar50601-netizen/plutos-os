@@ -1,4 +1,4 @@
-//! What rings and what was missed (docs/design/2026-12-17-clock-design.md): one card at
+//! What rings and what was missed: one card at
 //! the top of the main screen, over everything (the overlay layer), full-screen windows too. It
 //! exists only while there is something to show (`host::ring`), takes clicks on the card alone, and
 //! has the keyboard only after Super+P.

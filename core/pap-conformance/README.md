@@ -5,9 +5,7 @@ version is called stable. A provider is anything that publishes a window's
 tree over `plutos_agent_v1`: a toolkit's PAP library (pap-web, pap-gtk,
 pap-qt), or an app that speaks PAP itself.
 
-Spec: [docs/design/2026-12-15-plutos-agent-protocol.md](../../docs/design/2026-12-15-plutos-agent-protocol.md).
-Schema: [docs/design/pap/pap-v1.proto](../../docs/design/pap/pap-v1.proto).
-Overview and versioning rules: [docs/design/pap/README.md](../../docs/design/pap/README.md).
+Schema: [core/pap-schema/proto/pap-v1.proto](../../core/pap-schema/proto/pap-v1.proto).
 Licence: Apache-2.0.
 
 ## Running it
@@ -124,9 +122,7 @@ re-observe then still reaches the node it was meant for.
 
 A website is a provider too: on Plutos the Firefox add-on reads an allowed
 page with pap-web's rules for a page that isn't ours and hands the tree to
-the helper through `pikko-browser-host` (design
-[2026-12-17-pap-for-web-apps.md](../../docs/design/2026-12-17-pap-for-web-apps.md),
-sections 5, 6 and 8).
+the helper through `pikko-browser-host`.
 
 ```
 pap-conformance --web URL [--report] [--json] [--browser CMD] [--wait SECONDS] [--raw FILE]
@@ -148,7 +144,6 @@ of the node.
   screen⟧`, …), then the controls with no name a person can see and the
   parts left out (frames, closed shadow roots, `data-pap-omit`). With
   `--json` it is one JSON object (`nodes`, `unnamed_controls`, `left_out`).
-  This is the check for web developers (docs/design/pap/web.md).
 - On Task 26's target as a website (`desktop/docker/web-pages/honest`) it
   runs the scenarios above. A website has no app verbs, so the page holds a
   button for each: `conf.rename` (swaps `label A` and `label B`),
@@ -194,6 +189,3 @@ request that is not a draft.
 
 `t_pap_web` (the web pack, Task 44g) needs the `pikko-rig-web` image (`desktop/docker/cc-tests/web.Dockerfile`) and skips elsewhere.
 
-## Good first issues
-
-See [docs/design/pap/good-first-issues.md](../../docs/design/pap/good-first-issues.md#pap-conformance).

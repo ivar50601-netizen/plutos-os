@@ -60,7 +60,7 @@ st_notices() {
     git diff --exit-code -- core/packaging/THIRD-PARTY-NOTICES.txt
 }
 st_ui() {
-  ui_deps && $UI node --test /src/tools/old-colours.test.mjs /src/tools/pap-web-page.test.mjs && $UI node /src/tools/old-colours.mjs && $UI npm run lint && $UI npm run typecheck && $UI npx playwright test
+  ui_deps && $UI node --test /src/tools/old-colours.test.mjs && $UI node /src/tools/old-colours.mjs && $UI npm run lint && $UI npm run typecheck && $UI npx playwright test
 }
 st_session() {
   ui_deps && $UI npm run build:test &&

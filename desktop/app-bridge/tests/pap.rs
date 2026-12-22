@@ -366,7 +366,8 @@ fn roles_are_the_proto_numbers() {
     }
     // Every proto role has its twin.
     let proto = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/design/pap/pap-v1.proto"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../core/pap-schema/proto/pap-v1.proto"),
     )
     .unwrap();
     let start = proto.find("enum Role {").unwrap();

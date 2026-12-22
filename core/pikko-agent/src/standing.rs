@@ -1,5 +1,5 @@
 //! Standing jobs: things the person asked the assistant to keep doing, on a
-//! daily or weekly clock (docs/design/2026-12-13-conversation-home.md, 5).
+//! daily or weekly clock.
 //!
 //! [`JobManager`] holds the jobs and their state, keeps them in a file, and
 //! says which are due ([`JobManager::take_due`]). It never runs anything:

@@ -5,8 +5,8 @@
 // and the encoder that turns trees into PAP frame bodies: snapshots in parts
 // (long values as text deltas inside them), field-level diffs (typing as text
 // deltas), invoke results. The rules are the spec's Node table
-// (docs/design/2026-12-15-plutos-agent-protocol.md) and the comments of
-// docs/design/pap/pap-v1.proto; pap-tree's diff and pap-schema's
+// and the comments of
+// core/pap-schema/proto/pap-v1.proto; pap-tree's diff and pap-schema's
 // split_snapshot (core/) are the reference for what a consumer expects.
 #ifndef PAP_QT_TREE_H
 #define PAP_QT_TREE_H

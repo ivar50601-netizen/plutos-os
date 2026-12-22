@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-on-dark.png">
-  <img src="docs/images/logo-on-light.png" alt="Plutos" width="300">
+  <source media="(prefers-color-scheme: dark)" srcset="brand/images/logo-on-dark.png">
+  <img src="brand/images/logo-on-light.png" alt="Plutos" width="300">
 </picture>
 
 ### The desktop that makes your apps
@@ -22,7 +22,7 @@ Plutos is a free, open-source Linux desktop for people who'd rather ask than cli
 [Roadmap](#roadmap) ·
 [Contributing](#contributing)
 
-<img src="docs/images/demo.gif" alt="Making an app in Plutos: asked for an expense tracker, it says what the app could reach, waits for Make it, then adds 4.50 for coffee by pressing Add by name. An invoice window then shows the named list the assistant reads." width="800">
+<img src="brand/images/demo.gif" alt="Making an app in Plutos: asked for an expense tracker, it says what the app could reach, waits for Make it, then adds 4.50 for coffee by pressing Add by name. An invoice window then shows the named list the assistant reads." width="800">
 
 <sub>Design preview of the first public image. Making apps and PAP are being tested and aren't in a release yet. [What works today](#what-works-today).</sub>
 
@@ -64,8 +64,8 @@ Plutos OS is a free desktop operating system for everyone, built on Ubuntu. Its 
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/review.jpg" alt="A review card listing five changes to files, each with Open and Undo"></td>
-    <td width="50%"><img src="docs/images/signin.png" alt="The Plutos sign-in screen: a large clock, a person’s name and the password field"></td>
+    <td width="50%"><img src="brand/images/review.jpg" alt="A review card listing five changes to files, each with Open and Undo"></td>
+    <td width="50%"><img src="brand/images/signin.png" alt="The Plutos sign-in screen: a large clock, a person’s name and the password field"></td>
   </tr>
   <tr>
     <td><b>Review</b>: check what a background job did, and undo one change or all of them. Part of agent mode, which is off by default while it is tested.</td>
@@ -73,7 +73,7 @@ Plutos OS is a free desktop operating system for everyone, built on Ubuntu. Its 
   </tr>
 </table>
 
-<p align="center"><img src="docs/images/home.jpg" alt="The Plutos home screen: a morning brief, a spreadsheet that was asked for, a card asking before it deletes 14 old installers, and a list of running jobs on the left" width="900"></p>
+<p align="center"><img src="brand/images/home.jpg" alt="The Plutos home screen: a morning brief, a spreadsheet that was asked for, a card asking before it deletes 14 old installers, and a list of running jobs on the left" width="900"></p>
 
 <sub>Screenshots are the real interface with sample data.</sub>
 
@@ -96,7 +96,7 @@ flowchart LR
 | How it acts | A guessed point on the screen | A named action on a real control |
 | Works offline | No | Yes, with a local text model |
 
-These figures are **calculated in the [specification](docs/design/2026-12-15-plutos-agent-protocol.md#benchmarks), not measured yet**. The benchmark that will replace them is [in the repository](desktop/docker/rig/bench/).
+These figures are **calculated, not measured yet**. The benchmark that will replace them is [in the repository](desktop/docker/rig/bench/).
 
 **Safe by design**
 
@@ -106,9 +106,9 @@ These figures are **calculated in the [specification](docs/design/2026-12-15-plu
 
 **Where it is today.** The schema, the tree and diff engine, and support in Plutos's own apps are in `main`, switched off by default. The Wayland protocol and shared-memory transport are being built now.
 
-**Make your app work with it.** The [developer documentation](docs/developers/README.md) starts with a small app, shows you what the assistant sees, and has the exact rules and limits. It works today, with any Linux app.
+**Make your app work with it.** Start from the [shopping list](examples/shopping-list/), a small app the assistant can use. It works today, with any Linux app.
 
-**Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a [GTK, Qt or web provider, or the conformance tests](docs/design/pap/README.md#projects-for-contributors). Start with [`docs/design/pap`](docs/design/pap/README.md): the specification, the wire format, the conformance app and [good first issues](docs/design/pap/good-first-issues.md).
+**Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a GTK, Qt or web provider, or the conformance tests. Start with the [schema](core/pap-schema/proto/pap-v1.proto) and the [conformance app](core/pap-conformance/).
 
 ## Install
 
@@ -195,7 +195,6 @@ The model never gets a command line. It can only pick from a fixed list of typed
 | [`desktop/`](desktop/) | The shell, sign-in, built-in apps and their interface (Rust and TypeScript) |
 | [`os/`](os/) | The USB image, installer, updates and recovery |
 | [plutos-mobile](https://github.com/plutos-operating-system/plutos-mobile) | The phone app, not published yet (React Native), in its own repository |
-| [`docs/design/`](docs/design/) | Design documents and the PAP specification |
 
 ## Roadmap
 

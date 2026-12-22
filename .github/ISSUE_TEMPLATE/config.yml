@@ -3,6 +3,3 @@ contact_links:
   - name: Report a security problem
     url: https://github.com/plutos-operating-system/plutos-os/security/advisories/new
     about: Please report security problems privately, not as an issue.
-  - name: Developer documentation
-    url: https://github.com/plutos-operating-system/plutos-os/blob/main/docs/developers/README.md
-    about: How to build an app for Plutos and how the Agent Protocol works.

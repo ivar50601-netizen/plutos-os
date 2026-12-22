@@ -1,4 +1,4 @@
-//! The conversation home's own types (docs/design/2026-12-13-conversation-home.md).
+//! The conversation home's own types.
 //!
 //! The job types mirror `pikko_ipc`'s (agentd's wire types, which stay free
 //! of ts-rs) with the same serde shapes, so the host converts with
@@ -185,7 +185,7 @@ pub enum HomeAssistantMode {
 
 // -------------------------------------------------------------- the review
 //
-// Agent mode's Review card (docs/design/2026-12-13-agent-mode.md, 3 and 4).
+// Agent mode's Review card.
 // These mirror `pikko_ipc`'s review types with the same serde shapes; sizes
 // and times are narrowed here (`size_kb`, `u32` seconds), so the host
 // converts field by field and a test checks the enums read each other's JSON.

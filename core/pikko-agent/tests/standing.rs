@@ -1,5 +1,5 @@
 //! Standing jobs: the schedule, the limits, the file, and a run through the
-//! assistant (docs/design/2026-12-13-conversation-home.md, 5 and 8).
+//! assistant.
 
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};

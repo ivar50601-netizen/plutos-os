@@ -1,4 +1,4 @@
-// What Clock shows in its drawings (docs/design/2026-12-17-clock/), for its tests.
+// What Clock shows in its drawings, for its tests.
 import type { ClockView } from "../src/gen/apps/ClockView";
 import type { MockClock } from "./harness";
 

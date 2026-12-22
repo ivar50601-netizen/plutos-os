@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shopping list: the example app of docs/developers/tutorial.md.
+"""Shopping list: an example app.
 
 A small GTK 4 app that a person and an assistant can both use. The comments
 marked 1 to 5 are the five things the documentation explains.

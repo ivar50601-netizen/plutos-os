@@ -1,5 +1,5 @@
 //! The file tools of agent mode: `files.create`, `files.move`, `files.rename`
-//! and `files.trash` (docs/design/2026-12-13-agent-mode.md, 1.3). Every change
+//! and `files.trash`. Every change
 //! goes through the journal (written down first, put back by Undo). Nothing is
 //! ever deleted: trash moves into the journal's own 30-day area.
 //!

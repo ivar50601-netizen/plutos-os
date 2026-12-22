@@ -5,8 +5,7 @@
 // app's windows over the Plutos Agent Protocol (PAP). Qt loads it from
 // <plugin path>/accessiblebridge/ when the app enters its event loop; it then
 // works only on Wayland, and only where the compositor offers
-// plutos_agent_provider_v1 (bridge.cpp). Spec:
-// docs/design/2026-12-15-plutos-agent-protocol.md.
+// plutos_agent_provider_v1 (bridge.cpp).
 #include "bridge.h"
 
 #include <QtGui/qaccessiblebridge.h>

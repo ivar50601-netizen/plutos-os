@@ -1,4 +1,4 @@
-// The conversation home (docs/design/2026-12-13-conversation-home.md): the
+// The conversation home: the
 // session's desktop. The page is see-through: the wallpaper is its own window
 // behind it, and everything here floats on it as a white panel. Left, the
 // apps and the jobs the assistant keeps ("Working for you"); then one thread

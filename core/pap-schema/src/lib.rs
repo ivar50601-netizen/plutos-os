@@ -1,6 +1,6 @@
 //! The wire format of the Plutos Agent Protocol (PAP).
 //!
-//! - [`pb`]: the Protocol Buffers messages of `docs/design/pap/pap-v1.proto`
+//! - [`pb`]: the Protocol Buffers messages of `core/pap-schema/proto/pap-v1.proto`
 //!   (generated into `src/gen/`, committed; `tests/regen.rs` keeps it current).
 //! - [`Header`], [`Frame`], [`encode_frame`], [`decode_frame`]: the fixed
 //!   28-byte header and the frame codec. Decoding is safe on hostile input:

@@ -13,7 +13,7 @@ serde_json = "~1.0"
 
 [dev-dependencies]
 # Only tests/regen.rs uses these: it regenerates src/gen/ from
-# docs/design/pap/pap-v1.proto with a vendored protoc, so no build needs one.
+# core/pap-schema/proto/pap-v1.proto with a vendored protoc, so no build needs one.
 prost-build = "~0.14"
 protoc-bin-vendored = "~3.3"
 

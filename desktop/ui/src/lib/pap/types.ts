@@ -3,7 +3,7 @@
 // pap-page's (core/pap-page/src/types.rs, exported by ts-rs to src/gen/apps),
 // which every host of pages checks frames with, so the page and the host
 // share one source; this file re-exports them under the provider's names and
-// keeps the constants and tables. The rules, from docs/design/pap/pap-v1.proto:
+// keeps the constants and tables. The rules, from core/pap-schema/proto/pap-v1.proto:
 //
 // - Field names are the proto's in camelCase. Strings go inline (`key`,
 //   `roleRaw`, `name`, `description`, `label`), never as string-table refs:

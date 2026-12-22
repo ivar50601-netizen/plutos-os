@@ -1,5 +1,4 @@
-//! The change journal (docs/design/2026-12-13-agent-mode.md, section 2 and
-//! 3): order, crash recovery, undo of every kind, limits and expiry.
+//! The change journal: order, crash recovery, undo of every kind, limits and expiry.
 
 use std::fs;
 use std::path::{Path, PathBuf};

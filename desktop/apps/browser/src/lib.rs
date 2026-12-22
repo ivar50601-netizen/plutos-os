@@ -1,6 +1,6 @@
 //! Plutos Browser: Plutos's own web browser on Ubuntu's WebKitGTK, never
-//! patched, with WebKit's bubblewrap sandbox always on
-//! (docs/design/2026-12-17-plutos-browser-design.md). Linux only.
+//! patched, with WebKit's bubblewrap sandbox always on.
+//! Linux only.
 //!
 //! Task 45a, the sandbox check: [`env::scrub_env`] runs first in `main`;
 //! [`doctor`] finds the browser's web process and checks it has its own pid

@@ -1,5 +1,4 @@
-//! The change journal (agent mode, docs/design/2026-12-13-agent-mode.md,
-//! section 2): every change an agent run makes is written down before it
+//! The change journal (agent mode): every change an agent run makes is written down before it
 //! happens, so it can be reviewed, put back, or accepted, and so a crash
 //! never leaves a file half changed.
 //!

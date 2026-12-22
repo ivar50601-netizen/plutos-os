@@ -15,7 +15,7 @@ full=false
 case "${GITHUB_EVENT_NAME:-}" in
     pull_request)
         if [ -n "${BASE:-}" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            if git diff --name-only "$BASE...$GITHUB_SHA" | grep -qvE '^(docs/|marketing/)|\.md$'; then code=true; else code=false; fi
+            if git diff --name-only "$BASE...$GITHUB_SHA" | grep -qvE '\.md$'; then code=true; else code=false; fi
         fi ;;
     push)
         case "${GITHUB_REF:-}" in refs/heads/release/* | refs/heads/integration-*) full=true ;; esac ;;

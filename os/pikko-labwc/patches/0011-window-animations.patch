@@ -239,7 +239,7 @@ index 0000000..5c301d1
 +#include "output.h"
 +#include "view.h"
 +
-+/* The shell's motion tokens (docs/design/2026-12-12-motion-and-smoothness.md). */
++/* The shell's motion tokens. */
 +struct ease {
 +	float x1, y1, x2, y2;
 +};

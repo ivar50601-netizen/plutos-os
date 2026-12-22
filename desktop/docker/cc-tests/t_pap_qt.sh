@@ -3,7 +3,7 @@
 # live rig: the PySide6 practice app (desktop/docker/rig/practice/
 # practice_qt.py) with the plugin on its QT_PLUGIN_PATH.
 #   c_bindings_are_current: the committed protobuf-c bindings are what
-#     protoc-c makes of docs/design/pap/pap-v1.proto (regen.sh --check)
+#     protoc-c makes of core/pap-schema/proto/pap-v1.proto (regen.sh --check)
 #   qt_ring_reads_in_rust_consumer: the plugin's C ring producer (ring.c)
 #     against pap-schema's RingConsumer (pap-qt-ring-check driving the
 #     ring_peer example): sizes and seals, frames in order across many wraps,

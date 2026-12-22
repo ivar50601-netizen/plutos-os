@@ -21,7 +21,7 @@ draw plutos-mark 512 512 brand/png/plutos-mark-512.png
 draw plutos-mark-on-dark 512 512 brand/png/plutos-mark-on-dark-512.png
 for on in dark light; do
   draw "plutos-lockup-on-$on" 1040 240 "brand/png/plutos-lockup-on-$on.png"
-  cp "brand/png/plutos-lockup-on-$on.png" "docs/images/logo-on-$on.png"
+  cp "brand/png/plutos-lockup-on-$on.png" "brand/images/logo-on-$on.png"
 done
 draw plutos-mark-on-dark 192 192 os/grub/pikko/logo.png
 rsvg-convert -w 32 -h 32 -o os/grub/pikko/icons/pikko.png "$work/small-mark.svg"

@@ -1,4 +1,4 @@
-//! The conversation home's pure parts (docs/design/2026-12-13-conversation-home.md):
+//! The conversation home's pure parts:
 //! the saved thread (4), file tokens, and the standing jobs as the page
 //! sees them.
 //!

@@ -1,4 +1,4 @@
-// Clock (docs/design/2026-12-17-clock-design.md): alarms and timers, the stopwatch, and
+// Clock: alarms and timers, the stopwatch, and
 // the time in other cities. The bar above the page, with the names of the three pages, is the
 // window's own: the host is told which page shows, and tells which one was chosen there.
 import { useEffect, useRef, useState } from "preact/hooks";

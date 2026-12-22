@@ -262,8 +262,7 @@ pub fn view_settings() -> Settings {
 /// its first frame (no switch into accelerated mode when the first
 /// animation starts), `never` is software; unset leaves WebKit's default. (WebKitGTK no longer
 /// has the old on-demand policy: the binding offers only these two.)
-/// Unset or anything else changes nothing. A measured choice for the
-/// default is in docs/design/2026-12-12-motion-and-smoothness.md.
+/// Unset or anything else changes nothing.
 pub fn acceleration_policy(name: Option<&str>) -> Option<HardwareAccelerationPolicy> {
     match name? {
         "always" => Some(HardwareAccelerationPolicy::Always),

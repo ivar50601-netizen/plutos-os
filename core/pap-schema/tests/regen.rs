@@ -1,4 +1,4 @@
-//! `src/gen/` is generated from `docs/design/pap/pap-v1.proto` and committed,
+//! `src/gen/` is generated from `proto/pap-v1.proto` and committed,
 //! so no build needs `protoc`. This test regenerates it with the vendored
 //! `protoc` and fails when the committed copy is stale.
 //!
@@ -10,7 +10,7 @@ use std::path::Path;
 #[test]
 fn generated_code_is_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let proto_dir = root.join("../../docs/design/pap");
+    let proto_dir = root.join("proto");
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pap-regen");
     let _ = fs::remove_dir_all(&out);
     fs::create_dir_all(&out).unwrap();

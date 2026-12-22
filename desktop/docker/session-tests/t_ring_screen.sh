@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Session test: what rings, and a screen that is off or a computer about to sleep
-# (docs/design/2026-12-17-clock-design.md), with the real pikko-ringer. The test plays
+# Session test: what rings, and a screen that is off or a computer about to sleep,
+# with the real pikko-ringer. The test plays
 # systemd, logind and the lock screen.
 # - A ring turns the screens on. When a lock was due, they stay dark until it covers them, so
 #   nobody sees the desktop of a computer that would have been locked.

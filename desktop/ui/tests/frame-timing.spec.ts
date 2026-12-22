@@ -1,4 +1,4 @@
-// Numbers behind docs/design/2026-12-12-motion-and-smoothness.md. These do
+// Numbers behind the motion tokens in src/lib/tokens.css. These do
 // not assert a speed (a runner is not the founder's laptop and has no GPU);
 // they print what they measured, prefixed FRAMETIMING, so a run's log is the
 // evidence, and they fail only if a measurement could not be made. What they

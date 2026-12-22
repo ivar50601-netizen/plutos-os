@@ -1,10 +1,7 @@
-// The known limits of the rules for outside pages (docs/design/pap/
-// web-limits.md), each shown as it is today (Task 44g): the fixture pages
-// outside-limit* of src/surfaces/testpage/pap/fixture.ts, read as an outside
-// website is. A test here passes while its limit is still there; the day one
-// is closed, its test and its line in web-limits.md change together. The
-// limits that other tests already show, and the ones no test can pin, are
-// named in web-limits.md with where they are shown or why not.
+// The known limits of the rules for outside pages, each shown as it is today
+// (Task 44g): the fixture pages outside-limit* of
+// src/surfaces/testpage/pap/fixture.ts, read as an outside website is. A test
+// here passes while its limit is still there.
 import { expect, test, type Page } from "@playwright/test";
 import { mount } from "./harness";
 import { STANDARD_VERBS as V, type PapPageFrame, type PapPageNode, type PapPageResult } from "../src/lib/pap/types";

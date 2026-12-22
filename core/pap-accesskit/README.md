@@ -52,7 +52,4 @@ own: `desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh pap_conformance`.
 
 ## More
 
-- Spec: [`docs/design/2026-12-15-plutos-agent-protocol.md`](../../docs/design/2026-12-15-plutos-agent-protocol.md)
-- Overview and versioning rules: [`docs/design/pap/README.md`](../../docs/design/pap/README.md)
-- Good first issues: [`docs/design/pap/good-first-issues.md`](../../docs/design/pap/good-first-issues.md#pap-accesskit)
 - Licence: Apache-2.0

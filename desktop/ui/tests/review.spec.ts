@@ -1,6 +1,5 @@
-// Agent mode's Review card in the home (docs/design/2026-12-13-agent-mode.md,
-// 3 and 4): the list of a job's changes, Undo on one, Undo all and Accept all,
-// the states, the panel for one change, and a card that comes back after a
+// Agent mode's Review card in the home: the list of a job's changes, Undo on one, Undo all and
+// Accept all, the states, the panel for one change, and a card that comes back after a
 // restart. The page is real; the host's answers are canned.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";

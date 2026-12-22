@@ -1,5 +1,4 @@
-//! Agent mode, the run grant (docs/design/2026-12-13-agent-mode.md, 3.4, 7.1,
-//! 7.3, 7.4): the run-or-ask function, and the executor with a grant active.
+//! Agent mode, the run grant: the run-or-ask function, and the executor with a grant active.
 //! Everything outside the grant asks; the never list is always refused.
 
 use std::fs;

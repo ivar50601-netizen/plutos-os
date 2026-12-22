@@ -489,8 +489,8 @@ const fixtures: Record<string, (host: HTMLElement) => void> = {
       ),
     );
   },
-  // The known limits of the rules for outside pages (docs/design/pap/
-  // web-limits.md), one part each, for tests/pap-web-limits.spec.ts.
+  // The known limits of the rules for outside pages, one part each, for
+  // tests/pap-web-limits.spec.ts.
   "outside-limits"(host) {
     const log: string[] = [];
     window.__papLog = log;

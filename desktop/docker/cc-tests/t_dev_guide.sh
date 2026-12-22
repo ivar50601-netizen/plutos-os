@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The example app of the developer guide (docs/developers/tutorial.md) is read
+# The example app of the developer guide is read
 # the way the guide says: its field, its picture-only button, its rows and
 # its status all have names, through the same read as `pikko pap dump`. The
 # launcher file is valid, and its name is the window's app id.

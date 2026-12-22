@@ -1,8 +1,7 @@
 //! Agent mode through the real agentd (the pretend system, debug builds): a
 //! standing "tidy my Downloads" job moves files and makes a folder, one review
 //! lists them, Undo one / Undo all / Accept all work, and a kill in the middle
-//! of a run leaves every file moved or not (docs/design/2026-12-13-agent-mode.md,
-//! section 9, "Done when").
+//! of a run leaves every file moved or not.
 #![cfg(debug_assertions)]
 
 use std::io::{BufRead, Write};

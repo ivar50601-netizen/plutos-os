@@ -211,7 +211,7 @@ test("axe finds no serious or critical violations", async ({ page }) => {
   expect(await serious(page)).toEqual([]);
 });
 
-// Something rings, or was missed (docs/design/2026-12-17-clock-design.md).
+// Something rings, or was missed.
 
 const ringing = (rings: RingView[], missed: MissedView[] = []): Event => ({
   event: "ringing",

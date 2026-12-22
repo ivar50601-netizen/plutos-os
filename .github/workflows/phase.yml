@@ -55,7 +55,7 @@ jobs:
           # shellcheck disable=SC2086 # TAGS is a space-separated list of release tags
           sh core/packaging/release/phase-fetch.sh site/pool/main/p/pikko "$RUNNER_TEMP/phase-table" $TAGS
           cat "$RUNNER_TEMP/phase-table"
-      # The testing channel's suite (docs/design/2026-12-13-testing-channel.md) is rebuilt with every
+      # The testing channel's suite is rebuilt with every
       # site, or this deploy would remove it.
       - name: Fetch the last few test builds, for the testing suite
         if: steps.releases.outputs.latest != ''

@@ -6,9 +6,8 @@ Thanks for helping. Plutos OS is pre-1.0, so there is plenty to shape. You don't
 
 - **Test it.** Try the assistant, then [open an issue](https://github.com/plutos-operating-system/plutos-os/issues) with what you did, what you expected and what happened.
 - **Fix something small.** An unclear message or a missing test is a fine first pull request.
-- **Build an app.** The [developer documentation](docs/developers/README.md) shows how to make one that people and assistants can both use.
-- **Build part of the Plutos Agent Protocol.** A GTK or Qt provider, a library for web apps, or the conformance tests. The [list of projects](docs/design/2026-12-15-plutos-agent-protocol.md#projects-for-open-source-contributors) says what each one needs.
-- **Comment on a design.** The documents in [`docs/design`](docs/design) explain why things are built the way they are.
+- **Build an app.** The [shopping list](examples/shopping-list/) is a small one that people and assistants can both use.
+- **Build part of the Plutos Agent Protocol.** A GTK or Qt provider, a library for web apps, or the conformance tests.
 
 For anything large, open an issue before you start, so nobody's work is wasted.
 
@@ -32,7 +31,7 @@ desktop/docker/ui-run.sh npm run build:test
 desktop/docker/ui-run.sh npx playwright test
 ```
 
-On a Mac, [Work on Plutos from a Mac](docs/developers/contributing-on-a-mac.md) walks through these steps and says what needs Linux.
+On a Mac, the core, the `pikko` command and the desktop's logic build and test as on Linux, once Apple's command-line tools are installed (`xcode-select --install`). The desktop itself, its screens and the full system test need Linux.
 
 `agentd --fake-system` uses pretend tools and a pretend home folder, so it is safe to run anywhere. [`core/README.md`](core/README.md) has an example. `tools/full-test.sh` runs everything CI checks, on a Linux x86_64 machine with Docker and KVM.
 

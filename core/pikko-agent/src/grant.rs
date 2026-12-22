@@ -1,5 +1,4 @@
-//! Agent mode, the run grant and the run-or-ask function
-//! (docs/design/2026-12-13-agent-mode.md, 3.4, 7.1, 7.3 and 7.4).
+//! Agent mode, the run grant and the run-or-ask function.
 //!
 //! A job may carry a grant: folders and kinds of work whose reversible changes
 //! run without asking, because the review card is the approval. Everything

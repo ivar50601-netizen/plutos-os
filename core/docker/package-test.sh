@@ -1,6 +1,5 @@
 #!/bin/sh
-# Installs the pikko .deb into a clean Ubuntu and checks the promises in
-# docs/plans/2026-11-28-ubuntu-package.md (Review Focus 1-4).
+# Installs the pikko .deb into a clean Ubuntu and checks what it promises.
 set -eu
 fail() { echo "FAIL: $*"; exit 1; }
 DEB=$(ls /debs/pikko_*.deb | head -1)

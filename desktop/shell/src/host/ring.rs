@@ -1,4 +1,4 @@
-//! What rings, the host's side (docs/design/2026-12-17-clock-design.md). The ringer
+//! What rings, the host's side. The ringer
 //! decides what rings and makes the sound; this shows it, on one card at the top of the main
 //! screen (`surfaces::ringing`).
 //!

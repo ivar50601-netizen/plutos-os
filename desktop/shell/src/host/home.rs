@@ -1,4 +1,4 @@
-//! The conversation home's side of the host (docs/design/2026-12-13-conversation-home.md).
+//! The conversation home's side of the host.
 //!
 //! The home page takes the dock's place for agentd's cards: it registers as
 //! the page cards are sent to (`dock_page`), so asks, approvals (answered

@@ -136,7 +136,7 @@ bool objectSecure(QObject *obj)
     return ok && (hints & (int(Qt::ImhHiddenText) | int(Qt::ImhSensitiveData))) != 0;
 }
 
-// PAP role numbers (docs/design/pap/pap-v1.proto, Role; frozen).
+// PAP role numbers (core/pap-schema/proto/pap-v1.proto, Role; frozen).
 enum PapRole : int {
     R_UNKNOWN = 0,
     R_CELL = 2,

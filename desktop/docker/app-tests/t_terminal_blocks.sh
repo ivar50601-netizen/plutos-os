@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# App test: commands as blocks (docs/design/2026-12-12-terminal-blocks.md). Real
+# App test: commands as blocks. Real
 # bash in the real Terminal, under the rig: the shell's marks become blocks with
 # the command, folder and git branch; a failed command offers the fix card only
 # while the assistant is on; "Run it" types the command and never runs it; the

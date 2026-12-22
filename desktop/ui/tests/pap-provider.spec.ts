@@ -1,6 +1,6 @@
 // The PAP web provider (src/lib/pap): the page <-> host JSON contract (the
 // app bridge's types, generated into src/gen/apps) against
-// docs/design/pap/pap-v1.proto, the frames it sends for the fixture pages in
+// core/pap-schema/proto/pap-v1.proto, the frames it sends for the fixture pages in
 // src/surfaces/testpage/pap/fixture.ts (window.__papFrames), and how it runs
 // the invokes it is sent (standard verbs and app verbs).
 import { expect, test, type Page } from "@playwright/test";
@@ -21,7 +21,7 @@ import type {
 import { cpLength, cpToUtf16, splitText, textDelta, utf16ToCp } from "../src/lib/pap/text";
 
 const REPO = resolve(import.meta.dirname, "../../..");
-const PROTO = readFileSync(resolve(REPO, "docs/design/pap/pap-v1.proto"), "utf8");
+const PROTO = readFileSync(resolve(REPO, "core/pap-schema/proto/pap-v1.proto"), "utf8");
 const TYPES = readFileSync(resolve(import.meta.dirname, "../src/lib/pap/types.ts"), "utf8");
 const GEN = resolve(import.meta.dirname, "../src/gen/apps");
 const SCHEMA_LIB = readFileSync(resolve(REPO, "core/pap-schema/src/lib.rs"), "utf8");

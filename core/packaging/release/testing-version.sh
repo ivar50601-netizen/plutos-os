@@ -1,6 +1,5 @@
 #!/bin/sh
-# The version and the release tag of a test build (the "testing" channel,
-# docs/design/2026-12-13-testing-channel.md):
+# The version and the release tag of a test build (the "testing" channel):
 #   testing-version.sh CARGO_TOML [YYYYMMDDHHMM] >> "$GITHUB_OUTPUT"
 # The workspace version must be a plain X.Y.Z. The build is X.Y.Z~test<UTC stamp>: under dpkg's
 # ordering "~" sorts before anything, so every test build is older than X.Y.Z itself (the

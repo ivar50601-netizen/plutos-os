@@ -1,4 +1,4 @@
-// What rings (docs/design/2026-12-17-clock-design.md): a white bar at the top of the main
+// What rings: a white bar at the top of the main
 // screen. More than one thing makes it a card with a row for each alarm and timer, and one for those
 // that were missed.
 import AxeBuilder from "@axe-core/playwright";

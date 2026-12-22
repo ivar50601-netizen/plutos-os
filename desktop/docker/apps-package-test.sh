@@ -55,7 +55,7 @@ for f in /usr/share/applications/pikko-mimeapps.list /usr/share/pikko/terminal/b
 done
 # Office is the one office app; Docs, Sheets and Slides stay as hidden aliases
 # that run it, so shortcuts, pinned dock items, xdg-open and MIME defaults that
-# name them keep working (docs/design/2026-12-12-office-app.md).
+# name them keep working.
 grep -qx 'Exec=pikko-app office %U' /usr/share/applications/org.pikkoos.Office.desktop ||
   fail "the Office entry's Exec"
 grep -qx 'NoDisplay=true' /usr/share/applications/org.pikkoos.Office.desktop &&

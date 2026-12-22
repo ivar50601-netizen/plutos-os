@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Session test: asking for alarms and timers on the home screen
-# (docs/design/2026-12-17-clock-design.md, "The assistant"), with the real agentd
+# Session test: asking for alarms and timers on the home screen,
+# with the real agentd
 # (`--fake-system`: no model, no network) and the real pikko-ringer. Its sound is the rig's
 # stand-ins.
 # - A timer that is typed is a row with its name. It rings, on the card, and "stop" ends it.

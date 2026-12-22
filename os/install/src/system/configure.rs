@@ -402,7 +402,7 @@ impl Configure {
     }
 
     /// "Get test builds": what `pikko updates channel testing` writes, so the new system follows
-    /// the testing suite of the Pikko apt site (docs/design/2026-12-13-testing-channel.md): the
+    /// the testing suite of the Pikko apt site: the
     /// source (the stable source's address and key, suite testing) and the unattended-upgrades
     /// pattern. Nothing is written unless the person ticked the box.
     fn testing_channel(&self, ctx: &mut Ctx) -> Result<(), StageError> {

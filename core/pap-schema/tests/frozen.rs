@@ -1,4 +1,4 @@
-//! Field numbers of `docs/design/pap/pap-v1.proto` never change.
+//! Field numbers of `proto/pap-v1.proto` never change.
 //!
 //! `frozen-fields.txt` lists everything the schema has ever frozen:
 //!
@@ -183,7 +183,7 @@ fn repo_file(rel: &str) -> String {
 
 #[test]
 fn field_numbers_never_change() {
-    let proto = repo_file("../../docs/design/pap/pap-v1.proto");
+    let proto = repo_file("proto/pap-v1.proto");
     let frozen = repo_file("tests/frozen-fields.txt");
     let errors = check(&proto, &frozen);
     assert!(
@@ -196,7 +196,7 @@ fn field_numbers_never_change() {
 #[test]
 fn every_schema_number_is_frozen() {
     // Not a compatibility rule, a reminder: a field that ships is listed.
-    let proto = repo_file("../../docs/design/pap/pap-v1.proto");
+    let proto = repo_file("proto/pap-v1.proto");
     let frozen = repo_file("tests/frozen-fields.txt");
     let listed: BTreeSet<&str> = frozen.lines().map(str::trim).collect();
     let missing: Vec<String> = lines(&parse(&proto))

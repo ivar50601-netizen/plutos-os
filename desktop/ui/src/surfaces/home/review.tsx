@@ -1,4 +1,4 @@
-// Agent mode's Review card (docs/design/2026-12-13-agent-mode.md, 3 and 4):
+// Agent mode's Review card:
 // what a job changed while the person was away, one line per change, with
 // Open, Undo, Undo all and Accept all, and a panel that shows one change
 // (created, moved, trashed). The thread keeps only the run's id; the lines

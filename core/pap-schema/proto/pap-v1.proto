@@ -5,8 +5,6 @@
 // repository root). You may not use this file except in compliance with the
 // License.
 //
-// Spec: docs/design/2026-12-15-plutos-agent-protocol.md.
-//
 // WIRE FORMAT
 //
 // Every frame is a fixed 28-byte header followed by one message of this file

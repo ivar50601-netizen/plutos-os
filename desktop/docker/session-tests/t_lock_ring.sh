@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Session test: the lock screen while something rings
-# (docs/design/2026-12-17-clock-design.md), with the real pikko-ringer. Its sound is the
+# Session test: the lock screen while something rings,
+# with the real pikko-ringer. Its sound is the
 # rig's stand-ins.
 #   desktop/docker/rig-run.sh desktop/docker/session-tests/run.sh t_lock_ring
 # - The screen turns blue, also when it is locked while something rings already, and when the

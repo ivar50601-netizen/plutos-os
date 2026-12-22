@@ -1,5 +1,5 @@
-// What rings on a locked computer, and what was missed
-// (docs/design/2026-12-17-clock-design.md). One at a time: the next one shows when this
+// What rings on a locked computer, and what was missed.
+// One at a time: the next one shows when this
 // one is answered. It says what it is and when, and never its name, whatever the view carries.
 import { Button } from "../../lib/components/Button";
 import { LATER, useAnswers } from "../../lib/ringing";

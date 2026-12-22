@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Session test: the card when something rings (docs/design/2026-12-17-clock-design.md),
+# Session test: the card when something rings,
 # with the real pikko-ringer. Its sound is the rig's stand-ins.
 # - It is over a full-screen window and doesn't take the keyboard: what is typed goes on into the
 #   window. Super+P puts the keyboard on it, Esc gives it back and stops nothing; Super+P, Enter

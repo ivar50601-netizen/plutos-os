@@ -1,4 +1,4 @@
-//! What rings, on the lock screen (docs/design/2026-12-17-clock-design.md): what it is
+//! What rings, on the lock screen: what it is
 //! and when. Never its name, which this program doesn't ask for.
 
 use std::rc::Weak;

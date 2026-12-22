@@ -1,6 +1,5 @@
-//! Zip files, most of them made to do harm: each row of the table in
-//! docs/design/2026-12-17-files-zip-design.md has a test here with
-//! a zip made for it. The zips made by Plutos itself come last.
+//! Zip files, most of them made to do harm, each with a test here. The zips
+//! made by Plutos itself come last.
 
 mod zipmaker;
 

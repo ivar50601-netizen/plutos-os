@@ -3,7 +3,7 @@ name: Testing channel
 # "testing" suite of the signed apt site. Only ci.yml calls this, from its testing-channel job
 # (a full run: a push to a release/** or integration-* branch after every test job passed,
 # and PIKKO_TESTING_PUBLISH set).
-# Design: docs/design/2026-12-13-testing-channel.md.
+# github-pages deployment policy: branches `integration-0.4.0`, `main`, `release/*`; tags `v*`.
 on:
   workflow_call:
 permissions:

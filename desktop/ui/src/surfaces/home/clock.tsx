@@ -1,6 +1,6 @@
-// Alarms and timers in the conversation (docs/design/2026-12-17-clock-design.md, "The
-// assistant"): what one is, and two quiet buttons, "Change" (in Clock) and "Turn off". One of them
-// has the ringer's sentence in its second line; with several, what is said stands above them.
+// Alarms and timers in the conversation: what one is, and two quiet buttons, "Change" (in
+// Clock) and "Turn off". One of them has the ringer's sentence in its second line; with
+// several, what is said stands above them.
 //
 // A row is what was true when it was said. Pressing a button asks the host, which looks first.
 import { useEffect, useRef } from "preact/hooks";
