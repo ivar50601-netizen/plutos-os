@@ -32,6 +32,8 @@ desktop/docker/ui-run.sh npm run build:test
 desktop/docker/ui-run.sh npx playwright test
 ```
 
+On a Mac, [Work on Plutos from a Mac](docs/developers/contributing-on-a-mac.md) walks through these steps and says what needs Linux.
+
 `agentd --fake-system` uses pretend tools and a pretend home folder, so it is safe to run anywhere. [`core/README.md`](core/README.md) has an example. `tools/full-test.sh` runs everything CI checks, on a Linux x86_64 machine with Docker and KVM.
 
 ## Pull requests and commits

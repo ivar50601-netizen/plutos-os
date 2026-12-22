@@ -76,6 +76,7 @@ Plutos used to be called Pikko. The command, the package and the settings folder
 - [Troubleshooting](troubleshooting.md)
 - [Words we use](glossary.md)
 - [Versions and changes](versions.md)
+- [Work on Plutos from a Mac](contributing-on-a-mac.md)
 
 ## Get help
 

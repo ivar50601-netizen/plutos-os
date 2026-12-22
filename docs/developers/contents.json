@@ -9,7 +9,7 @@
     { "title": "How it works", "pages": ["how-it-works", "safety", "made-apps"] },
     { "title": "Reference", "pages": ["pikko-command", "screen-json", "roles-and-states", "limits-and-rules"] },
     { "title": "Protocol (draft)", "pages": ["protocol", "protocol-messages", "contribute"] },
-    { "title": "More", "pages": ["troubleshooting", "glossary", "versions"] }
+    { "title": "More", "pages": ["troubleshooting", "glossary", "versions", "contributing-on-a-mac"] }
   ],
   "descriptions": {
     "README": "How to make a Linux app that a person and their assistant can both use on Plutos OS.",
@@ -33,6 +33,7 @@
     "contribute": "Libraries, apps and documentation that need someone to build them.",
     "troubleshooting": "What to do when a window is missing, a control has no name, or Plutos asks too often.",
     "glossary": "The words used in the Plutos developer documentation.",
-    "versions": "What you can rely on, and what changed for people who make apps."
+    "versions": "What you can rely on, and what changed for people who make apps.",
+    "contributing-on-a-mac": "Build, test and try the assistant on a Mac, and what needs Linux."
   }
 }
