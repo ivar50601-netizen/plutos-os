@@ -21,6 +21,7 @@ use crate::apps::docs::DocsApp;
 use crate::apps::files::Files;
 use crate::apps::hwcheck::HwCheck;
 use crate::apps::madeapp::MadeApp;
+use crate::apps::monitor::SystemMonitor;
 use crate::apps::music::MusicApp;
 use crate::apps::notes::Notes;
 use crate::apps::office::OfficeApp;
@@ -229,6 +230,7 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
         },
         AppId::Calculator => Rc::new(Calculator::new()),
         AppId::Clock => Rc::new(ClockApp::new()),
+        AppId::Monitor => Rc::new(SystemMonitor::new()),
         AppId::Notes => match Notes::new() {
             Ok(n) => Rc::<Notes>::new(n) as Rc<dyn AppBackend>,
             Err(e) => Rc::<NoCalls>::new(NoCalls::because(AppId::Notes, e)) as Rc<dyn AppBackend>,

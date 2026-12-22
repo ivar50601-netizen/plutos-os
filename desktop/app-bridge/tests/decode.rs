@@ -522,8 +522,9 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, and Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2.
-        326,
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, and the
+        // system monitor's 2.
+        328,
         "{call_inline}"
     );
 
@@ -1104,6 +1105,29 @@ fn the_clock_calls_belong_to_clock_alone() {
     for ns in ALL_NS {
         assert_eq!(allowed(AppId::Clock, ns), ns == App, "{ns:?}");
     }
+}
+
+#[test]
+fn the_monitor_calls_belong_to_the_monitor_alone() {
+    assert_eq!(AppId::Monitor.app_id(), "org.pikkoos.Monitor");
+    for raw in [
+        call("monitor_view", "null"),
+        call("monitor_force_quit", "null"),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Monitor, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Monitor, "{raw}");
+        for other in [AppId::Notes, AppId::Files, AppId::Clock, AppId::Settings] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    // Nothing else, and never the assistant.
+    use AppNs::*;
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Monitor, ns), ns == App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Monitor, Agent));
+    assert!(!allowed(AppId::Monitor, Power));
 }
 
 #[test]

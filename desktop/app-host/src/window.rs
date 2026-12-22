@@ -398,6 +398,7 @@ fn title_of(app: AppId) -> &'static str {
         AppId::Office => "Office",
         AppId::Browser => "Plutos Browser",
         AppId::Clock => "Clock",
+        AppId::Monitor => "System monitor",
     }
 }
 
@@ -407,6 +408,7 @@ fn default_size(app: AppId) -> (i32, i32) {
         AppId::Convert => (720, 560),
         AppId::HwCheck => (760, 680),
         AppId::Clock => (560, 704),
+        AppId::Monitor => (720, 600),
         _ => (960, 640),
     }
 }

@@ -60,6 +60,7 @@ app_start() {
     files) APP_BUS=org.pikkoos.Files ;;
     viewer) APP_BUS=org.pikkoos.Viewer ;;
     office) APP_BUS=org.pikkoos.Office ;;
+    monitor) APP_BUS=org.pikkoos.Monitor ;;
     *) echo "app_start: no app $app" >&2; return 1 ;;
   esac
   PIKKO_APP_TEST_PAGE="${APP_PAGE-testapp}" rig_spawn "$APP_BIN" "$app" "$@" >"$RIG_OUT/app-$app.log" 2>&1

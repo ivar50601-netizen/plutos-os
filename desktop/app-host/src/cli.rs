@@ -53,7 +53,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-pub const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+pub const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]\n       pikko-app monitor";
 
 /// The page folder and command-line word of an app.
 pub fn app_name(app: AppId) -> &'static str {
@@ -76,6 +76,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Office => "office",
         AppId::Browser => "browser",
         AppId::Clock => "clock",
+        AppId::Monitor => "monitor",
     }
 }
 
@@ -101,6 +102,7 @@ pub fn app_of(name: &str) -> Option<AppId> {
         AppId::MadeApp,
         AppId::Settings,
         AppId::Clock,
+        AppId::Monitor,
     ]
     .into_iter()
     .find(|a| app_name(*a) == name)
@@ -240,7 +242,8 @@ impl Args {
         if app == AppId::Office && out.targets.is_empty() {
             out.new_kind = alias_kind(name);
         }
-        if matches!(app, AppId::Settings | AppId::Clock) && !out.targets.is_empty() {
+        if matches!(app, AppId::Settings | AppId::Clock | AppId::Monitor) && !out.targets.is_empty()
+        {
             return Err(format!("{name} takes no files"));
         }
         Ok(out)

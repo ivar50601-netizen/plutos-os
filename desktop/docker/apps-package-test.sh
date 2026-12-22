@@ -39,7 +39,7 @@ apt-get install -y -qq "$PIKKO_DEB" "$DESKTOP_DEB" "$DEB" >/tmp/install.log 2>&1
 for f in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts; do
   [ -x "$f" ] || fail "$f is missing or not executable"
 done
-ENTRIES="Calculator Camera Clock Files Notes Office Terminal Viewer"
+ENTRIES="Calculator Camera Clock Files Monitor Notes Office Terminal Viewer"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"

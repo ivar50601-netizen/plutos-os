@@ -67,6 +67,9 @@ pub enum AppId {
     /// Plutos Browser's chrome (its own buttons). Decoded only by the separate
     /// `pikko-browser` binary, never by `pikko-app`.
     Browser,
+    /// The system monitor: what each app uses, and quitting one through the
+    /// menu bar's Force quit.
+    Monitor,
 }
 
 impl AppId {
@@ -91,6 +94,7 @@ impl AppId {
             AppId::Office => "org.pikkoos.Office",
             AppId::Clock => "org.pikkoos.Clock",
             AppId::Browser => "org.pikkoos.Browser",
+            AppId::Monitor => "org.pikkoos.Monitor",
         }
     }
 }
@@ -1571,6 +1575,13 @@ pub enum AppCall {
     /// Like `ViewerInfo` it has no argument; the reply carries the token the
     /// page reads the bytes from, at `pikko://app/viewer/doc/<token>`.
     ViewerPdfInfo,
+    /// System monitor: what each app uses now, and the computer's totals over
+    /// the last few minutes (a [`MonitorViewReply`]). The page asks every 2
+    /// seconds; rates are worked out between two asks.
+    MonitorView,
+    /// System monitor: opens the menu bar's Force quit dialog, which lists
+    /// the open apps and asks before one is quit. Nothing is quit here.
+    MonitorForceQuit,
 }
 
 /// The Office-style copies an app can write beside a document.
@@ -1988,6 +1999,49 @@ pub struct ViewerChunk {
     pub lossy: bool,
 }
 
+/// What one app, or the background, uses now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct MonitorApp {
+    /// The desktop id, with `.desktop`; null for the background.
+    pub id: Option<String>,
+    /// The app's name, plain text ("Background" for the background).
+    pub name: String,
+    /// Share of the whole processor, 0 to 100.
+    pub cpu: f64,
+    /// Bytes of memory.
+    #[ts(type = "number")]
+    pub memory: u64,
+    /// Bytes read and written a second.
+    #[ts(type = "number")]
+    pub disk: u64,
+}
+
+/// The computer's totals at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct MonitorPoint {
+    /// Share of the processor busy, 0 to 100.
+    pub cpu: f64,
+    /// Bytes of memory in use.
+    #[ts(type = "number")]
+    pub memory: u64,
+}
+
+/// The reply to `MonitorView`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct MonitorViewReply {
+    /// Busiest first.
+    pub apps: Vec<MonitorApp>,
+    pub background: MonitorApp,
+    pub now: MonitorPoint,
+    #[ts(type = "number")]
+    pub memory_total: u64,
+    /// Oldest first, one a reading, at most the last 5 minutes.
+    pub history: Vec<MonitorPoint>,
+}
+
 /// The Calculator's tabs. There is no currency tab (ruling 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -2161,6 +2215,8 @@ pub enum AppNs {
     Pap,
     /// Plutos Browser's chrome: its buttons and address bar. Only the browser's.
     Browser,
+    /// Only the system monitor's.
+    Monitor,
 }
 
 /// What the Convert app's page may ask for: a fixed list, mirroring
@@ -2518,6 +2574,7 @@ impl AppCall {
             | AppCall::PrintRemove { .. }
             | AppCall::ScanList
             | AppCall::ScanToPdf { .. } => AppNs::Print,
+            AppCall::MonitorView | AppCall::MonitorForceQuit => AppNs::Monitor,
             AppCall::ViewerInfo | AppCall::ViewerText { .. } | AppCall::ViewerPdfInfo => {
                 AppNs::Viewer
             }
@@ -2562,6 +2619,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Photos => matches!(ns, AppNs::App | AppNs::Photos),
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
         AppId::Clock => matches!(ns, AppNs::App | AppNs::Clock),
+        AppId::Monitor => matches!(ns, AppNs::App | AppNs::Monitor),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
         // The browser's chrome: its own calls and the app's. No `Agent`: the

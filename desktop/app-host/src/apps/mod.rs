@@ -7,6 +7,7 @@ pub mod docs;
 pub mod files;
 pub mod hwcheck;
 pub mod madeapp;
+pub mod monitor;
 pub mod music;
 pub mod notes;
 pub mod office;

@@ -1,0 +1,166 @@
+/* The system monitor, a white window (startApp's look "light"): two totals on
+   --soft-fill cards, then the apps as a table, numbers right-aligned in
+   tabular figures. All type is in rem so the text scale applies. */
+
+.monitor {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+h2 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold, 600);
+}
+
+.totals {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.total {
+  background: var(--soft-fill);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.big {
+  margin: 4px 0 8px;
+  font-size: var(--fs-title);
+  font-variant-numeric: tabular-nums;
+}
+
+.of {
+  font-size: var(--fs-body);
+  color: var(--quiet);
+}
+
+.line {
+  display: block;
+  width: 100%;
+  height: 40px;
+}
+
+.line polyline {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.apps-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+button:hover {
+  background: var(--soft-fill);
+}
+button:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 8px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+th:first-child {
+  text-align: start;
+  width: 100%;
+  white-space: normal;
+}
+
+thead th {
+  font-weight: var(--fw-medium);
+  color: var(--quiet);
+}
+
+tbody th {
+  font-weight: normal;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+
+.icon.bg {
+  border-radius: 7px;
+  background: var(--hairline);
+}
+
+.note {
+  display: block;
+  margin: 2px 0 0 34px;
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+}
+
+p.note {
+  margin: 8px 0 0;
+}
+
+.background {
+  color: var(--quiet);
+}
+.background th span[dir] {
+  color: var(--ink);
+}
+
+.error {
+  margin: 0;
+  color: var(--needs-you);
+}
+
+.waiting {
+  margin: 0;
+  color: var(--quiet);
+}

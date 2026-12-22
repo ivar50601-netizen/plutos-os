@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=System monitor
+Comment=See what each app is using, and quit one that slows the computer down
+Exec=pikko-app monitor
+Icon=org.pikkoos.Monitor
+Terminal=false
+Categories=System;Monitor;
+X-Pikko-Builtin=true
+Keywords=task manager;activity;processes;memory;cpu;slow;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Monitor
+DBusActivatable=false
