@@ -214,6 +214,139 @@ fn import_skips_a_person_too_big_to_keep() {
     assert_eq!(names(&s.list().unwrap()), ["Small"]);
 }
 
+fn sample(name: &str) -> Vec<u8> {
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/contacts")
+            .join(name),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_file_read_twice_adds_nobody_again() {
+    let (_d, s) = store();
+    let first = s.import_vcf(&sample("iphone-3.0.vcf"), 1).unwrap();
+    assert!(!first.added.is_empty());
+    assert_eq!((first.already, first.stopped), (0, None));
+    let again = s.import_vcf(&sample("iphone-3.0.vcf"), 2).unwrap();
+    assert_eq!((again.added.len(), again.already), (0, first.added.len()));
+
+    // One detail more, and it's somebody else until they're merged.
+    let mut c = s.get(first.added[0]).unwrap();
+    c.note.push('!');
+    s.save(&c).unwrap();
+    let third = s.import_vcf(&sample("iphone-3.0.vcf"), 3).unwrap();
+    assert_eq!(
+        (third.added.len(), third.already),
+        (1, first.added.len() - 1)
+    );
+}
+
+#[test]
+fn people_who_were_exported_are_here_already() {
+    let (_d, s) = store();
+    let mut ana = with_phone(Contact::new(1), "555-0101");
+    ana.name.given = "Ana".into();
+    ana.birthday = "--0402".into();
+    let nameless = with_email(Contact::new(1), "bo@example.com");
+    for c in [&ana, &nameless] {
+        s.save(c).unwrap();
+    }
+    let file = pikko_apps_core::vcard::write(&s.list().unwrap());
+    let done = s.import_vcf(file.as_bytes(), 2).unwrap();
+    assert_eq!((done.added.len(), done.already), (0, 2));
+}
+
+// What a number is for, and birthdays
+
+#[test]
+fn a_number_is_called_by_its_label_or_its_kinds() {
+    let label = |words: &str| Extra {
+        group: Some("item1".into()),
+        name: "X-ABLABEL".into(),
+        params: vec![],
+        value: words.into(),
+    };
+    let own = |words: &str| Kind::Own(words.into());
+    for (kinds, words, want) in [
+        (vec!["cell", "pref"], None, Kind::Mobile),
+        (vec!["iphone", "cell"], None, Kind::Mobile),
+        (vec!["home"], None, Kind::Home),
+        (vec!["pref", "work"], None, Kind::Work),
+        (vec![], None, Kind::Other),
+        (vec!["x-odd"], None, Kind::Other),
+        (vec!["fax", "work"], None, own("Work fax")),
+        (vec!["pager"], None, own("Pager")),
+        (vec!["home"], Some("Beach\\, east"), own("Beach, east")),
+        (vec![], Some("_$!<Other>!$_"), own("Other")),
+        (vec!["home"], Some("  "), Kind::Home),
+    ] {
+        let kinds: Vec<String> = kinds.into_iter().map(str::to_string).collect();
+        let extras: Vec<Extra> = words.map(label).into_iter().collect();
+        assert_eq!(kind_of(&kinds, Some("item1"), &extras), want, "{kinds:?}");
+    }
+    // Another value's label isn't this one's.
+    assert_eq!(kind_of(&[], Some("item2"), &[label("Beach")]), Kind::Other);
+    assert_eq!(kind_of(&[], None, &[label("Beach")]), Kind::Other);
+}
+
+#[test]
+fn a_label_goes_with_its_number() {
+    let extra = |group: &str, name: &str| Extra {
+        group: Some(group.into()),
+        name: name.into(),
+        params: vec![],
+        value: "x".into(),
+    };
+    let mut c = with_phone(person("Ana"), "555-0101");
+    c.phones[0].group = Some("item1".into());
+    c.extras = vec![
+        extra("item1", "X-ABLABEL"),
+        extra("item2", "X-ABLABEL"),
+        extra("item3", "X-ABADR"),
+        extra("item4", "X-ABDATE"),
+        extra("item4", "X-ABLABEL"),
+    ];
+    c.drop_loose_labels();
+    let left: Vec<(&str, &str)> = c
+        .extras
+        .iter()
+        .map(|x| (x.group.as_deref().unwrap(), x.name.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ("item1", "X-ABLABEL"),
+            ("item4", "X-ABDATE"),
+            ("item4", "X-ABLABEL")
+        ]
+    );
+}
+
+#[test]
+fn birthdays_are_read_however_they_are_written() {
+    let day = |day, month, year| Some(Day { day, month, year });
+    for (text, want) in [
+        ("1990-04-02", day(2, 4, Some(1990))),
+        ("19900402", day(2, 4, Some(1990))),
+        ("1990-04-02T00:00:00Z", day(2, 4, Some(1990))),
+        ("--0402", day(2, 4, None)),
+        ("--04-02", day(2, 4, None)),
+        ("--0229", day(29, 2, None)),
+        ("1990-04", None),
+        ("1990-02-29", None),
+        ("--0431", None),
+        ("in spring", None),
+        ("", None),
+    ] {
+        assert_eq!(Day::read(text), want, "{text}");
+    }
+    assert_eq!(Day::new(2, 4, Some(1990)).unwrap().written(), "1990-04-02");
+    assert_eq!(Day::new(2, 4, None).unwrap().written(), "--0402");
+    assert_eq!(Day::new(31, 4, None), None);
+}
+
 // Search
 
 #[test]
@@ -441,6 +574,42 @@ fn merge_needs_two_different_people() {
     assert!(s.merge(&[a.id, Uuid::new_v4()], 1).is_err());
     assert_eq!(s.get(a.id).unwrap(), a, "nothing changed");
     assert_eq!(s.list().unwrap().len(), 1);
+}
+
+#[test]
+fn a_merge_that_fails_changes_nothing() {
+    let (d, s) = store();
+    let everyone = [person("Ana"), person("Ana R"), person("Ana Ruiz")];
+    for c in &everyone {
+        s.save(c).unwrap();
+    }
+    let ids = everyone.each_ref().map(|c| c.id);
+    let merges = d.path().join("merges");
+    let unchanged = || {
+        assert_eq!(names(&s.list().unwrap()), ["Ana", "Ana R", "Ana Ruiz"]);
+        for c in &everyone {
+            assert_eq!(s.get(c.id).unwrap(), *c);
+        }
+    };
+
+    // The last one can't be moved to the bin: a folder has its name there.
+    let taken = d.path().join("deleted").join(format!("{}.json", ids[2]));
+    std::fs::create_dir(&taken).unwrap();
+    assert!(s.merge(&ids, 900).is_err());
+    unchanged();
+    assert_eq!(std::fs::read_dir(&merges).unwrap().count(), 0);
+    std::fs::remove_dir(&taken).unwrap();
+
+    // What it did can't be written down.
+    std::fs::remove_dir(&merges).unwrap();
+    std::fs::write(&merges, "").unwrap();
+    assert!(s.merge(&ids, 900).is_err());
+    unchanged();
+    std::fs::remove_file(&merges).unwrap();
+    std::fs::create_dir(&merges).unwrap();
+
+    assert!(s.merge(&ids, 900).is_ok());
+    assert_eq!(names(&s.list().unwrap()), ["Ana"]);
 }
 
 #[test]

@@ -38,6 +38,12 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Atomic file write: temp file in the same folder, fsync, rename, fsync the folder.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_unsynced(path, bytes)?;
+    sync_dir(path.parent().unwrap_or(Path::new(".")))
+}
+
+/// [`write_atomic`] for many files in one folder, which the caller syncs after the last.
+pub(crate) fn write_unsynced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("no parent folder"))?;
@@ -55,9 +61,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
-        return res;
     }
-    sync_dir(dir)
+    res
 }
 
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
