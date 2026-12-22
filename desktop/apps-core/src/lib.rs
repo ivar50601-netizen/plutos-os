@@ -1,5 +1,5 @@
 //! Pure logic for the Pikko core apps. No UI; file I/O only in the notes and contacts stores, the
-//! draft journal, the zip files and [`private`].
+//! draft journal, the text editor's saves, the zip files and [`private`].
 
 pub mod appmenu;
 pub mod calc;
@@ -7,6 +7,7 @@ pub mod calendar;
 pub mod clock;
 pub mod contacts;
 pub mod drafts;
+pub mod editor;
 pub mod files;
 pub mod ical;
 pub mod notes;

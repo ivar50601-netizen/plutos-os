@@ -46,8 +46,8 @@ pub struct Decoded {
 /// The encoding a file was decided to be in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Codec {
-    enc: &'static Encoding,
-    bom: usize,
+    pub(crate) enc: &'static Encoding,
+    pub(crate) bom: usize,
 }
 
 impl Codec {
