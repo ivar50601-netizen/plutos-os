@@ -6,6 +6,10 @@ use serde_json::Value;
 
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
 use crate::clock::{MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S};
+use crate::podcasts::{
+    MAX_PODCASTS_ADDRESS, MAX_PODCASTS_LISTED, MAX_PODCASTS_QUERY, MAX_PODCASTS_SLEEP,
+    PODCASTS_SPEEDS, PodcastsWhich,
+};
 use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
 use pikko_bridge::MAX_MESSAGE_BYTES;
 
@@ -166,6 +170,7 @@ fn decode_as(
     check_sheets(&env.body)?;
     check_photos(&env.body)?;
     check_music(&env.body)?;
+    check_podcasts(&env.body)?;
     check_clock(&env.body)?;
     check_prefs(&env.body)?;
     check_ai(&env.body)?;
@@ -687,6 +692,34 @@ fn check_music(call: &AppCall) -> Result<(), AppError> {
         }
         AppCall::MusicVolume { percent } if *percent > 100 => {
             Err(AppError::Malformed("volume out of range".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_podcasts(call: &AppCall) -> Result<(), AppError> {
+    let bad = |why: &str| Err(AppError::Malformed(why.into()));
+    match call {
+        AppCall::PodcastsFollow { address: text }
+        | AppCall::PodcastsAbout { episode: text, .. }
+        | AppCall::PodcastsPlay { episode: text, .. }
+        | AppCall::PodcastsSetPlayed { episode: text, .. }
+            if text.len() > MAX_PODCASTS_ADDRESS =>
+        {
+            bad("address or episode too long")
+        }
+        AppCall::PodcastsList { many, .. } if !(1..=MAX_PODCASTS_LISTED).contains(many) => {
+            bad("no such list")
+        }
+        AppCall::PodcastsList {
+            which: PodcastsWhich::Search(text),
+            ..
+        } if text.chars().count() > MAX_PODCASTS_QUERY => bad("search too long"),
+        AppCall::PodcastsSpeed { percent } if !PODCASTS_SPEEDS.contains(percent) => {
+            bad("no such speed")
+        }
+        AppCall::PodcastsSleep { minutes } if *minutes > MAX_PODCASTS_SLEEP => {
+            bad("no such sleep timer")
         }
         _ => Ok(()),
     }

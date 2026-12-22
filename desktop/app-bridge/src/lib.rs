@@ -5,7 +5,8 @@
 //! [`MAX_MESSAGE_BYTES`], decodes into a Rust enum with unknown fields
 //! rejected, and is checked against the sending app's permission list. No call
 //! takes a path, command, URL or argv (the named exceptions are `address` on
-//! `FilesConnect`, Files' network folders, and `input` on `BrowserNavigate`,
+//! `FilesConnect`, Files' network folders, `address` on `PodcastsFollow`, a
+//! show's feed, and `input` on `BrowserNavigate`,
 //! what the person typed in the browser's address bar); files are referred to
 //! only by tokens the host issued ([`token::TokenTable`]), and Files may touch
 //! only the home folder and drives ([`roots::Roots`]).
@@ -30,6 +31,7 @@ mod language;
 mod net;
 mod notify;
 mod phone;
+mod podcasts;
 mod power;
 mod print;
 pub mod roots;
@@ -101,6 +103,11 @@ pub use pap_page::{
 pub use phone::{PhoneInfoReply, PhoneLevel, PhonePairing, PhoneQrReply, PhoneView};
 pub use pikko_bridge::PlugChoice;
 pub use pikko_bridge::{AgentCard, MAX_MESSAGE_BYTES, Reply};
+pub use podcasts::{
+    MAX_PODCASTS_SLEEP, PODCASTS_SPEEDS, PodcastsAbout, PodcastsEpisode, PodcastsEvent,
+    PodcastsFollowed, PodcastsImported, PodcastsListReply, PodcastsPlay, PodcastsPlayer,
+    PodcastsShow, PodcastsView, PodcastsWhich,
+};
 pub use power::{Battery, BatteryState, PowerReply, Profile};
 pub use print::{
     FoundPrinterView, InkView, PrintDiscoverReply, PrintListReply, PrinterStateView, PrinterView,

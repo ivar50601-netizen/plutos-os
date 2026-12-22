@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Podcasts
+Comment=Follow shows and listen to them
+Exec=pikko-app podcasts
+Icon=org.pikkoos.Podcasts
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+X-Pikko-Builtin=true
+Keywords=podcast;shows;episodes;radio;listen;rss;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Podcasts
+DBusActivatable=false

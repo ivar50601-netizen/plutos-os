@@ -8,7 +8,7 @@ use crate::names::MPRIS_SUFFIX;
 use mpris_server::zbus::{self, fdo};
 use mpris_server::{
     LoopStatus, Metadata, PlaybackRate, PlaybackStatus, PlayerInterface, Property, RootInterface,
-    Server, Time, TrackId, Volume,
+    Server, Signal, Time, TrackId, Volume,
 };
 use std::sync::Arc;
 
@@ -35,7 +35,38 @@ pub trait Transport: Send + Sync + 'static {
     fn next(&self);
     fn previous(&self);
     fn now_playing(&self) -> NowPlaying;
+
+    /// Whether the calls below do anything.
+    fn can_seek(&self) -> bool {
+        false
+    }
+    fn seek_by(&self, _seconds: i64) {}
+    fn seek_to(&self, _seconds: u32) {}
+    /// In percent.
+    fn speed(&self) -> u32 {
+        100
+    }
+    fn set_speed(&self, _percent: u32) {}
+    /// The slowest and the fastest, in percent.
+    fn speeds(&self) -> (u32, u32) {
+        (100, 100)
+    }
 }
+
+/// What a player is called on the bus.
+#[derive(Clone, Copy, Debug)]
+pub struct Identity {
+    /// After `org.mpris.MediaPlayer2.`.
+    pub suffix: &'static str,
+    pub name: &'static str,
+    pub desktop_entry: &'static str,
+}
+
+const MUSIC: Identity = Identity {
+    suffix: MPRIS_SUFFIX,
+    name: "Plutos Music",
+    desktop_entry: "pikko-music",
+};
 
 fn status_of(s: Status) -> PlaybackStatus {
     match s {
@@ -45,15 +76,22 @@ fn status_of(s: Status) -> PlaybackStatus {
     }
 }
 
+fn track_id(t: &Track) -> TrackId {
+    TrackId::try_from(format!("/org/pikkoos/music/track/{}", t.id.max(0)))
+        .unwrap_or(TrackId::NO_TRACK)
+}
+
+fn rate(percent: u32) -> PlaybackRate {
+    f64::from(percent) / 100.0
+}
+
 /// Plain-text metadata: title, artist, album, length and a track id.
 pub fn metadata_of(np: &NowPlaying) -> Metadata {
     let Some(t) = &np.track else {
         return Metadata::new();
     };
-    let id = TrackId::try_from(format!("/org/pikkoos/music/track/{}", t.id.max(0)))
-        .unwrap_or(TrackId::NO_TRACK);
     Metadata::builder()
-        .trackid(id)
+        .trackid(track_id(t))
         .title(t.title.clone())
         .artist([t.artist.clone()])
         .album(t.album.clone())
@@ -63,6 +101,7 @@ pub fn metadata_of(np: &NowPlaying) -> Metadata {
 
 pub struct MprisPlayer {
     t: Arc<dyn Transport>,
+    who: Identity,
 }
 
 impl RootInterface for MprisPlayer {
@@ -91,10 +130,10 @@ impl RootInterface for MprisPlayer {
         Ok(false)
     }
     async fn identity(&self) -> fdo::Result<String> {
-        Ok("Plutos Music".into())
+        Ok(self.who.name.into())
     }
     async fn desktop_entry(&self) -> fdo::Result<String> {
-        Ok("pikko-music".into())
+        Ok(self.who.desktop_entry.into())
     }
     async fn supported_uri_schemes(&self) -> fdo::Result<Vec<String>> {
         Ok(vec!["file".into()])
@@ -135,10 +174,18 @@ impl PlayerInterface for MprisPlayer {
         self.t.play();
         Ok(())
     }
-    async fn seek(&self, _: Time) -> fdo::Result<()> {
+    async fn seek(&self, by: Time) -> fdo::Result<()> {
+        self.t.seek_by(by.as_secs());
         Ok(())
     }
-    async fn set_position(&self, _: TrackId, _: Time) -> fdo::Result<()> {
+    async fn set_position(&self, track: TrackId, to: Time) -> fdo::Result<()> {
+        // For what played a moment ago, it means nothing.
+        let on = self.t.now_playing().track;
+        if on.is_some_and(|t| track_id(&t) == track)
+            && let Ok(s) = u32::try_from(to.as_secs())
+        {
+            self.t.seek_to(s);
+        }
         Ok(())
     }
     async fn open_uri(&self, _: String) -> fdo::Result<()> {
@@ -155,9 +202,10 @@ impl PlayerInterface for MprisPlayer {
         Ok(())
     }
     async fn rate(&self) -> fdo::Result<PlaybackRate> {
-        Ok(1.0)
+        Ok(rate(self.t.speed()))
     }
-    async fn set_rate(&self, _: PlaybackRate) -> zbus::Result<()> {
+    async fn set_rate(&self, to: PlaybackRate) -> zbus::Result<()> {
+        self.t.set_speed((to * 100.0).round() as u32);
         Ok(())
     }
     async fn shuffle(&self) -> fdo::Result<bool> {
@@ -179,10 +227,10 @@ impl PlayerInterface for MprisPlayer {
         Ok(Time::from_secs(i64::from(self.t.now_playing().position_s)))
     }
     async fn minimum_rate(&self) -> fdo::Result<PlaybackRate> {
-        Ok(1.0)
+        Ok(rate(self.t.speeds().0))
     }
     async fn maximum_rate(&self) -> fdo::Result<PlaybackRate> {
-        Ok(1.0)
+        Ok(rate(self.t.speeds().1))
     }
     async fn can_go_next(&self) -> fdo::Result<bool> {
         Ok(true)
@@ -197,7 +245,7 @@ impl PlayerInterface for MprisPlayer {
         Ok(true)
     }
     async fn can_seek(&self) -> fdo::Result<bool> {
-        Ok(false)
+        Ok(self.t.can_seek())
     }
     async fn can_control(&self) -> fdo::Result<bool> {
         Ok(true)
@@ -220,7 +268,13 @@ impl MprisHandle {
 
 /// Claims `org.mpris.MediaPlayer2.pikko-music` on the session bus.
 pub async fn serve(t: Arc<dyn Transport>) -> zbus::Result<MprisHandle> {
-    let server = Arc::new(Server::new(MPRIS_SUFFIX, MprisPlayer { t: t.clone() }).await?);
+    serve_as(t, MUSIC).await
+}
+
+/// [`serve`], as another player.
+pub async fn serve_as(t: Arc<dyn Transport>, who: Identity) -> zbus::Result<MprisHandle> {
+    let player = MprisPlayer { t: t.clone(), who };
+    let server = Arc::new(Server::new(who.suffix, player).await?);
     let (ping, pings) = async_channel::bounded::<()>(1);
     let s = server.clone();
     // Signals go out from their own thread, never from the caller's.
@@ -230,12 +284,16 @@ pub async fn serve(t: Arc<dyn Transport>) -> zbus::Result<MprisHandle> {
             futures_lite::future::block_on(async move {
                 while pings.recv().await.is_ok() {
                     let np = t.now_playing();
-                    let _ = s
-                        .properties_changed([
-                            Property::PlaybackStatus(status_of(np.status)),
-                            Property::Metadata(metadata_of(&np)),
-                        ])
-                        .await;
+                    let mut changed = vec![
+                        Property::PlaybackStatus(status_of(np.status)),
+                        Property::Metadata(metadata_of(&np)),
+                    ];
+                    if t.can_seek() {
+                        changed.push(Property::Rate(rate(t.speed())));
+                        let position = Time::from_secs(i64::from(np.position_s));
+                        let _ = s.emit(Signal::Seeked { position }).await;
+                    }
+                    let _ = s.properties_changed(changed).await;
                 }
             })
         })

@@ -1,7 +1,7 @@
 //! The command line, fixed (5.3.2):
 //! `pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]`.
 //! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
-//! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`,
+//! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`, `pikko-app podcasts`,
 //! and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
 //! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
 //! `slides` are aliases that run Office: see [`app_of`]) and
@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app podcasts\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -85,6 +85,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Slides => "slides",
         AppId::Photos => "photos",
         AppId::Music => "music",
+        AppId::Podcasts => "podcasts",
         AppId::MadeApp => "made",
         AppId::Camera => "camera",
         AppId::Settings => "settings",
@@ -126,6 +127,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Office,
         AppId::Photos,
         AppId::Music,
+        AppId::Podcasts,
         AppId::MadeApp,
         AppId::Settings,
         AppId::Clock,
@@ -268,7 +270,11 @@ impl Args {
         if app == AppId::Office && out.targets.is_empty() {
             out.new_kind = alias_kind(name);
         }
-        if matches!(app.legacy(), Some(AppId::Settings | AppId::Clock)) && !out.targets.is_empty() {
+        if matches!(
+            app.legacy(),
+            Some(AppId::Settings | AppId::Clock | AppId::Podcasts)
+        ) && !out.targets.is_empty()
+        {
             return Err(format!("{name} takes no files"));
         }
         if let HostApp::Framework(entry) = app
@@ -359,6 +365,15 @@ mod tests {
             &["notes", "--alarm", "1"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn podcasts_takes_nothing() {
+        let a = p(&["podcasts"]).unwrap();
+        assert_eq!((a.app, a.targets.len()), (AppId::Podcasts.into(), 0));
+        for more in ["https://a.example/feed.xml", "--place", "--detail"] {
+            assert!(p(&["podcasts", more]).is_err(), "{more}");
         }
     }
 

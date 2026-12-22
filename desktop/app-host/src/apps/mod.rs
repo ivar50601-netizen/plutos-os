@@ -11,6 +11,7 @@ pub mod music;
 pub mod notes;
 pub mod office;
 pub mod photos;
+pub mod podcasts;
 pub mod settings;
 pub mod sheets;
 pub mod slides;

@@ -13,6 +13,8 @@ pub const EVERY: i64 = 4 * 3600;
 pub const AT_MOST: i64 = 7 * 86_400;
 /// After the first failure; it doubles with each failure in a row, up to [`AT_MOST`].
 pub const AFTER_FAILURE: i64 = 30 * 60;
+/// A last check further ahead than this was made while the clock was wrong.
+const AHEAD: i64 = 3600;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,7 +59,8 @@ impl State {
     }
 
     pub fn due(&self, now: i64) -> bool {
-        self.next().is_some_and(|t| t <= now)
+        let ahead = self.checked.is_some_and(|t| t.saturating_sub(AHEAD) > now);
+        self.next().is_some_and(|t| t <= now || ahead)
     }
 
     /// The headers to send with the next check.
@@ -78,6 +81,7 @@ impl State {
     pub fn fed(&mut self, r: &Response, now: i64) {
         self.succeeded = Some(now);
         self.failures = 0;
+        self.gone = false;
         if let Some(e) = r.etag.and_then(header) {
             self.etag = Some(e);
         }

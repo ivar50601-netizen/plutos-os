@@ -11,7 +11,7 @@ publish = false
 default = []
 # Test rig only, never packaged: the org.pikkoos.AppTest1 D-Bus interface
 # (State, CallAs) and the test app page (PIKKO_APP_TEST_PAGE=testapp).
-test-hooks = ["pikko-web-host/test-hooks", "pikko-store/test-hooks", "pikko-settings/test-hooks", "pikko-apps-registry/test-hooks"]
+test-hooks = ["pikko-fetch/test-hooks", "pikko-web-host/test-hooks", "pikko-store/test-hooks", "pikko-settings/test-hooks", "pikko-apps-registry/test-hooks"]
 
 [[bin]]
 name = "pikko-app"
@@ -29,6 +29,7 @@ pikko-apps-core = { path = "../apps-core" }
 # The framework apps (desktop/apps/<name>), generated from their manifests.
 pikko-apps-registry = { path = "../apps-registry" }
 pikko-convert = { path = "../../os/convert" }
+pikko-fetch = { path = "../fetch" }
 pikko-hwcheck = { path = "../../os/hwcheck" }
 pikko-appsrc = { path = "../../core/pikko-appsrc" }
 pikko-genapp = { path = "../../core/pikko-genapp" }
@@ -53,6 +54,7 @@ chrono.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gio.workspace = true
 gtk4.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 pam-client.workspace = true
 rustix = { version = "1", features = ["fs"] }
 serde = "1"
@@ -144,6 +146,7 @@ assets = [
   ["../apps/data/org.pikkoos.Slides.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Photos.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Music.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.Podcasts.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.MadeApp.desktop", "usr/share/applications/", "644"],
   # The ready-made web apps (pikko-webapps' ready.rs has the list): well-known
   # websites, each opened by the browser above as an app of its own.
@@ -175,6 +178,7 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.Clock.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Files.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Music.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Podcasts.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Notes.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Office.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Photos.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
