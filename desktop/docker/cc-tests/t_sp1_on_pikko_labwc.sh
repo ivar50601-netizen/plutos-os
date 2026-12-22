@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SP1's shell-core suite and its memory budget on pikko-labwc.
-#   - SP1's session-tests/run.sh (all tests) runs with RIG_LABWC set to the
+#   - SP1's session-tests/run.sh (all tests, or a shard's: CC_SESSION_TESTS) runs with RIG_LABWC set to the
 #     pikko build and RIG_TRUSTED=1, the trusted-socket layout that ships (the
 #     tests find the real socket with rig_real_display). It must end with
 #     ALL SESSION TESTS PASSED.
@@ -27,11 +27,16 @@ trap 'rm -rf "$OUT"' EXIT
 
 # Streamed as it goes (and kept in suite.out): a run that is cut off still shows how far it got.
 set +o pipefail
-RIG_OUT="$OUT" bash desktop/docker/session-tests/run.sh 2>&1 | tee "$OUT/suite.out"
+read -ra slice <<<"${CC_SESSION_TESTS:-}"
+RIG_OUT="$OUT" bash desktop/docker/session-tests/run.sh ${slice[@]+"${slice[@]}"} 2>&1 | tee "$OUT/suite.out"
 rc="${PIPESTATUS[0]}"
 set -o pipefail
 rig_assert_eq "$rc" 0 "SP1's session tests exit 0 on pikko-labwc"
 rig_assert_eq "$(grep -c '^ALL SESSION TESTS PASSED$' "$OUT/suite.out")" 1 "SP1's runner says ALL SESSION TESTS PASSED"
+if [ "${#slice[@]}" -gt 0 ] && ! printf '%s\n' "${slice[@]}" | grep -qx memory; then
+  echo "t_memory and the compositor check run in another shard"
+  exit 0
+fi
 rig_assert_eq "$(grep -c '^PASS memory$' "$OUT/suite.out")" 1 "t_memory ran and passed (not skipped)"
 
 # Keep what CI uploads.

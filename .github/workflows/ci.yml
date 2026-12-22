@@ -642,13 +642,16 @@ jobs:
   # pikko-labwc (os/pikko-labwc): Ubuntu's labwc plus Plutos's patches. Built
   # without test hooks (the .deb, which must carry no test code) and with them
   # (the binary the rig runs), then every cc-test runs on it, which includes
-  # SP1's whole session suite and the 40 MB compositor check.
+  # SP1's whole session suite and the 40 MB compositor check, split over three
+  # shards per arch (desktop/docker/cc-tests/shard.py).
   os-labwc:
     needs: changes
     if: needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        shard: [1, 2, 3]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -715,6 +718,7 @@ jobs:
             rig-labwc-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-
             rig-labwc-${{ runner.arch }}-
       - name: Build without test hooks (the shipped .deb)
+        if: matrix.shard == 1
         run: |
           os/pikko-labwc/build-run.sh
           mkdir -p debs
@@ -736,10 +740,10 @@ jobs:
       # conformance app against pap-web, the Rust reference, pap-accesskit and
       # a broken reference) and pap_qt (against the Qt plugin) are among them:
       # this is where the conformance app runs.
-      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh
+      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh --shard ${{ matrix.shard }}/3
       # The offline test with no network at all: the run above built it (and
       # skipped it, having a network).
-      - run: RIG_NETWORK=none RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh pap_offline
+      - run: RIG_NETWORK=none RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh --shard ${{ matrix.shard }}/3 pap_offline
       # What is kept for the next run: downloaded crates and compiled
       # dependencies, not the incremental state or this repository's own crates
       # (they are rebuilt from the changed source anyway).
@@ -765,10 +769,11 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: os-labwc-output-${{ matrix.arch }}
+          name: os-labwc-output-${{ matrix.arch }}-${{ matrix.shard }}
           path: test-artifacts/rig
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v7
+      - if: matrix.shard == 1
+        uses: actions/upload-artifact@v7
         with:
           name: pikko-labwc-${{ matrix.arch }}
           path: debs/*.deb

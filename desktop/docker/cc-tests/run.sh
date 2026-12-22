@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs computer-control tests inside the rig:
-#   desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh [NAME…]
-# NAME runs t_NAME.sh; with no NAME every t_*.sh runs. A test that exits 77
+#   desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh [--shard K/N] [NAME…]
+# NAME runs t_NAME.sh; with no NAME every t_*.sh runs. --shard K/N runs only
+# the part of those that shard.py gives shard K. A test that exits 77
 # was skipped: it can't run in this container and says why. Every test runs on the
 # trusted-socket layout with the test-hook labwc build; a test that needs
 # stock behaviour unsets RIG_LABWC and RIG_TRUSTED itself.
@@ -19,6 +20,12 @@ if ! command -v npm >/dev/null 2>&1 && [ -d desktop/ui/dist ]; then
   export PIKKO_UI_DIST="${PIKKO_UI_DIST:-$PWD/desktop/ui/dist}"
 fi
 
+shard=""
+if [ "${1:-}" = --shard ]; then
+  shard="${2:?--shard needs K/N}"
+  shift 2
+fi
+
 names=("$@")
 if [ "${#names[@]}" -eq 0 ]; then
   for f in "$HERE"/t_*.sh; do
@@ -26,6 +33,26 @@ if [ "${#names[@]}" -eq 0 ]; then
     f="${f##*/t_}"
     names+=("${f%.sh}")
   done
+fi
+
+if [ -n "$shard" ]; then
+  picked="$(python3 "$HERE/shard.py" "${shard%%/*}" "${shard#*/}")" || exit 1
+  keep=()
+  for name in "${names[@]}"; do
+    if [ "$name" = sp1_on_pikko_labwc ]; then
+      grep -q '^session ' <<<"$picked" && keep+=("$name")
+    elif grep -qx "cc $name" <<<"$picked"; then
+      keep+=("$name")
+    fi
+  done
+  names=(${keep[@]+"${keep[@]}"})
+  CC_SESSION_TESTS="$(sed -n 's/^session //p' <<<"$picked" | tr '\n' ' ')"
+  export CC_SESSION_TESTS
+  if [ "${#names[@]}" -eq 0 ]; then
+    echo "shard $shard: none of these tests"
+    exit 0
+  fi
+  echo "shard $shard: ${names[*]} (SP1: $CC_SESSION_TESTS)"
 fi
 
 # A test that hangs fails after this many seconds instead of holding the job

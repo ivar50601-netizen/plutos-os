@@ -291,10 +291,17 @@ awk '/^  [a-z][a-z0-9-]*:[ \t]*$/ { job = $1 } /^    if: / { cond[job] = $0 } /^
 for job in test packaging-scripts notices desktop-logic desktop-lint core-office core-appsrc pap; do
     job_text "$job" | grep -q "^    if: needs.changes.outputs.code == 'true'" || fail "ci.yml: $job is not a unit job"
 done
-# The PAP conformance app runs in the full run: os-labwc runs every cc-test,
+# The PAP conformance app runs in the full run: os-labwc's three shards
+# together run every cc-test and every SP1 session test once,
 # t_pap_conformance.sh among them.
-job_text os-labwc | grep -qx '      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh' \
+job_text os-labwc | grep -qx '        shard: \[1, 2, 3\]' || fail "ci.yml: os-labwc is not split into shards 1, 2 and 3"
+job_text os-labwc | grep -qx "      - run: RIG_OUT=/src/test-artifacts/rig desktop/docker/rig-run.sh desktop/docker/cc-tests/run.sh --shard \${{ matrix.shard }}/3" \
     || fail "ci.yml: os-labwc no longer runs every cc-test (pap_conformance among them)"
+cc="$root/desktop/docker/cc-tests"
+want=$( { for f in "$cc"/t_*.sh; do n=${f##*/t_}; n=${n%.sh}; [ "$n" = sp1_on_pikko_labwc ] || echo "cc $n"; done
+          for f in "$root"/desktop/docker/session-tests/t_*.sh; do n=${f##*/t_}; echo "session ${n%.sh}"; done; } | sort)
+got=$(for k in 1 2 3; do python3 "$cc/shard.py" "$k" 3 || echo "shard.py failed"; done | sort)
+[ "$got" = "$want" ] || fail "the three shards of shard.py do not run every test exactly once"
 [ -f "$root/desktop/docker/cc-tests/t_pap_conformance.sh" ] || fail "the PAP conformance cc-test is gone"
 grep -q "^    branches: \[main, 'release/\*\*', 'integration-\*'\]$" "$ci" || fail "ci.yml does not run on pushes to main, release/** and integration-*"
 if grep -E "^    - cron: " "$ci" | grep -vq "'17 6 \* \* 1'"; then fail "ci.yml has a schedule other than Monday's labwc-upstream"; fi
