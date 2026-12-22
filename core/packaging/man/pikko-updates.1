@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-updates 1  "updates " 
+.SH NAME
+pikko\-updates \- Show whether Pikko updates itself, or turn that on or off
+.SH SYNOPSIS
+\fBpikko updates\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Show whether Pikko updates itself, or turn that on or off
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+pikko\-updates\-status(1)
+Show whether automatic updates are on, this version and the last check
+.TP
+pikko\-updates\-on(1)
+Let Pikko install its own updates (the default)
+.TP
+pikko\-updates\-off(1)
+Stop automatic updates. On Ubuntu this needs: sudo pikko updates off
+.TP
+pikko\-updates\-channel(1)
+Show or change the update channel (Ubuntu): stable, or testing for builds to try before a release. Changing it needs: sudo pikko updates channel testing
+.TP
+pikko\-updates\-now(1)
+Update Pikko right now and say what happened (Ubuntu). Needs: sudo pikko updates now

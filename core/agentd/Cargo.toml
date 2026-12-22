@@ -55,4 +55,7 @@ assets = [
   # `sudo pikko updates off` renaming it aside survives upgrades.
   ["../packaging/apt/52pikko-auto-updates", "etc/apt/apt.conf.d/", "644"],
   ["../README.md", "usr/share/doc/pikko/README.md", "644"],
+  # `man pikko` and one page per command, made from the help text by a test in
+  # pikko-cli. cargo-deb gzips anything under usr/share/man.
+  ["../packaging/man/*.1", "usr/share/man/man1/", "644"],
 ]

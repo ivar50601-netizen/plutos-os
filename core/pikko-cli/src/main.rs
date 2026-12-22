@@ -654,4 +654,46 @@ mod tests {
     fn future_history_time_is_just_now() {
         assert_eq!(ago_at(1_000_001, 1_000_000), "just now");
     }
+
+    /// The man pages in `core/packaging/man` are made from the help text
+    /// above, one per command (`man pikko`, `man pikko-ask`, ...), and the
+    /// package installs them. If the help text changes, this test rewrites
+    /// the pages: commit them.
+    #[test]
+    fn man_pages_are_current() {
+        use clap::CommandFactory;
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        fn pages(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|x| x == "1"))
+                .map(|p| {
+                    let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                    (name, std::fs::read(&p).unwrap())
+                })
+                .collect()
+        }
+
+        let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../packaging/man");
+        let fresh = tempfile::tempdir().unwrap();
+        // Without the version, so a release doesn't change the pages.
+        clap_mangen::generate_to(super::Cli::command().version(None), fresh.path()).unwrap();
+        let want = pages(fresh.path());
+        assert!(want.contains_key("pikko.1"), "{:?}", want.keys());
+        if pages(&committed) != want {
+            let _ = std::fs::remove_dir_all(&committed);
+            std::fs::create_dir_all(&committed).unwrap();
+            for (name, page) in &want {
+                std::fs::write(committed.join(name), page).unwrap();
+            }
+            panic!(
+                "{} was out of date and has been rewritten: commit it",
+                committed.display()
+            );
+        }
+    }
 }

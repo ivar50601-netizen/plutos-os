@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-completions 1  "completions " 
+.SH NAME
+pikko\-completions \- Print tab completion for your shell, for example: pikko completions bash > ~/.local/share/bash\-completion/completions/pikko
+.SH SYNOPSIS
+\fBpikko completions\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fISHELL\fR> 
+.SH DESCRIPTION
+Print tab completion for your shell, for example: pikko completions bash > ~/.local/share/bash\-completion/completions/pikko
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fISHELL\fR>
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+bash
+.IP \(bu 2
+zsh
+.IP \(bu 2
+fish
+.RE

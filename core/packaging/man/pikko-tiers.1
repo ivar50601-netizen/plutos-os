@@ -1,0 +1,23 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-tiers 1  "tiers " 
+.SH NAME
+pikko\-tiers \- Show or change what the assistant may do on its own
+.SH SYNOPSIS
+\fBpikko tiers\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Show or change what the assistant may do on its own
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+pikko\-tiers\-ok(1)
+Confirm your settings after I found them damaged
+.TP
+pikko\-tiers\-set(1)
+For example: pikko tiers set display.brightness asks first

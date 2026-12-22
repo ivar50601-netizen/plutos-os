@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-pap-dump 1  "dump " 
+.SH NAME
+pikko\-pap\-dump \- Print the screen as the assistant reads it, as JSON. Passwords and private windows are left out. Nothing leaves this computer
+.SH SYNOPSIS
+\fBpikko pap dump\fR [\fB\-\-socket\fR] [\fB\-\-window\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Print the screen as the assistant reads it, as JSON. Passwords and private windows are left out. Nothing leaves this computer
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-\-window\fR \fI<WINDOW>\fR
+Only the window with this title
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

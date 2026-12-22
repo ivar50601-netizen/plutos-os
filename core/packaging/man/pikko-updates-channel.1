@@ -1,0 +1,29 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-updates-channel 1  "channel " 
+.SH NAME
+pikko\-updates\-channel \- Show or change the update channel (Ubuntu): stable, or testing for builds to try before a release. Changing it needs: sudo pikko updates channel testing
+.SH SYNOPSIS
+\fBpikko updates channel\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fINAME\fR] 
+.SH DESCRIPTION
+Show or change the update channel (Ubuntu): stable, or testing for builds to try before a release. Changing it needs: sudo pikko updates channel testing
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fINAME\fR]
+Leave out to show the channel
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+stable
+.IP \(bu 2
+testing
+.RE

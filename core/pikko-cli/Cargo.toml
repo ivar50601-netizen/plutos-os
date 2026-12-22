@@ -18,6 +18,7 @@ tokio = { version = "~1.54", features = ["rt"] }
 uuid = "~1.29"
 
 [dev-dependencies]
+clap_mangen = "~0.3"
 pikko-ipc = { path = "../pikko-ipc" }
 assert_cmd = "~2.2"
 tempfile = "~3.27"

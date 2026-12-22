@@ -1,0 +1,22 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-approve 1  "approve " 
+.SH NAME
+pikko\-approve \- Say yes to something that is waiting for your OK
+.SH SYNOPSIS
+\fBpikko approve\fR [\fB\-\-always\fR] [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIID\fR> 
+.SH DESCRIPTION
+Say yes to something that is waiting for your OK
+.SH OPTIONS
+.TP
+\fB\-\-always\fR
+Keep the yes (an app\*(Aqs first\-use question: "Always")
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIID\fR>
+

@@ -1,0 +1,20 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-models 1  "models " 
+.SH NAME
+pikko\-models \- Show or choose the model that reads your screen
+.SH SYNOPSIS
+\fBpikko models\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Show or choose the model that reads your screen
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+pikko\-models\-set(1)
+For example: pikko models set cloud_vision_model <id>
