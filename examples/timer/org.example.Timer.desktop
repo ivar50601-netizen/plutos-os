@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Timer
+Comment=Count down from a few minutes
+Exec=timer
+Icon=org.example.Timer
+Categories=Utility;
+Keywords=countdown;alarm;kitchen;
+StartupNotify=true

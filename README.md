@@ -106,7 +106,7 @@ These figures are **calculated, not measured yet**. The benchmark that will repl
 
 **Where it is today.** The schema, the tree and diff engine, and support in Plutos's own apps are in `main`, switched off by default. The Wayland protocol and shared-memory transport are being built now.
 
-**Make your app work with it.** Start from the [shopping list](examples/shopping-list/), a small app the assistant can use. It works today, with any Linux app.
+**Make your app work with it.** Start from the [shopping list](examples/shopping-list/) or the [timer](examples/timer/), small apps the assistant can use. It works today, with any Linux app.
 
 **Build with us.** PAP is an open draft under Apache-2.0, and it isn't tied to Plutos's own apps. We're looking for people to own a GTK, Qt or web provider, or the conformance tests. Start with the [schema](core/pap-schema/proto/pap-v1.proto) and the [conformance app](core/pap-conformance/).
 
@@ -195,7 +195,7 @@ The model never gets a command line. It can only pick from a fixed list of typed
 | [`desktop/`](desktop/) | The shell, sign-in, built-in apps and their interface (Rust and TypeScript) |
 | [`os/`](os/) | The USB image, installer, updates and recovery |
 | [`windows/`](windows/) | The Windows program that moves a PC's files and Wi-Fi over to Plutos |
-| [`examples/`](examples/) | A small app the assistant can use, to start your own from |
+| [`examples/`](examples/) | Small apps the assistant can use, to start your own from |
 | [`brand/`](brand/) | The logo and the README's pictures |
 | [`tools/`](tools/) | Scripts for CI and for running every check locally |
 | [plutos-mobile](https://github.com/plutos-operating-system/plutos-mobile) | The phone app, not published yet (React Native), in its own repository |
