@@ -707,6 +707,31 @@ test("settings_ai_switches_are_keyed_and_the_agent_cannot_raise_its_rights", asy
   expect((await appCalls(page)).filter((c) => c.call === "prefs_set" || c.call.startsWith("ai_set") || c.call === "phone_set_on")).toEqual([]);
 });
 
+// ---- Podcasts -----------------------------------------------------------------
+
+test("podcasts_plays_the_latest_episode_of_a_show_the_person_names", async ({ page }) => {
+  const shows = ["Bread at home", "Bread on holiday", "Rome, slowly"].map((name, i) => ({ id: `s${i}`, name, art: null, new: 0 }));
+  const latest = { show: "s0", id: "rye", title: "Rye", published: null, length_s: null, position_s: 0, played: false, new: false };
+  await mountApp(page, "podcasts", {
+    replies: {
+      ...ON,
+      podcasts_state: { revision: 1, shows, new: 0, player: null },
+      podcasts_list: { about: null, shows: [], episodes: [latest], total: 9 },
+    },
+  });
+  await waitKeys(page, ["podcasts.add", "podcasts.search", "podcasts.new", "podcasts.show.s2"]);
+  expect(await call(page, "podcasts.play_latest", { show: "bread at HOME" })).toMatchObject({ status: "done" });
+  const made = (await appCalls(page)).filter((c) => c.call === "podcasts_play" || (c.call === "podcasts_list" && c.args.many === 1));
+  expect(made).toEqual([
+    { call: "podcasts_list", args: { which: { show: "s0" }, many: 1 } },
+    { call: "podcasts_play", args: { show: "s0", episode: "rye" } },
+  ]);
+  const two = await call(page, "podcasts.play_latest", { show: "bread" });
+  expect(two).toMatchObject({ status: "refused", message: expect.stringContaining("Bread at home, Bread on holiday") });
+  expect(await call(page, "podcasts.play_latest", { show: "gardens" })).toMatchObject({ status: "refused" });
+  expect((await appCalls(page)).filter((c) => c.call === "podcasts_play")).toHaveLength(1);
+});
+
 // ---- Clock ------------------------------------------------------------------
 
 test("clock_sets_an_alarm_starts_a_timer_and_switches_one", async ({ page }) => {

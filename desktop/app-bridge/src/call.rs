@@ -51,6 +51,7 @@ pub enum AppId {
     Slides,
     Photos,
     Music,
+    Podcasts,
     /// The template window every made app runs in (`pikko-app made <id>`).
     MadeApp,
     /// Decoded only by the separate `pikko-camera` binary, never by `pikko-app`.
@@ -85,6 +86,7 @@ impl AppId {
             AppId::Slides => "org.pikkoos.Slides",
             AppId::Photos => "org.pikkoos.Photos",
             AppId::Music => "org.pikkoos.Music",
+            AppId::Podcasts => "org.pikkoos.Podcasts",
             AppId::MadeApp => "org.pikkoos.MadeApp",
             AppId::Camera => "org.pikkoos.Camera",
             AppId::Settings => "org.pikkoos.Settings",
@@ -125,7 +127,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 16] = [
+pub const LEGACY_COMMANDS: [&str; 17] = [
     "calculator",
     "notes",
     "files",
@@ -139,6 +141,7 @@ pub const LEGACY_COMMANDS: [&str; 16] = [
     "slides",
     "photos",
     "music",
+    "podcasts",
     "made",
     "settings",
     "clock",
@@ -938,6 +941,63 @@ pub enum AppCall {
     },
     /// Music: look through the Music folder again.
     MusicRescan,
+    /// Podcasts: the page begins, or is seen again. The reply is a [`crate::PodcastsView`], and
+    /// from now on the page gets the event `podcasts` after every change.
+    PodcastsState,
+    /// Podcasts: follow the show with this feed (a [`crate::PodcastsFollowed`]). `address` is
+    /// what the person typed; the host asks that server and keeps nothing if it isn't a feed.
+    PodcastsFollow {
+        address: String,
+    },
+    /// Podcasts: follow the shows in a list the person picks (a [`crate::PodcastsImported`]).
+    PodcastsImport,
+    /// Podcasts: save the list of shows where the person picks. Null: they picked nothing.
+    PodcastsExport,
+    PodcastsUnfollow {
+        show: Uuid,
+    },
+    /// Podcasts: Undo, for a show that was unfollowed.
+    PodcastsRestore {
+        show: Uuid,
+    },
+    /// Podcasts: the first `many` episodes of a list (a [`crate::PodcastsListReply`]).
+    PodcastsList {
+        which: crate::PodcastsWhich,
+        many: u32,
+    },
+    /// Podcasts: what an episode is about, as plain text.
+    PodcastsAbout {
+        show: Uuid,
+        episode: String,
+    },
+    /// Podcasts: empty the "New" list. The episodes stay in their shows.
+    PodcastsClearNew,
+    /// Podcasts: play an episode from where the person stopped.
+    PodcastsPlay {
+        show: Uuid,
+        episode: String,
+    },
+    PodcastsPause,
+    PodcastsResume,
+    /// Podcasts: back (below zero) or on by this many seconds.
+    PodcastsSkip {
+        seconds: i32,
+    },
+    PodcastsSeek {
+        seconds: u32,
+    },
+    PodcastsSpeed {
+        percent: u8,
+    },
+    /// Podcasts: pause after this many minutes; 0 is never.
+    PodcastsSleep {
+        minutes: u8,
+    },
+    PodcastsSetPlayed {
+        show: Uuid,
+        episode: String,
+        played: bool,
+    },
     /// Clock: the page begins. The reply is everything it shows (a
     /// [`crate::ClockView`]), and from now on it gets the event `clock` after
     /// every change and at each full minute.
@@ -2159,6 +2219,7 @@ pub enum AppNs {
     Office,
     Photos,
     Music,
+    Podcasts,
     Clock,
     MadeApp,
     Camera,
@@ -2378,6 +2439,23 @@ impl AppCall {
             | AppCall::MusicShuffle { .. }
             | AppCall::MusicRepeat { .. }
             | AppCall::MusicRescan => AppNs::Music,
+            AppCall::PodcastsState
+            | AppCall::PodcastsFollow { .. }
+            | AppCall::PodcastsImport
+            | AppCall::PodcastsExport
+            | AppCall::PodcastsUnfollow { .. }
+            | AppCall::PodcastsRestore { .. }
+            | AppCall::PodcastsList { .. }
+            | AppCall::PodcastsAbout { .. }
+            | AppCall::PodcastsClearNew
+            | AppCall::PodcastsPlay { .. }
+            | AppCall::PodcastsPause
+            | AppCall::PodcastsResume
+            | AppCall::PodcastsSkip { .. }
+            | AppCall::PodcastsSeek { .. }
+            | AppCall::PodcastsSpeed { .. }
+            | AppCall::PodcastsSleep { .. }
+            | AppCall::PodcastsSetPlayed { .. } => AppNs::Podcasts,
             AppCall::ClockState
             | AppCall::ClockTryAgain
             | AppCall::ClockSay { .. }
@@ -2584,6 +2662,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         ),
         AppId::Photos => matches!(ns, AppNs::App | AppNs::Photos),
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
+        AppId::Podcasts => matches!(ns, AppNs::App | AppNs::Podcasts),
         AppId::Clock => matches!(ns, AppNs::App | AppNs::Clock),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),

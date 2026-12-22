@@ -523,8 +523,8 @@ fn no_call_takes_a_path_or_command() {
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // System monitor's 2 went with it to its own folder.) Podcasts' 17.
+        343,
         "{call_inline}"
     );
 
@@ -566,6 +566,8 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<CalcEvalReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
         .chain(inline_types_from::<pikko_app_bridge::ClockEvent>())
+        .chain(inline_types_from::<pikko_app_bridge::PodcastsEvent>())
+        .chain(inline_types_from::<pikko_app_bridge::PodcastsListReply>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -623,6 +625,10 @@ fn bindings_are_current() {
     pikko_app_bridge::ClockFoundReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockMadeReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockSaidReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::PodcastsEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::PodcastsListReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::PodcastsFollowed::export_all(&cfg).unwrap();
+    pikko_app_bridge::PodcastsImported::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
     pikko_app_bridge::Preview::export_all(&cfg).unwrap();
     pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
@@ -1196,6 +1202,106 @@ fn the_clock_calls_are_bounded() {
         call("clock_add_city", r#"{"id":1275339,"zone":"Asia/Kolkata"}"#),
     ] {
         assert!(decode(AppId::Clock, &raw).is_err(), "{raw}");
+    }
+}
+
+const SHOW: &str = "00000000-0000-0000-0000-0000000000b1";
+
+fn of_an_episode(name: &str, episode: &str, more: &str) -> String {
+    call(
+        name,
+        &format!(r#"{{"show":"{SHOW}","episode":"{episode}"{more}}}"#),
+    )
+}
+
+#[test]
+fn the_podcasts_calls_belong_to_podcasts_alone() {
+    assert_eq!(AppId::Podcasts.app_id(), "org.pikkoos.Podcasts");
+    let show = format!(r#"{{"show":"{SHOW}"}}"#);
+    let one = format!(r#"{{"which":{show},"many":100}}"#);
+    for raw in [
+        call("podcasts_state", "null"),
+        call("podcasts_follow", r#"{"address":"example.org/feed.xml"}"#),
+        call("podcasts_import", "null"),
+        call("podcasts_export", "null"),
+        call("podcasts_unfollow", &show),
+        call("podcasts_restore", &show),
+        call("podcasts_list", r#"{"which":"new","many":100}"#),
+        call("podcasts_list", r#"{"which":{"search":"bread"},"many":1}"#),
+        call("podcasts_list", &one),
+        of_an_episode("podcasts_about", "ep-1", ""),
+        call("podcasts_clear_new", "null"),
+        of_an_episode("podcasts_play", "https://a.example/1.mp3", ""),
+        call("podcasts_pause", "null"),
+        call("podcasts_resume", "null"),
+        call("podcasts_skip", r#"{"seconds":-15}"#),
+        call("podcasts_seek", r#"{"seconds":600}"#),
+        call("podcasts_speed", r#"{"percent":125}"#),
+        call("podcasts_sleep", r#"{"minutes":30}"#),
+        of_an_episode("podcasts_set_played", "ep-1", r#","played":true"#),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Podcasts, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Podcasts, "{raw}");
+        for other in [AppId::Music, AppId::Files, AppId::Settings, AppId::MadeApp] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Podcasts, ns), ns == AppNs::App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Podcasts, AppNs::Music));
+}
+
+#[test]
+fn the_podcasts_calls_are_bounded() {
+    let follow = |n: usize| {
+        let address = "a".repeat(n);
+        call("podcasts_follow", &format!(r#"{{"address":"{address}"}}"#))
+    };
+    let list = |which: &str, many: i64| {
+        call(
+            "podcasts_list",
+            &format!(r#"{{"which":{which},"many":{many}}}"#),
+        )
+    };
+    let search = |n: usize| list(&format!(r#"{{"search":"{}"}}"#, "ழ".repeat(n)), 100);
+    let speed = |n: u32| call("podcasts_speed", &format!(r#"{{"percent":{n}}}"#));
+    let sleep = |n: u32| call("podcasts_sleep", &format!(r#"{{"minutes":{n}}}"#));
+    for raw in [
+        follow(2048),
+        list(r#""new""#, 10_000),
+        search(200),
+        speed(80),
+        speed(200),
+        sleep(0),
+        sleep(120),
+        of_an_episode("podcasts_play", &"a".repeat(2048), ""),
+    ] {
+        assert!(decode(AppId::Podcasts, &raw).is_ok(), "{raw}");
+    }
+    for raw in [
+        follow(2049),
+        list(r#""new""#, 0),
+        list(r#""new""#, 10_001),
+        list(r#""old""#, 100),
+        list(r#"{"show":"../notes"}"#, 100),
+        search(201),
+        speed(79),
+        speed(201),
+        sleep(121),
+        of_an_episode("podcasts_play", &"a".repeat(2049), ""),
+        of_an_episode("podcasts_about", &"a".repeat(2049), ""),
+        of_an_episode(
+            "podcasts_set_played",
+            &"a".repeat(2049),
+            r#","played":true"#,
+        ),
+        of_an_episode("podcasts_play", "ep-1", r#","file":"/etc/passwd""#),
+        call("podcasts_seek", r#"{"seconds":-1}"#),
+        call("podcasts_skip", r#"{"seconds":1.5}"#),
+    ] {
+        assert!(decode(AppId::Podcasts, &raw).is_err(), "{raw}");
     }
 }
 

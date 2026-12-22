@@ -6,6 +6,7 @@ use crate::library::Track;
 use crate::mpris::{NowPlaying, Status, Transport};
 use crate::offline::keep_sources;
 use crate::queue::Queue;
+use crate::source::{Run, SourceEvent};
 use gst::prelude::*;
 use gstreamer as gst;
 use std::path::{Path, PathBuf};
@@ -30,18 +31,21 @@ pub enum EngineEvent {
     Ended,
     Error(String),
     Position(u32),
+    /// From what [`Engine::open`] plays, with its id.
+    Source(i64, SourceEvent),
 }
 
-struct Shared {
+pub(crate) struct Shared {
     /// Bumped whenever the current pipeline stops being the current one.
-    generation: AtomicU64,
+    pub(crate) generation: AtomicU64,
     current: Mutex<Option<gst::Element>>,
+    pub(crate) run: Mutex<Option<Run>>,
     volume: Mutex<f64>,
     tx: async_channel::Sender<EngineEvent>,
 }
 
 impl Shared {
-    fn send(&self, e: EngineEvent) {
+    pub(crate) fn send(&self, e: EngineEvent) {
         let _ = self.tx.try_send(e);
     }
 
@@ -63,7 +67,7 @@ impl Shared {
 
 pub struct Engine {
     sink: Sink,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     rx: async_channel::Receiver<EngineEvent>,
 }
 
@@ -76,6 +80,7 @@ impl Engine {
             shared: Arc::new(Shared {
                 generation: AtomicU64::new(0),
                 current: Mutex::new(None),
+                run: Mutex::new(None),
                 volume: Mutex::new(1.0),
                 tx,
             }),
@@ -88,17 +93,20 @@ impl Engine {
     }
 
     /// Stops whatever is playing; its pipeline goes quiet.
-    fn halt(&self) {
+    pub(crate) fn halt(&self) {
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(p) = self.shared.current.lock().unwrap().take() {
             let _ = p.set_state(gst::State::Null);
         }
+        if let Some(run) = self.shared.run.lock().unwrap().take() {
+            run.close();
+        }
     }
 
-    fn build(&self, uri: &str) -> Result<gst::Element, gst::glib::BoolError> {
-        keep_sources(&["filesrc"]);
+    /// `sources`: the only elements that may open what plays.
+    pub(crate) fn build(&self, sources: &[&str]) -> Result<gst::Element, gst::glib::BoolError> {
+        keep_sources(sources);
         let p = gst::ElementFactory::make("playbin3").build()?;
-        p.set_property("uri", uri);
         // Audio only: any video stream goes nowhere.
         let video = gst::ElementFactory::make("fakesink").build()?;
         p.set_property("video-sink", &video);
@@ -124,10 +132,11 @@ impl Engine {
             self.shared.send(EngineEvent::Error(CANT_PLAY.into()));
             return;
         };
-        let Ok(pipeline) = self.build(uri.as_str()) else {
+        let Ok(pipeline) = self.build(&["filesrc"]) else {
             self.shared.send(EngineEvent::Error(CANT_PLAY.into()));
             return;
         };
+        pipeline.set_property("uri", uri.as_str());
         let epoch = self.shared.generation.load(Ordering::SeqCst);
         *self.shared.current.lock().unwrap() = Some(pipeline.clone());
         if pipeline.set_state(gst::State::Playing).is_err() {
@@ -201,7 +210,7 @@ impl Drop for Engine {
 }
 
 /// A file that only says where the song is gives a `redirect`, and no error.
-fn failed(view: &gst::MessageView) -> bool {
+pub(crate) fn failed(view: &gst::MessageView) -> bool {
     match view {
         gst::MessageView::Error(_) => true,
         gst::MessageView::Element(e) => e.structure().is_some_and(|s| s.has_name("redirect")),
@@ -382,7 +391,7 @@ impl Deck {
                         self.advance(&mut st);
                     }
                 }
-                EngineEvent::Position(_) => return,
+                EngineEvent::Position(_) | EngineEvent::Source(..) => return,
             }
         }
         self.changed();

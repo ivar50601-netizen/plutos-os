@@ -146,6 +146,20 @@ fn a_feed_with_too_many_episodes_is_cut() {
 }
 
 #[test]
+fn an_endless_id_is_not_used() {
+    let id = |n: usize| {
+        let rss = format!(
+            "<rss version=\"2.0\"><channel><item><guid>{}</guid>\
+             <enclosure url=\"https://a.example/1.mp3\"/></item></channel></rss>",
+            "x".repeat(n)
+        );
+        feed::read(rss.as_bytes()).unwrap().episodes.remove(0).id
+    };
+    assert_eq!(id(feed::MAX_ID).len(), feed::MAX_ID);
+    assert_eq!(id(feed::MAX_ID + 1), "https://a.example/1.mp3");
+}
+
+#[test]
 fn feeds_in_other_encodings_and_old_ones_with_a_doctype() {
     let f = feed::read(&sample("latin1.xml")).unwrap();
     assert_eq!(f.title, "Café Klänge (made up)");
@@ -215,6 +229,53 @@ fn a_feed_built_to_eat_memory_is_refused_quickly() {
     let t = std::time::Instant::now();
     assert_eq!(feed::read(x.as_bytes()), Err(FeedError::NotXml));
     assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+/// Reads a feed on a thread of its own, so one that hangs fails the test.
+fn read_in_time(feed: String) -> Result<feed::Feed, FeedError> {
+    let (done, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(feed::read(feed.as_bytes())));
+    read.recv_timeout(Duration::from_secs(10))
+        .expect("read in ten seconds")
+}
+
+#[test]
+fn a_feed_built_to_take_for_ever_is_read_or_refused_in_time() {
+    let with = |title: &str, text: &str| {
+        format!(
+            "<rss><channel><title><![CDATA[{title}]]></title>\
+             <description><![CDATA[{text}]]></description></channel></rss>"
+        )
+    };
+    let open = "< ".repeat(1 << 20);
+    let read = read_in_time(with("Garden", &format!("<b>x</b>{open}>"))).unwrap();
+    assert!(read.description.starts_with("x< < <"));
+    let read = read_in_time(with(&format!("Garden {}>", "<x".repeat(1 << 20)), "")).unwrap();
+    assert!(read.title.starts_with("Garden <x<x"));
+
+    let many = |n, of: &dyn Fn(usize) -> String| -> String { (0..n).map(of).collect() };
+    for tag in [
+        format!("<rss {}>", many(200_000, &|i| format!("a{i}='' "))),
+        format!("<rss {}>", many(200_000, &|i| format!("xmlns:a{i}='b' "))),
+        // Each one has the names of all those around it.
+        many(20_000, &|i| format!("<a xmlns:n{i}='{i}'>")),
+    ] {
+        assert_eq!(read_in_time(tag), Err(FeedError::NotXml));
+    }
+}
+
+#[test]
+fn a_tag_in_a_comment_or_a_text_is_no_tag() {
+    let names: String = (0..100).map(|i| format!("a{i}='' ")).collect();
+    let feed = format!(
+        "<?xml version='1.0'?><!-- <a {names}> --><rss><channel><title>A &lt; b</title>\
+         <description><![CDATA[<p {names}>Fine</p>]]></description></channel></rss>"
+    );
+    let feed = read_in_time(feed).unwrap();
+    assert_eq!(
+        (feed.title.as_str(), feed.description.as_str()),
+        ("A < b", "Fine")
+    );
 }
 
 #[test]
@@ -691,25 +752,29 @@ fn playing_an_episode_takes_it_out_of_new() {
 fn nearly_finished_counts_as_played() {
     let (_d, l) = library();
     let id = followed(&l);
-    // Episode 3 is 2,467 seconds: the last 5% is from 2,344.
+    // Episode 3 is 2,467 seconds: the last minute is from 2,407.
     let at = |l: &Library| {
         let s = l.show(id).unwrap();
         let e = s.episode("garden-0003").unwrap();
         (e.position, e.played)
     };
-    l.set_position(id, "garden-0003", 2300, None, 0).unwrap();
-    assert_eq!(at(&l), (2300, false));
-    l.set_position(id, "garden-0003", 2345, None, 0).unwrap();
+    l.set_position(id, "garden-0003", 2350, None, 0).unwrap();
+    assert_eq!(
+        at(&l),
+        (2350, false),
+        "in the last 5%, but two minutes are left"
+    );
+    l.set_position(id, "garden-0003", 2410, None, 0).unwrap();
     assert_eq!(at(&l), (0, true));
     // Starting it again makes it not played.
     l.set_position(id, "garden-0003", 30, None, 0).unwrap();
     assert_eq!(at(&l), (30, false));
     l.set_played(id, "garden-0003", true).unwrap();
     assert_eq!(at(&l), (0, true));
-    // Right on the edge of the last 5%.
-    l.set_position(id, "garden-0003", 2343, None, 0).unwrap();
-    assert_eq!(at(&l), (2343, false));
-    l.set_position(id, "garden-0003", 2344, None, 0).unwrap();
+    // Right on the edge of the last minute.
+    l.set_position(id, "garden-0003", 2406, None, 0).unwrap();
+    assert_eq!(at(&l), (2406, false));
+    l.set_position(id, "garden-0003", 2407, None, 0).unwrap();
     assert_eq!(at(&l), (0, true));
     // Exactly the last 5% of 400 seconds is 20 seconds.
     l.set_position(id, "garden-0002", 379, Some(400), 0)
@@ -718,8 +783,10 @@ fn nearly_finished_counts_as_played() {
     l.set_position(id, "garden-0002", 380, Some(400), 0)
         .unwrap();
     assert!(l.show(id).unwrap().episode("garden-0002").unwrap().played);
-    // A short one: within the last 10 seconds, though more than the last 5%.
-    l.set_position(id, "garden-0002", 91, Some(100), 0).unwrap();
+    // A short one.
+    l.set_position(id, "garden-0002", 94, Some(100), 0).unwrap();
+    assert!(!l.show(id).unwrap().episode("garden-0002").unwrap().played);
+    l.set_position(id, "garden-0002", 95, Some(100), 0).unwrap();
     assert!(l.show(id).unwrap().episode("garden-0002").unwrap().played);
     assert!(matches!(
         l.set_played(id, "nope", true),
@@ -928,7 +995,7 @@ fn a_bad_answer_changes_nothing_but_when_to_try_again() {
 
 #[test]
 fn importing_and_exporting_a_list() {
-    let (_d, l) = library();
+    let (d, l) = library();
     let list = sample("subscriptions.opml");
     assert_eq!(
         l.import_opml(&list, 0).unwrap(),
@@ -949,7 +1016,9 @@ fn importing_and_exporting_a_list() {
             "Old Radio Hour"
         ]
     );
-    let back = opml::read(l.export_opml().unwrap().as_bytes()).unwrap();
+    let file = d.path().join("shows.opml");
+    l.export_to(&file).unwrap();
+    let back = opml::read(&std::fs::read(&file).unwrap()).unwrap();
     let mut urls: Vec<String> = back.shows.into_iter().map(|o| o.url).collect();
     urls.sort();
     assert_eq!(
@@ -1119,6 +1188,25 @@ fn found_episodes_come_newest_first_across_shows() {
 }
 
 #[test]
+fn the_list_of_shows_keeps_up() {
+    let (d, l) = library();
+    let id = followed(&l);
+    l.refreshed(id, &ok(&garden_later()), EP3 + 8 * DAY)
+        .unwrap();
+    l.downloaded(id, "garden-0003", 10, 0).unwrap();
+    let all = l.briefs();
+    let b = &all[0];
+    assert_eq!((b.id, b.name.as_str()), (id, "Garden Talk (made up)"));
+    assert_eq!((b.new, b.downloads, b.bytes), (1, 1, 10));
+    assert_eq!(b.refresh, l.show(id).unwrap().refresh);
+    assert_eq!(Library::open(d.path()).unwrap().briefs(), all);
+    l.unfollow(id).unwrap();
+    assert!(l.briefs().is_empty());
+    l.restore(id).unwrap();
+    assert_eq!(l.briefs(), all);
+}
+
+#[test]
 fn unfollow_restore_and_the_bin() {
     let (_d, l) = library();
     let id = followed(&l);
@@ -1130,10 +1218,17 @@ fn unfollow_restore_and_the_bin() {
     assert!(matches!(l.unfollow(id), Err(LibraryError::NoSuchShow)));
     l.restore(id).unwrap();
     assert_eq!(l.show(id).unwrap(), before);
-    // Followed again in the meantime: restoring would make two.
+    // Followed again, also from a list that has it with http: it comes back from the bin.
     l.unfollow(id).unwrap();
-    let again = l.follow(&before.url, None, 0).unwrap();
-    assert!(matches!(l.restore(id), Err(LibraryError::AlreadyFollowing(x)) if x == again));
+    assert_eq!(l.follow(&before.url, None, 0).unwrap(), id);
+    assert_eq!(l.show(id).unwrap(), before);
+    l.restore(id).expect("Undo has nothing left to do");
+    l.unfollow(id).unwrap();
+    let http = before.url.replacen("https://", "http://", 1);
+    let list = opml::write("Podcasts", &[("Garden".into(), http)]);
+    assert_eq!(l.import_opml(list.as_bytes(), 0).unwrap().added, 1);
+    assert_eq!(l.show(id).unwrap(), before);
+    l.unfollow(id).unwrap();
     let now = SystemTime::now();
     assert!(
         l.purge_deleted(now + Duration::from_secs(29 * 86_400))
@@ -1154,6 +1249,37 @@ fn unfollow_restore_and_the_bin() {
             .file]
     );
     assert!(matches!(l.restore(id), Err(LibraryError::NoSuchShow)));
+}
+
+#[test]
+fn a_clock_that_was_wrong_doesnt_stop_the_checks() {
+    let mut s = State::default();
+    let r = Response {
+        status: 304,
+        ..Response::default()
+    };
+    // The clock is years ahead, and then put right.
+    refresh::answer(&mut s, &r, EP3 + 900 * DAY);
+    assert!(s.due(EP3));
+    refresh::answer(&mut s, &r, EP3);
+    assert!(!s.due(EP3));
+    assert!(!s.due(EP3 - 60), "a minute is nothing");
+}
+
+#[test]
+fn a_show_that_was_gone_for_good_can_be_followed_again() {
+    let (_d, l) = library();
+    let id = followed(&l);
+    let gone = Response {
+        status: 410,
+        ..Response::default()
+    };
+    l.refreshed(id, &gone, EP3).unwrap();
+    l.unfollow(id).unwrap();
+    let url = "https://feeds.example.com/garden.xml";
+    let again = l.follow(url, None, EP3).unwrap();
+    l.refreshed(again, &ok(&garden_later()), EP3).unwrap();
+    assert!(l.show(again).unwrap().refresh.next().is_some());
 }
 
 #[test]
