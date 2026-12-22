@@ -46,6 +46,14 @@
 | `pikko updates now` | Updates right away. Needs `sudo` |
 | `pikko empty-staging` | Deletes for good what "Free up space" put aside. It asks first |
 
+## Tab completion
+
+| Command | What it does |
+|---|---|
+| `pikko completions bash` | Prints what bash needs to finish `pikko` commands when you press Tab. Also `zsh` and `fish` |
+
+For bash, save it where bash looks: `pikko completions bash > ~/.local/share/bash-completion/completions/pikko`, then open a new terminal.
+
 ## Options
 
 | Option | What it does |
