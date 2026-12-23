@@ -190,8 +190,11 @@ async fn reach(
             uri = uri
                 .parse_relative(&to, URI_FLAGS)
                 .map_err(|_| Fault::Failed)?;
+            if more.iter().any(|(n, _)| n == "Range" || n == "Accept-Encoding") {
+                return Err(Fault::Failed);
+            }
             moved = true;
-            for_a_while |= !matches!(status, 301 | 308);
+            for_a_while |= status == 0;
             continue;
         }
         // A 304 may name the length of the body it doesn't send.
