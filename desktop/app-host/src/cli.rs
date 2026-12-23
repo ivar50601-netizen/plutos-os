@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <editor|office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -77,6 +77,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Notes => "notes",
         AppId::Files => "files",
         AppId::Viewer => "viewer",
+        AppId::Editor => "editor",
         AppId::Convert => "convert",
         AppId::HwCheck => "hwcheck",
         AppId::Store => "store",
@@ -120,6 +121,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Notes,
         AppId::Files,
         AppId::Viewer,
+        AppId::Editor,
         AppId::Convert,
         AppId::HwCheck,
         AppId::Store,
@@ -393,6 +395,8 @@ mod tests {
         assert_eq!(a.place, Some(Place::Bin));
         assert_eq!(a.targets, ["/tmp/a.txt", "file:///tmp/b", "https://x/y"]);
         assert_eq!(p(&["viewer", "x.pdf"]).unwrap().targets, ["x.pdf"]);
+        let a = p(&["editor", "a.txt", "b.txt"]).unwrap();
+        assert_eq!((a.app, a.targets.len()), (AppId::Editor.into(), 2));
     }
 
     #[test]

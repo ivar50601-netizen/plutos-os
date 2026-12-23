@@ -101,6 +101,15 @@ fn big_text_is_cut_at_the_cap_and_bad_doc_names_refused() {
 }
 
 #[test]
+fn a_store_may_keep_longer_text() {
+    let d = tempdir().unwrap();
+    let long = "é".repeat(600_000);
+    let s = DraftStore::new(d.path(), "editor", 1, 1).up_to(usize::MAX);
+    s.write("a", &long, 1).unwrap();
+    assert!(scan_orphans(d.path(), &|_, _| false)[0].text == long);
+}
+
+#[test]
 fn kill_between_draft_and_commit_recovers_once() {
     let state = tempdir().unwrap();
     let notes_dir = tempdir().unwrap();
@@ -183,4 +192,22 @@ fn example_bin(name: &str) -> std::path::PathBuf {
             exe
         })
         .clone()
+}
+
+#[test]
+fn only_the_person_can_read_a_draft() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempdir().unwrap();
+    let s = DraftStore::new(d.path(), "notes", 1, 1);
+    let mode = |p: &str| {
+        let meta = std::fs::metadata(d.path().join(p)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+    s.write("a", "text", 1).unwrap();
+    assert_eq!((mode("notes"), mode("notes/a.json")), (0o700, 0o600));
+    // Made before drafts were private.
+    let open = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(d.path().join("notes"), open).unwrap();
+    s.write("b", "text", 1).unwrap();
+    assert_eq!((mode("notes"), mode("notes/b.json")), (0o700, 0o600));
 }

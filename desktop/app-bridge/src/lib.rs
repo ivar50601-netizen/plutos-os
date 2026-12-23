@@ -59,13 +59,15 @@ pub use browser::{
 };
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,
-    CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState, EvalMode,
-    ExportFormat, FileResultView, GroupingView, HandoffStep, HistoryRow, HwCall, LEGACY_COMMANDS,
-    MAX_OFFICE_TABS, MixName, NoteRow, NoteView, NotesCloudChoice, NotesEvent, NotesListReply,
-    NotesSummary, OfficeTemplate, PasteMode, PhotoCrop, PhotoEdits, PhotoGroupBy, PrefKey,
-    PrefValue, Recovered, Repeat, SETTINGS_PAGES, ScanEnhance, SettingsEvent, SheetChartKind,
-    SheetEdit, SheetExportFormat, SheetFormat, SlideExportFormat, UnitGroup, UnitView, ViewerChunk,
-    ViewerInfoReply, ViewerPdfInfoReply, allowed,
+    CalcLoadReply, CalcState, CalcTab, CamMode, ConvCategory, ConvertCall, ConvertState,
+    EditorAnswer, EditorChanged, EditorDisk, EditorEvent, EditorFile, EditorFound, EditorLines,
+    EditorReplaced, EditorSaved, EditorView, EvalMode, ExportFormat, FileResultView, GroupingView,
+    HandoffStep, HistoryRow, HwCall, LEGACY_COMMANDS, MAX_OFFICE_TABS, MixName, NoteRow, NoteView,
+    NotesCloudChoice, NotesEvent, NotesListReply, NotesSummary, OfficeTemplate, PasteMode,
+    PhotoCrop, PhotoEdits, PhotoGroupBy, PrefKey, PrefValue, Recovered, Repeat, SETTINGS_PAGES,
+    ScanEnhance, SettingsEvent, SheetChartKind, SheetEdit, SheetExportFormat, SheetFormat,
+    SlideExportFormat, UnitGroup, UnitView, ViewerChunk, ViewerInfoReply, ViewerPdfInfoReply,
+    allowed,
 };
 pub use clock::{
     ClockAlarm, ClockCity, ClockEvent, ClockFound, ClockFoundReply, ClockHalf, ClockMadeReply,

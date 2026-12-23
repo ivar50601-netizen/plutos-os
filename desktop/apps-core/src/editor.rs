@@ -3,13 +3,18 @@
 //! endings, a save refused when the file changed on disk since it was
 //! opened, and find and replace. No UI.
 
-use std::fs;
-use std::io::{self, Write};
+use std::ffi::{CStr, CString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Seek, Write};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
+use std::path::Path;
 
-use encoding_rs::{UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use rustix::fs::XattrFlags;
+use rustix::io::Errno;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use uuid::Uuid;
 
 use crate::drafts::sync_dir;
 use crate::viewer::{Codec, sniff};
@@ -17,19 +22,32 @@ use crate::viewer::{Codec, sniff};
 /// A file over this many bytes is not opened for editing.
 pub const MAX_EDIT: u64 = 20 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LineEnding {
     Lf,
     CrLf,
+    /// Only when the file has no other kind: a lone `\r` elsewhere is kept as text.
+    Cr,
 }
 
 /// How a file was written, to write it back the same way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Format {
+    #[serde(serialize_with = "codec_out", deserialize_with = "codec_in")]
     codec: Codec,
     pub line_ending: LineEnding,
-    /// Both kinds of line ending were found; a save uses the more common one.
+    /// The line endings aren't all alike; a save uses the most common one for all.
     pub mixed_endings: bool,
+}
+
+fn codec_out<S: Serializer>(codec: &Codec, to: S) -> Result<S::Ok, S::Error> {
+    (codec.enc.name(), codec.bom).serialize(to)
+}
+
+fn codec_in<'de, D: Deserializer<'de>>(from: D) -> Result<Codec, D::Error> {
+    let (name, bom) = <(String, usize)>::deserialize(from)?;
+    let enc = Encoding::for_label(name.as_bytes()).ok_or_else(|| D::Error::custom("encoding"))?;
+    Ok(Codec { enc, bom })
 }
 
 impl Format {
@@ -96,22 +114,28 @@ pub fn open(bytes: &[u8]) -> Result<Opened, OpenError> {
     let (text, lossy) = codec.enc.decode_without_bom_handling(&bytes[codec.bom..]);
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count() - crlf;
-    let text = if crlf > 0 {
+    let line_ending = if crlf > lf {
+        LineEnding::CrLf
+    } else if lf == 0 && text.contains('\r') {
+        LineEnding::Cr
+    } else {
+        LineEnding::Lf
+    };
+    let text = if line_ending == LineEnding::Cr {
+        text.replace('\r', "\n")
+    } else if crlf > 0 {
         text.replace("\r\n", "\n")
     } else {
         text.into_owned()
     };
     Ok(Opened {
-        text,
         format: Format {
             codec,
-            line_ending: if crlf > lf {
-                LineEnding::CrLf
-            } else {
-                LineEnding::Lf
-            },
-            mixed_endings: crlf > 0 && lf > 0,
+            line_ending,
+            // "\r\r\n" leaves a "\r\n" behind, which `encode` would shorten.
+            mixed_endings: crlf > 0 && lf > 0 || text.contains("\r\n"),
         },
+        text,
         lossy,
         stamp: stamp(bytes),
     })
@@ -131,6 +155,7 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, Unmappable> {
     let text = match format.line_ending {
         LineEnding::Lf => text,
         LineEnding::CrLf => text.replace('\n', "\r\n"),
+        LineEnding::Cr => text.replace('\n', "\r"),
     };
     let enc = format.codec.enc;
     let mut out = Vec::with_capacity(text.len() + 3);
@@ -166,10 +191,23 @@ pub fn encode(text: &str, format: &Format) -> Result<Vec<u8>, Unmappable> {
 }
 
 /// What a file held when it was read, to notice a change before saving.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     len: u64,
     crc: u32,
+}
+
+impl Stamp {
+    /// Whether `bytes` are what was stamped.
+    pub fn is_of(&self, bytes: &[u8]) -> bool {
+        self.len == bytes.len() as u64 && *self == stamp(bytes)
+    }
+
+    /// Whether the file at `path` still holds what was stamped.
+    pub fn is_still(&self, path: &Path) -> io::Result<bool> {
+        let meta = fs::metadata(path)?;
+        Ok(meta.is_file() && meta.len() == self.len && self.is_of(&fs::read(path)?))
+    }
 }
 
 pub fn stamp(bytes: &[u8]) -> Stamp {
@@ -196,49 +234,59 @@ impl From<io::Error> for SaveError {
 /// Saves `bytes` to `path`. `expected` is the file's stamp when it was
 /// opened (`None` for a new file, which must not exist yet). The file is
 /// written beside the real one (through a symlink) and renamed over it, with
-/// its permissions kept.
-pub fn save(path: &Path, bytes: &[u8], expected: Option<Stamp>) -> Result<Stamp, SaveError> {
-    let real = match expected {
-        None => {
-            if fs::symlink_metadata(path).is_ok() {
-                return Err(SaveError::ChangedOnDisk);
-            }
-            path.to_path_buf()
+/// its owner, permissions and attributes kept. Where that can't be done it is
+/// written over in place, once `keep` has the text safe somewhere else.
+pub fn save(
+    path: &Path,
+    bytes: &[u8],
+    expected: Option<Stamp>,
+    keep: impl FnOnce() -> io::Result<()>,
+) -> Result<Stamp, SaveError> {
+    let Some(expected) = expected else {
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(SaveError::ChangedOnDisk);
         }
-        Some(expected) => {
-            let real = fs::canonicalize(path).map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => SaveError::ChangedOnDisk,
-                _ => SaveError::Io(e),
-            })?;
-            if stamp(&fs::read(&real)?) != expected {
-                return Err(SaveError::ChangedOnDisk);
-            }
-            real
-        }
+        write_beside(path, bytes, None)?;
+        return Ok(stamp(bytes));
     };
-    let perms = fs::metadata(&real).ok().map(|m| m.permissions());
-    write_beside(&real, bytes, perms)?;
+    let real = fs::canonicalize(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => SaveError::ChangedOnDisk,
+        _ => SaveError::Io(e),
+    })?;
+    let old = fs::read(&real)?;
+    if stamp(&old) != expected {
+        return Err(SaveError::ChangedOnDisk);
+    }
+    match write_beside(&real, bytes, Some(&File::open(&real)?)) {
+        Err(e) if !hopeless(&e) => {
+            keep()?;
+            write_over(&real, bytes, &old)?;
+        }
+        done => done?,
+    }
     Ok(stamp(bytes))
 }
 
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+/// Writing over the file would fail just the same.
+fn hopeless(e: &io::Error) -> bool {
+    use io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    matches!(e.kind(), StorageFull | QuotaExceeded | ReadOnlyFilesystem)
+}
 
-fn write_beside(path: &Path, bytes: &[u8], perms: Option<fs::Permissions>) -> io::Result<()> {
+/// `like`: the file this one takes the place of.
+fn write_beside(path: &Path, bytes: &[u8], like: Option<&File>) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("f");
-    let tmp: PathBuf = dir.join(format!(
-        ".{name}.{}-{}.tmp",
-        std::process::id(),
-        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
+    let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4().simple()));
+    let mode = if like.is_some() { 0o600 } else { 0o666 };
+    let mut new = OpenOptions::new();
+    let mut f = new.write(true).create_new(true).mode(mode).open(&tmp)?;
     let res = (|| {
-        let mut f = fs::File::create_new(&tmp)?;
         f.write_all(bytes)?;
-        if let Some(p) = perms {
-            f.set_permissions(p)?;
+        if let Some(like) = like {
+            make_alike(&f, like)?;
         }
         f.sync_all()?;
         fs::rename(&tmp, path)
@@ -247,7 +295,65 @@ fn write_beside(path: &Path, bytes: &[u8], perms: Option<fs::Permissions>) -> io
         let _ = fs::remove_file(&tmp);
         return res;
     }
-    sync_dir(dir)
+    // The file is saved, whether or not the folder can be synced.
+    let _ = sync_dir(dir);
+    Ok(())
+}
+
+fn write_over(path: &Path, bytes: &[u8], old: &[u8]) -> io::Result<()> {
+    let mut f = OpenOptions::new().write(true).open(path)?;
+    let mut put = |bytes: &[u8]| {
+        f.rewind()?;
+        f.write_all(bytes)?;
+        f.set_len(bytes.len() as u64)?;
+        f.sync_all()
+    };
+    put(bytes).inspect_err(|_| {
+        let _ = put(old);
+    })
+}
+
+/// Gives `new` the owner, permissions, access list and other attributes of `old`.
+fn make_alike(new: &File, old: &File) -> io::Result<()> {
+    let (is, was) = (new.metadata()?, old.metadata()?);
+    let owner = (is.uid() != was.uid()).then_some(was.uid());
+    let group = (is.gid() != was.gid()).then_some(was.gid());
+    if owner.is_some() || group.is_some() {
+        fchown(new, owner, group)?;
+    }
+    let names = attributes(old)?;
+    for name in attributes(new)? {
+        if !names.contains(&name) {
+            rustix::fs::fremovexattr(new, &*name)?;
+        }
+    }
+    new.set_permissions(was.permissions())?;
+    for name in names {
+        let value = attribute(old, &name)?;
+        if attribute(new, &name).ok().as_ref() != Some(&value) {
+            rustix::fs::fsetxattr(new, &*name, &value, XattrFlags::empty())?;
+        }
+    }
+    Ok(())
+}
+
+fn attributes(f: &File) -> io::Result<Vec<CString>> {
+    let mut names = vec![0; 64 * 1024];
+    let len = match rustix::fs::flistxattr(f, &mut names[..]) {
+        Err(Errno::NOTSUP) => 0,
+        len => len?,
+    };
+    let names = names[..len].split_inclusive(|b| *b == 0);
+    Ok(names
+        .filter_map(|n| CStr::from_bytes_with_nul(n).ok().map(CStr::to_owned))
+        .collect())
+}
+
+fn attribute(f: &File, name: &CStr) -> io::Result<Vec<u8>> {
+    let mut value = vec![0; 64 * 1024];
+    let len = rustix::fs::fgetxattr(f, name, &mut value[..])?;
+    value.truncate(len);
+    Ok(value)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -334,13 +440,107 @@ fn word_edge(c: Option<char>) -> bool {
 /// `text` with every match of `needle` replaced by `with`, and how many.
 pub fn replace_all(text: &str, needle: &str, with: &str, opts: FindOptions) -> (String, usize) {
     let found = find_all(text, needle, opts);
+    (replace(text, &found, with), found.len())
+}
+
+/// `text` with each of `found` (as [`find_all`] gives it) replaced by `with`.
+pub fn replace(text: &str, found: &[Range<usize>], with: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for r in &found {
+    for r in found {
         out.push_str(&text[at..r.start]);
         out.push_str(with);
         at = r.end;
     }
     out.push_str(&text[at..]);
-    (out, found.len())
+    out
+}
+
+/// How many UTF-16 units `text` is: the page counts in them.
+pub fn utf16_len(text: &str) -> usize {
+    units(text.as_bytes())
+}
+
+/// Units that start in `bytes`, a piece of UTF-8 that may begin or end inside a character.
+fn units(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .map(|b| usize::from(b & 0xC0 != 0x80) + usize::from(*b >= 0xF0))
+        .sum()
+}
+
+/// The byte where UTF-16 unit `at` starts; `None` past the end or inside a character.
+fn byte_at(text: &str, at: usize) -> Option<usize> {
+    let mut left = at;
+    let mut byte = 0;
+    for piece in text.as_bytes().chunks(4096) {
+        let n = units(piece);
+        if n > left {
+            break;
+        }
+        left -= n;
+        byte += piece.len();
+    }
+    while !text.is_char_boundary(byte) {
+        byte += 1;
+    }
+    for c in text[byte..].chars() {
+        if left == 0 {
+            break;
+        }
+        left = left.checked_sub(c.len_utf16())?;
+        byte += c.len_utf8();
+    }
+    (left == 0).then_some(byte)
+}
+
+/// Takes `del` UTF-16 units out of `text` at unit `at` and puts `with` there.
+/// `false`, and nothing done, when that isn't a place in the text.
+pub fn splice(text: &mut String, at: usize, del: usize, with: &str) -> bool {
+    let Some(from) = byte_at(text, at) else {
+        return false;
+    };
+    let Some(len) = byte_at(&text[from..], del) else {
+        return false;
+    };
+    text.replace_range(from..from + len, with);
+    true
+}
+
+/// `found` (as [`find_all`] gives it) in UTF-16 units: a start, its end, the next start, ...
+pub fn in_utf16(text: &str, found: &[Range<usize>]) -> Vec<usize> {
+    let (mut byte, mut unit) = (0, 0);
+    found
+        .iter()
+        .flat_map(|r| [r.start, r.end])
+        .map(|to| {
+            unit += utf16_len(&text[byte..to]);
+            byte = to;
+            unit
+        })
+        .collect()
+}
+
+/// What a draft keeps beside the text, to save it back to the file it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// The file's path, as bytes; `None` for a text that has no file yet.
+    pub path: Option<Vec<u8>>,
+    pub stamp: Option<Stamp>,
+    pub format: Format,
+    pub lossy: bool,
+}
+
+/// A draft: one line of JSON for where the text belongs, then the text.
+pub fn pack(origin: &Origin, text: &str) -> io::Result<String> {
+    let mut out = serde_json::to_string(origin)?;
+    out.reserve(text.len() + 1);
+    out.push('\n');
+    out.push_str(text);
+    Ok(out)
+}
+
+pub fn unpack(draft: &str) -> Option<(Origin, &str)> {
+    let (origin, text) = draft.split_once('\n')?;
+    Some((serde_json::from_str(origin).ok()?, text))
 }

@@ -63,6 +63,7 @@ app_start() {
     notes) APP_BUS=org.pikkoos.Notes ;;
     files) APP_BUS=org.pikkoos.Files ;;
     viewer) APP_BUS=org.pikkoos.Viewer ;;
+    editor) APP_BUS=org.pikkoos.Editor ;;
     office) APP_BUS=org.pikkoos.Office ;;
     *)
       # An app in its own folder (desktop/apps/<dir>/app.toml).

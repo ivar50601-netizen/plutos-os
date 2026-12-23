@@ -522,9 +522,10 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, and the
+        // text editor's 12 (one is Viewer's). (The System monitor's 2 went
+        // with it to its own folder.)
+        338,
         "{call_inline}"
     );
 
@@ -618,6 +619,13 @@ fn bindings_are_current() {
     pikko_app_bridge::NotesEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorView::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorChanged::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorSaved::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorFound::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorReplaced::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorDisk::export_all(&cfg).unwrap();
+    pikko_app_bridge::EditorEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockFoundReply::export_all(&cfg).unwrap();
@@ -1154,6 +1162,92 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
         &format!(r#"{{"title":"{}"}}"#, "x".repeat(MAX_MESSAGE_BYTES)),
     );
     assert_eq!(decode_shared(&huge, true), Err(AppError::TooLarge));
+}
+
+#[test]
+fn the_editors_calls_belong_to_the_editor_alone() {
+    assert_eq!(AppId::Editor.app_id(), "org.pikkoos.Editor");
+    let find = r#""needle":"tea","match_case":false,"whole_word":true"#;
+    let every_answer = r#"["keep_encoding","utf8","lose_bytes","replace"]"#;
+    for (name, args) in [
+        ("editor_open", String::new()),
+        ("editor_change", r#"{"at":3,"del":1,"text":"א\n"}"#.into()),
+        (
+            "editor_save",
+            format!(r#"{{"copy":false,"answers":{every_answer}}}"#),
+        ),
+        ("editor_find", format!("{{{find}}}")),
+        ("editor_replace_all", format!(r#"{{{find},"with":""}}"#)),
+        ("editor_pick", String::new()),
+        ("editor_new", String::new()),
+        ("editor_check", String::new()),
+        ("editor_settle", r#"{"mine":true}"#.into()),
+        ("editor_take", String::new()),
+        ("editor_discard", String::new()),
+    ] {
+        let raw = call(name, &args).replace(r#","args":}"#, "}");
+        let env = decode(AppId::Editor, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Editor, "{raw}");
+        for other in [AppId::Viewer, AppId::Notes, AppId::Files, AppId::Docs] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    let edit = r#"{"id":7,"body":{"call":"viewer_edit"}}"#;
+    assert!(decode(AppId::Viewer, edit).is_ok());
+    for other in [AppId::Editor, AppId::Notes, AppId::Files] {
+        assert!(decode(other, edit).is_err(), "{other:?}");
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Editor, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_editors_calls_are_bounded_and_name_no_file() {
+    let change = |n: usize| {
+        let text = "ழ".repeat(n);
+        call(
+            "editor_change",
+            &format!(r#"{{"at":0,"del":0,"text":"{text}"}}"#),
+        )
+    };
+    let find = |call_name: &str, n: usize, with: &str| {
+        let needle = "ழ".repeat(n);
+        call(
+            call_name,
+            &format!(r#"{{"needle":"{needle}","match_case":true,"whole_word":true{with}}}"#),
+        )
+    };
+    let with = |n: usize| format!(r#","with":"{}""#, "ழ".repeat(n));
+    for raw in [
+        change(16 * 1024),
+        find("editor_find", 1_000, ""),
+        find("editor_replace_all", 1_000, &with(1_000)),
+    ] {
+        assert!(decode(AppId::Editor, &raw).is_ok(), "{raw}");
+    }
+    for raw in [
+        change(16 * 1024 + 1),
+        find("editor_find", 1_001, ""),
+        find("editor_replace_all", 1_001, &with(1)),
+        find("editor_replace_all", 1, &with(1_001)),
+        call("editor_change", r#"{"at":-1,"del":0,"text":"x"}"#),
+        call("editor_open", r#"{"path":"/etc/passwd"}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":[],"path":"/etc/passwd"}"#,
+        ),
+        call("editor_save", r#"{"copy":true,"answers":["yes"]}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":["utf8","utf8","utf8","utf8","utf8"]}"#,
+        ),
+    ] {
+        assert!(
+            matches!(decode(AppId::Editor, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
+    }
 }
 
 #[test]

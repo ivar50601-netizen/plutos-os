@@ -95,6 +95,7 @@ fn legacy_title(app: AppId) -> &'static str {
         AppId::Notes => "Notes",
         AppId::Files => "Files",
         AppId::Viewer => "Viewer",
+        AppId::Editor => "Text editor",
         AppId::Convert => "Make Plutos your desktop",
         AppId::HwCheck => "Hardware check",
         AppId::Store => "App store",

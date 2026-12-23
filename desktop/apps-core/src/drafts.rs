@@ -3,12 +3,14 @@
 //! A draft names its owner by `(pid, pid_start)`; an owner that is gone makes it an orphan.
 
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Largest draft text kept (bytes). Longer text is cut at a character boundary.
+/// Largest draft text kept (bytes), unless [`DraftStore::up_to`] says otherwise.
+/// Longer text is cut at a character boundary.
 pub const MAX_DRAFT_BYTES: usize = 1_000_000;
 /// Most draft files kept per app.
 pub const MAX_DRAFTS_PER_APP: usize = 50;
@@ -38,6 +40,10 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Atomic file write: temp file in the same folder, fsync, rename, fsync the folder.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_as(path, bytes, 0o666)
+}
+
+fn write_atomic_as(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("no parent folder"))?;
@@ -48,7 +54,12 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let res = (|| {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         fs::rename(&tmp, path)
@@ -69,6 +80,7 @@ pub struct DraftStore {
     app: String,
     pid: u32,
     pid_start: u64,
+    max_text: usize,
 }
 
 impl DraftStore {
@@ -78,7 +90,13 @@ impl DraftStore {
             app: app.to_string(),
             pid,
             pid_start,
+            max_text: MAX_DRAFT_BYTES,
         }
+    }
+
+    /// The same store, keeping up to `max_text` bytes of each text.
+    pub fn up_to(self, max_text: usize) -> DraftStore {
+        DraftStore { max_text, ..self }
     }
 
     fn path(&self, doc: &str) -> io::Result<PathBuf> {
@@ -96,18 +114,23 @@ impl DraftStore {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad app name"));
         }
         let path = self.path(doc)?;
-        fs::create_dir_all(&self.dir)?;
+        let private = Permissions::from_mode(0o700);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        fs::set_permissions(&self.dir, private)?;
         let d = Draft {
             app: self.app.clone(),
             doc: doc.to_string(),
             saved_at: now,
-            text: cut(text, MAX_DRAFT_BYTES).to_string(),
+            text: cut(text, self.max_text).to_string(),
             pid: self.pid,
             pid_start: self.pid_start,
         };
         let bytes = serde_json::to_vec(&d).map_err(io::Error::other)?;
         let is_new = !path.exists();
-        write_atomic(&path, &bytes)?;
+        write_atomic_as(&path, &bytes, 0o600)?;
         if is_new {
             self.evict_over_cap(&path);
         }

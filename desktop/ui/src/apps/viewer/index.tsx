@@ -115,6 +115,7 @@ function Viewer({ app }: { app: AppApi }) {
   const [raw, setRaw] = useState("");
   const [next, setNext] = useState<number | null>(null);
   const [lossy, setLossy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [zoom, setZoom] = useState(() => restoredZoom(app.restored));
   const [prose, setProse] = useState(false);
@@ -176,6 +177,11 @@ function Viewer({ app }: { app: AppApi }) {
         setMore({ busy: false, error: words(e) });
       },
     );
+  };
+
+  const edit = (): void => {
+    setRefused(null);
+    appCall({ call: "viewer_edit" }).catch((e: unknown) => setRefused(words(e)));
   };
 
   const zoomTo = (z: number): void => {
@@ -323,24 +329,30 @@ function Viewer({ app }: { app: AppApi }) {
           </pre>
         )}
       </div>
-      {next !== null || lossy || more.error !== null ? (
-        <div class="bar" data-part="more">
-          {next !== null ? (
-            <>
-              <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
-              <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
-                Show more
-              </button>
-            </>
-          ) : null}
-          {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
-          {more.error !== null ? (
-            <span class="error" role="alert">
-              {more.error}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+      <div class="bar" data-part="more">
+        {next !== null ? (
+          <>
+            <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
+            <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
+              Show more
+            </button>
+          </>
+        ) : null}
+        {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
+        {more.error !== null ? (
+          <span class="error" role="alert">
+            {more.error}
+          </span>
+        ) : null}
+        {refused !== null ? (
+          <span class="error" role="alert">
+            {refused}
+          </span>
+        ) : null}
+        <button type="button" class="edit" onClick={edit}>
+          Edit
+        </button>
+      </div>
     </main>
   );
 }

@@ -217,6 +217,7 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
             eprintln!("pikko-app: test hooks: {e}");
         }
         start_menu(app, app_id, &env);
+        env.backend.started(app, &env);
         let _ = cell.set(env);
     });
 
@@ -269,6 +270,9 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
                     env.open_window(app, launch);
                 }
             }
+            return 0.into();
+        }
+        if env.backend.launched(&launch.targets) {
             return 0.into();
         }
         match existing {

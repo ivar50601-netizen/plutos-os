@@ -58,6 +58,7 @@ const TITLES = {
   settings: "Settings",
   testapp: "Plutos test app",
   viewer: "Viewer",
+  editor: "Text editor",
   convert: "Make Plutos your desktop",
   hwcheck: "Hardware check",
   "viewer/pdf": "PDF viewer",

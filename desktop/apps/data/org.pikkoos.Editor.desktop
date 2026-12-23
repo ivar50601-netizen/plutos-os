@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Text editor
+Comment=Write and change text files
+Exec=pikko-app editor %U
+Icon=org.pikkoos.Editor
+Terminal=false
+Categories=Utility;TextEditor;
+X-Pikko-Builtin=true
+Keywords=text;edit;write;code;config;txt;notepad;
+MimeType=text/plain;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Editor
+DBusActivatable=false

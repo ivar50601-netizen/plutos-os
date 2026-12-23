@@ -36,6 +36,7 @@ pub const NO_FILE: &str = "There is no file to show. Open a file from Files, or 
 pub const NOT_THERE: &str = "That file isn't there any more.";
 pub const CANT_OPEN: &str = "I can't open that file.";
 pub const NOT_A_FILE: &str = "That isn't a file I can show here.";
+const NO_EDITOR: &str = "The text editor didn't start, so this file can't be edited now.";
 
 /// Never shown, whatever links lead to them: they are not files a person
 /// reads, and some never end.
@@ -118,6 +119,20 @@ fn work(raw: &Path, call: &AppCall) -> Result<Value, String> {
     value.map_err(|_| CANT_OPEN.to_owned())
 }
 
+/// Opens the file at `raw` in the text editor.
+async fn edit(raw: &Path) -> Result<Value, String> {
+    let editor = gio::AppInfo::all()
+        .into_iter()
+        .find(|a| a.id().is_some_and(|id| id == "org.pikkoos.Editor.desktop"))
+        .ok_or(NO_EDITOR)?;
+    let uri = gio::File::for_path(raw).uri();
+    editor
+        .launch_uris_future(&[uri.as_str()], None::<&gio::AppLaunchContext>)
+        .await
+        .map_err(|_| NO_EDITOR)?;
+    Ok(Value::Null)
+}
+
 #[derive(Default)]
 pub struct Viewer {
     /// The PDFs' tokens (see `viewer_pdf`).
@@ -164,13 +179,19 @@ impl AppBackend for Viewer {
     async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<Value, String> {
         if !matches!(
             call,
-            AppCall::ViewerInfo | AppCall::ViewerText { .. } | AppCall::ViewerPdfInfo
+            AppCall::ViewerInfo
+                | AppCall::ViewerText { .. }
+                | AppCall::ViewerPdfInfo
+                | AppCall::ViewerEdit
         ) {
             return Err("That isn't something the Viewer does.".to_owned());
         }
         let raw = launched_path(&ctx.launch)?;
         if matches!(call, AppCall::ViewerPdfInfo) {
             return self.docs.info(raw).await;
+        }
+        if matches!(call, AppCall::ViewerEdit) {
+            return edit(&raw).await;
         }
         gio::spawn_blocking(move || work(&raw, &call))
             .await

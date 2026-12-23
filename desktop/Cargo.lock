@@ -2514,6 +2514,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

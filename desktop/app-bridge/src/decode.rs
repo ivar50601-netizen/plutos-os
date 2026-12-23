@@ -163,6 +163,7 @@ fn decode_as(
     check_files(&env.body)?;
     check_store(&env.body)?;
     check_docs(&env.body)?;
+    check_editor(&env.body)?;
     check_sheets(&env.body)?;
     check_photos(&env.body)?;
     check_music(&env.body)?;
@@ -258,6 +259,31 @@ fn check_docs(call: &AppCall) -> Result<(), AppError> {
         }
         _ => Ok(()),
     }
+}
+
+/// The most text one `editor_change` carries, in bytes.
+const MAX_EDITOR_TEXT_BYTES: usize = 48 * 1024;
+/// The longest text the editor looks for, or puts in its place, in characters.
+const MAX_EDITOR_FIND_CHARS: usize = 1_000;
+/// One of each.
+const MAX_EDITOR_ANSWERS: usize = 4;
+
+fn check_editor(call: &AppCall) -> Result<(), AppError> {
+    let long = |s: &String| s.chars().count() > MAX_EDITOR_FIND_CHARS;
+    let why = match call {
+        AppCall::EditorChange { text, .. } if text.len() > MAX_EDITOR_TEXT_BYTES => {
+            "text too large"
+        }
+        AppCall::EditorSave { answers, .. } if answers.len() > MAX_EDITOR_ANSWERS => {
+            "too many answers"
+        }
+        AppCall::EditorFind { needle, .. } if long(needle) => "search too long",
+        AppCall::EditorReplaceAll { needle, with, .. } if long(needle) || long(with) => {
+            "search too long"
+        }
+        _ => return Ok(()),
+    };
+    Err(AppError::Malformed(why.into()))
 }
 
 /// A `PrefsSet` whose value is the wrong kind, or out of the key's range or

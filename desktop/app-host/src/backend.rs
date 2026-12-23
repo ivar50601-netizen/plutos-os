@@ -18,6 +18,7 @@ use crate::apps::calculator::Calculator;
 use crate::apps::clock::ClockApp;
 use crate::apps::convert::Convert;
 use crate::apps::docs::DocsApp;
+use crate::apps::editor::TextEditor;
 use crate::apps::files::Files;
 use crate::apps::hwcheck::HwCheck;
 use crate::apps::madeapp::MadeApp;
@@ -30,7 +31,7 @@ use crate::apps::sheets::SheetsApp;
 use crate::apps::slides::SlidesApp;
 use crate::apps::store::StoreApp;
 use crate::apps::viewer::Viewer;
-use crate::window::{Launch, WindowHandle};
+use crate::window::{AppEnv, Launch, WindowHandle};
 
 /// Every app's policy unless its backend says otherwise: everything from
 /// `pikko:` only, and no fetch, XHR, WebSocket or EventSource at all.
@@ -183,6 +184,24 @@ pub trait AppBackend {
         None
     }
 
+    /// The application runs now, for a backend that opens windows itself.
+    fn started(&self, _app: &gtk4::Application, _env: &Rc<AppEnv>) {}
+
+    /// Opens or shows the windows for a launch; `false`: the host opens the usual one.
+    fn launched(&self, _targets: &[TokenTarget]) -> bool {
+        false
+    }
+
+    /// Window `win` has unsaved text, so its page is asked before it closes.
+    fn unsaved(&self, _win: u32) -> bool {
+        false
+    }
+
+    /// The pages hold something that would be lost with them, so they stay when the app is hidden.
+    fn keeps_pages(&self) -> bool {
+        false
+    }
+
     /// Session `session` (an Office tab's, see `office::Tabs`) is over for good:
     /// the backend lets go of all it has for it, and a call for it that is
     /// still under way brings nothing back. `keep_draft`: nobody was asked
@@ -258,6 +277,7 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
         },
         AppId::Settings => Rc::new(Settings::new()),
         AppId::Viewer => Rc::new(Viewer::new()),
+        AppId::Editor => Rc::new(TextEditor::new()),
         _ => Rc::new(NoCalls(None)),
     }
 }

@@ -137,6 +137,7 @@ assets = [
   ["../apps/data/org.pikkoos.Settings.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Terminal.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Viewer.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.Editor.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.AppStore.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Office.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Docs.desktop", "usr/share/applications/", "644"],
@@ -181,6 +182,7 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.Settings.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Terminal.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Viewer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Editor.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   # Our own drawings: never the sites' logos.
   ["../ui/src/lib/appicons/org.pikkoos.WebApp.GitHub.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.WebApp.Gmail.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],

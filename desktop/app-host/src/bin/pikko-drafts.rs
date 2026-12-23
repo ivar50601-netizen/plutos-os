@@ -1,20 +1,40 @@
-//! `pikko-drafts --scan`: at sign-in, tells the user once if Notes kept unsaved work from last
-//! time. A tiny binary (no GTK). It only reads: it never applies or clears a draft (Notes'
-//! start-up does that), never opens an app, and the notification carries counts only, never
-//! any note text. With nothing to recover it exits silently.
+//! `pikko-drafts --scan`: at sign-in, tells the user once if Notes or Text editor kept unsaved
+//! work from last time. A tiny binary (no GTK). It only reads: it never applies or clears a draft
+//! (the app's start-up does that), never opens an app, and the notification carries counts only,
+//! never any text. With nothing to recover it exits silently.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pikko_apps_core::drafts::{pid_alive, scan_orphans};
+use pikko_apps_core::drafts::{Draft, pid_alive, scan_orphans};
+use pikko_apps_core::editor::unpack;
 use pikko_apps_core::notes::{NotesStore, pending_recoveries};
 use zbus::Variant;
 
 const TITLE: &str = "I kept your unsaved work";
-const ACTION_KEY: &str = "open-notes";
-const ACTION_LABEL: &str = "Open Notes";
-const NOTES_DESKTOP_ID: &str = "org.pikkoos.Notes";
+
+/// An app that brings its unsaved texts back when it is opened.
+struct App {
+    name: &'static str,
+    desktop_id: &'static str,
+    action: (&'static str, &'static str),
+    /// One, and more.
+    nouns: (&'static str, &'static str),
+}
+
+const NOTES: App = App {
+    name: "Notes",
+    desktop_id: "org.pikkoos.Notes",
+    action: ("open-notes", "Open Notes"),
+    nouns: ("note", "notes"),
+};
+const EDITOR: App = App {
+    name: "Text editor",
+    desktop_id: "org.pikkoos.Editor",
+    action: ("open-editor", "Open Text editor"),
+    nouns: ("text", "texts"),
+};
 
 /// `$XDG_*` when absolute, else `$HOME/<fallback>`; then `pikko/<leaf>` (as Notes does).
 fn dir(var: &str, home: &Path, fallback: &str, leaf: &str) -> PathBuf {
@@ -25,39 +45,59 @@ fn dir(var: &str, home: &Path, fallback: &str, leaf: &str) -> PathBuf {
     base.join("pikko").join(leaf)
 }
 
-fn body(n: usize) -> String {
-    let noun = if n == 1 { "note" } else { "notes" };
-    format!("{n} unsaved {noun} from last time. Open Notes to see them.")
+fn body(app: &App, n: usize) -> String {
+    let noun = if n == 1 { app.nouns.0 } else { app.nouns.1 };
+    format!(
+        "{n} unsaved {noun} from last time. Open {} to see them.",
+        app.name
+    )
 }
 
-fn count_pending(home: &Path) -> usize {
+/// How many Notes kept, and how many Text editor did.
+fn count_pending(home: &Path) -> (usize, usize) {
     let drafts = dir("XDG_STATE_HOME", home, ".local/state", "drafts");
     let orphans = scan_orphans(&drafts, &pid_alive);
-    if orphans.is_empty() {
-        return 0;
+    let texts = texts_in(&orphans);
+    if orphans.len() == texts {
+        return (0, texts);
     }
     let notes = dir("XDG_DATA_HOME", home, ".local/share", "notes");
-    match NotesStore::open(&notes) {
+    let notes = match NotesStore::open(&notes) {
         Ok(store) => pending_recoveries(&store, orphans).len(),
         Err(_) => 0,
-    }
+    };
+    (notes, texts)
 }
 
-fn notify(n: usize) -> zbus::Result<()> {
-    zbus::block_on(notify_async(n))
+fn texts_in(orphans: &[Draft]) -> usize {
+    let kept = |d: &&Draft| d.app == "editor" && unpack(&d.text).is_some();
+    orphans.iter().filter(kept).count()
 }
 
-async fn notify_async(n: usize) -> zbus::Result<()> {
+fn notify(app: &App, n: usize) -> zbus::Result<()> {
+    zbus::block_on(notify_async(app, n))
+}
+
+async fn notify_async(app: &App, n: usize) -> zbus::Result<()> {
     let conn = zbus::Connection::session().await?;
     let mut hints: HashMap<&str, Variant> = HashMap::new();
-    hints.insert("desktop-entry", Variant::from(NOTES_DESKTOP_ID));
-    let actions = vec![ACTION_KEY, ACTION_LABEL];
+    hints.insert("desktop-entry", Variant::from(app.desktop_id));
+    let actions = vec![app.action.0, app.action.1];
     conn.call_method(
         Some("org.freedesktop.Notifications"),
         "/org/freedesktop/Notifications",
         Some("org.freedesktop.Notifications"),
         "Notify",
-        &("Notes", 0u32, "", TITLE, body(n), actions, hints, -1i32),
+        &(
+            app.name,
+            0u32,
+            "",
+            TITLE,
+            body(app, n),
+            actions,
+            hints,
+            -1i32,
+        ),
     )
     .await?;
     Ok(())
@@ -72,13 +112,51 @@ fn main() -> ExitCode {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return ExitCode::SUCCESS;
     };
-    let n = count_pending(&home);
-    if n == 0 {
-        return ExitCode::SUCCESS;
-    }
-    if let Err(e) = notify(n) {
-        // The drafts stay where they are; Notes recovers them when opened.
-        eprintln!("pikko-drafts: could not post the notification: {e}");
+    let (notes, texts) = count_pending(&home);
+    for (app, n) in [(NOTES, notes), (EDITOR, texts)] {
+        if n > 0
+            && let Err(e) = notify(&app, n)
+        {
+            // The drafts stay where they are; the app recovers them when opened.
+            eprintln!("pikko-drafts: could not post the notification: {e}");
+        }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pikko_apps_core::drafts::DraftStore;
+    use pikko_apps_core::editor::{Format, Origin, pack};
+
+    #[test]
+    fn the_editors_kept_texts_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = Origin {
+            path: None,
+            stamp: None,
+            format: Format::new_file(),
+            lossy: false,
+        };
+        let text = pack(&origin, "tea").unwrap();
+        for (app, doc, text) in [
+            ("editor", "a", text.as_str()),
+            ("editor", "b", text.as_str()),
+            ("editor", "c", "not one"),
+            ("notes", "d", "a note"),
+        ] {
+            let store = DraftStore::new(dir.path(), app, 1, 1);
+            store.write(doc, text, 1).unwrap();
+        }
+        assert_eq!(texts_in(&scan_orphans(dir.path(), &|_, _| false)), 2);
+        assert_eq!(
+            body(&EDITOR, 2),
+            "2 unsaved texts from last time. Open Text editor to see them."
+        );
+        assert_eq!(
+            body(&NOTES, 1),
+            "1 unsaved note from last time. Open Notes to see them."
+        );
+    }
 }

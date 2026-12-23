@@ -4,6 +4,7 @@ pub mod calculator;
 pub mod clock;
 pub mod convert;
 pub mod docs;
+pub mod editor;
 pub mod files;
 pub mod hwcheck;
 pub mod madeapp;

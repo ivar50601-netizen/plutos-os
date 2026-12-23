@@ -902,3 +902,41 @@ test("Viewer, a page of text with find and Show more: axe, high contrast, no mot
   await page.emulateMedia({ contrast: "no-preference" });
   await expect(page.locator("html")).not.toHaveAttribute("data-hc");
 });
+
+test("Text editor, a text with find, a notice and a question: axe, high contrast, larger text, no motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const file = { name: "Oven guide.txt", saved: true, encoding: "windows-1252", lines: "windows", mixed: true, lossy: false };
+  await mountApp(page, "editor", {
+    replies: {
+      editor_open: { file, text: "Oven guide\n\nHeat the oven for 40 minutes.", unsaved: true, kept: true, problem: null },
+      editor_find: { count: 2, at: [0, 4, 21, 25] },
+      editor_save: { kind: "encoding", encoding: "windows-1252" },
+    },
+  });
+  await page.setViewportSize({ width: 960, height: 640 });
+  await expect(page.getByRole("textbox", { name: "Text", exact: true })).toBeFocused();
+  await page.keyboard.press("Control+h");
+  await page.getByRole("textbox", { name: "Find" }).fill("oven");
+  await expect(page.getByRole("status").filter({ hasText: /^1 of 2$/ })).toBeVisible();
+  const check = async (least: number) => {
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, least)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+  };
+  const ask = page.getByRole("alertdialog");
+  await check(4.5);
+  await page.keyboard.press("Control+s");
+  await expect(ask).toBeVisible();
+  await check(4.5);
+  await page.emulateMedia({ contrast: "more" });
+  await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+  await check(7);
+  await page.keyboard.press("Escape");
+  await expect(ask).toHaveCount(0);
+  await check(7);
+  await page.evaluate(() => document.documentElement.style.setProperty("--text-scale", "1.5"));
+  await check(7);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeInViewport();
+  await expect(page.getByRole("textbox", { name: "Text", exact: true })).toBeInViewport();
+});
