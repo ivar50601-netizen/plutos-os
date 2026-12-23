@@ -77,6 +77,9 @@ input:focus-visible {
   tab-size: 4;
   unicode-bidi: plaintext;
   text-align: start;
+  /* WebKit marks a match only in text that can be selected. */
+  -webkit-user-select: text;
+  user-select: text;
 }
 /* A page of prose (.txt, .md) is set in the interface font, as drawn in
    PvViewer; code and data keep the code font so columns line up. */
@@ -95,6 +98,11 @@ input:focus-visible {
   font-weight: var(--fw-regular);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
+}
+
+::highlight(found) {
+  background-color: var(--brand);
+  color: var(--page);
 }
 
 /* Find: a white bar over the desk, the field on --soft-fill with a hairline

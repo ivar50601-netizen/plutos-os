@@ -8,9 +8,9 @@
 // never as markup: it goes into one text node, so "<b>" stays "<b>".
 //
 // The page has its own find (Ctrl+F, over the text shown so far, no
-// highlighting beyond selecting the current match) and zoom (Ctrl+plus,
+// highlighting beyond the current match) and zoom (Ctrl+plus,
 // Ctrl+minus, Ctrl+0). "Open with…" is not offered here (Files has it).
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ViewerChunk } from "../../gen/apps/ViewerChunk";
 import type { ViewerInfoReply } from "../../gen/apps/ViewerInfoReply";
 import { followContrast } from "../../lib/a11y";
@@ -88,16 +88,15 @@ function restoredZoom(restored: string | null): number {
   }
 }
 
-/** Selects the match (the one mark the page makes) and scrolls it into view. */
+/** Marks the match and scrolls it into view. */
 function reveal(pre: HTMLElement, scroller: HTMLElement, m: Match): void {
   const node = pre.firstChild;
   if (node === null) return;
   const range = document.createRange();
   range.setStart(node, m.start);
   range.setEnd(node, m.start + m.length);
-  const sel = window.getSelection();
-  sel?.removeAllRanges();
-  sel?.addRange(range);
+  // Selecting it would take the keyboard out of the find box.
+  CSS.highlights.set("found", new Highlight(range));
   const r = range.getBoundingClientRect();
   const s = scroller.getBoundingClientRect();
   if (r.top < s.top || r.bottom > s.bottom) {
@@ -191,6 +190,7 @@ function Viewer({ app }: { app: AppApi }) {
   }, [query, finding]);
   useEffect(() => {
     const m = matches[at];
+    CSS.highlights.delete("found");
     if (finding && m && pre.current && scroller.current) reveal(pre.current, scroller.current, m);
   }, [matches, at, finding]);
 
@@ -239,7 +239,7 @@ function Viewer({ app }: { app: AppApi }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [zoom, finding]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (finding) box.current?.focus();
   }, [finding]);
 
