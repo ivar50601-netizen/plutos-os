@@ -32,6 +32,7 @@ use uuid::Uuid;
 const MAIL: &str = "org.example.Mail";
 const NOTES: &str = "org.pikkoos.Notes";
 const CONTACTS: &str = "org.pikkoos.Contacts";
+const RECORDER: &str = "org.pikkoos.Recorder";
 const PRACTICE: &str = "org.pikkoos.CcPractice";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 const ACT: &str = "computer__node__act";
@@ -370,6 +371,49 @@ async fn contacts_is_asked_about_though_it_is_built_in() {
     let outline = outline_of(&r.model.calls()[1]);
     assert!(outline.contains("friend@example.org"), "{outline}");
     assert!(asks(&r).is_empty(), "asked once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_recorder_is_not_seen_or_pressed_before_a_yes() {
+    let press = json!({ "node": "#6", "action": "press" });
+    let r = rig(true, gate(None));
+    r.helper.push_pap(snap(&desk_of(RECORDER), 10));
+    let mut s = session();
+    step(&r, &mut s, ACT, press.clone()).await;
+    let calls = r.model.calls();
+    assert!(!calls[0].by_turns);
+    assert!(black(&calls[0].png, 0, 0, 200, 150), "blacked out");
+    assert!(!outline_of(&calls[0]).contains("Apply"));
+    assert_eq!(asks(&r), vec![RECORDER.to_string()], "asked about");
+    assert!(r.helper.invokes().is_empty() && r.helper.performed().is_empty());
+    // The helper keeps every click and key out of a window it isn't told of.
+    let told = r.helper.pap_rights_sent();
+    assert!(!told.is_empty() && told.iter().all(|t| !t.contains_key(RECORDER)));
+
+    r.deps.rights.lock().unwrap().grant(RECORDER, FIRST_USE_YES);
+    step(&r, &mut s, ACT, press.clone()).await;
+    assert!(outline_of(&r.model.calls()[1]).contains("Apply"));
+    assert_eq!(r.helper.invokes().len(), 1, "a yes lets it press");
+    let told = r.helper.pap_rights_sent();
+    assert_eq!(told.last().unwrap().get(RECORDER), Some(&23));
+
+    let mut g = gate(None);
+    g.grant(RECORDER, FIRST_USE_NO);
+    let r = rig(true, g);
+    r.helper.push_pap(snap(&desk_of(RECORDER), 10));
+    let mut s = session();
+    step(&r, &mut s, ACT, press).await;
+    let outline = outline_of(&r.model.calls()[0]);
+    for gone in ["friend@example.org", "Apply", RECORDER] {
+        assert!(!outline.contains(gone), "{gone} in {outline}");
+    }
+    assert!(r.helper.invokes().is_empty() && r.helper.performed().is_empty());
+    let told = r.helper.pap_rights_sent();
+    let act = |t: &std::collections::BTreeMap<String, u8>| {
+        Rights(t.get(RECORDER).copied().unwrap_or(0)).contains(Rights::ACT)
+    };
+    assert!(!told.iter().any(act), "a no keeps it out: {told:?}");
+    assert!(asks(&r).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -7,8 +7,9 @@
 //!   first-use question, and Settings' changes (`SetRights`). agentd reads
 //!   it. The write is atomic (a temporary file, then a rename).
 //! - Built-in apps get their defaults (see, see text, act, teach) unless the
-//!   file says otherwise; Contacts and any other app get nothing more than
-//!   teach until the person answers (F20). A session's grants go when it ends.
+//!   file says otherwise; Contacts, Voice recorder and any other app get
+//!   nothing more than teach until the person answers (F20). A session's
+//!   grants go when it ends.
 //! - Never-show apps (the built-in list and `never-show.toml`) are sent with
 //!   the `never_readable` flag and can't be granted anything. A never-show
 //!   list that can't be read lets no app but a built-in one have rights.

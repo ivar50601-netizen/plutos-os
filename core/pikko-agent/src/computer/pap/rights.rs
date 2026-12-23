@@ -5,8 +5,9 @@
 //! - An app's rights come from, first to last: the never-show list (no
 //!   right at all, never asked), this session's answers, the person's saved
 //!   `pap-rights.toml` (the shell writes it; agentd only reads it), and the
-//!   defaults (a built-in app may be seen, read and used; Contacts and any
-//!   other app wait for an answer). A damaged file counts for nothing.
+//!   defaults (a built-in app may be seen, read and used; Contacts, Voice
+//!   recorder and any other app wait for an answer). A damaged file counts
+//!   for nothing.
 //! - Only the text loop asks, for native and accessibility trees alike, and
 //!   for a window the helper hid whole because it couldn't read it (an app
 //!   with a tree of its own gets no scene before its yes). Today's

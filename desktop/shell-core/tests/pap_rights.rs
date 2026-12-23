@@ -10,6 +10,7 @@ use pikko_shell_core::pap_rights::{
 
 const MAIL: &str = "org.example.Mail";
 const CONTACTS: &str = "org.pikkoos.Contacts";
+const RECORDER: &str = "org.pikkoos.Recorder";
 const KEEPASS: &str = "org.keepassxc.KeePassXC";
 
 /// A fresh folder of this test's own.
@@ -41,9 +42,9 @@ fn set(app: &str, rights: u8, flags: u32) -> AdminOp {
 #[test]
 fn builtin_defaults_match_spec_table() {
     // see on, see text on, act on (asks first by tier), pixels off, teach on.
-    // Contacts waits for the person's answer, as an app from outside does.
+    // Contacts and Voice recorder wait for the person's answer, as an app from outside does.
     let want = |id: &str| match id {
-        CONTACTS => Rights::TEACH,
+        CONTACTS | RECORDER => Rights::TEACH,
         _ => Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH,
     };
     for id in BUILTIN_APPS {
@@ -55,10 +56,12 @@ fn builtin_defaults_match_spec_table() {
         assert!(ops.contains(&set(id, want(id).bits(), 0)), "{id}: {ops:?}");
     }
     // A yes gives it the rest, for this session.
-    t.grant(CONTACTS, FIRST_USE_YES, GrantUntil::Session);
-    assert_eq!(t.sync(), vec![set(CONTACTS, FIRST_USE_YES.bits(), 0)]);
-    t.end_session();
-    assert_eq!(t.sync(), vec![set(CONTACTS, Rights::TEACH.bits(), 0)]);
+    for id in [CONTACTS, RECORDER] {
+        t.grant(id, FIRST_USE_YES, GrantUntil::Session);
+        assert_eq!(t.sync(), vec![set(id, FIRST_USE_YES.bits(), 0)]);
+        t.end_session();
+        assert_eq!(t.sync(), vec![set(id, Rights::TEACH.bits(), 0)]);
+    }
 }
 
 #[test]
