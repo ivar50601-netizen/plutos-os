@@ -106,6 +106,27 @@ test("back, forward, reload and stop follow the page", async ({ page }) => {
   expect(keys.slice(5)).toEqual(["browser_back", "browser_forward", "browser_reload"]);
 });
 
+// An effect runs a frame after the page is drawn, and a key can arrive first.
+test("a key pressed just as Forward comes on still counts", async ({ page }) => {
+  await open(page, state());
+  await expect(button(page, "Forward")).toBeDisabled();
+  await page.evaluate(async (e) => {
+    const forward = document.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')!;
+    const on = new Promise<void>((done) => {
+      const seen = new MutationObserver(() => {
+        if (forward.disabled) return;
+        seen.disconnect();
+        done();
+      });
+      seen.observe(forward, { attributes: true });
+    });
+    window.__pikko!.onEvent(JSON.stringify(e));
+    await on;
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+  }, { event: "browser_state", data: state({ can_forward: true }) });
+  await expect.poll(async () => (await appCalls(page)).map((c) => c.call)).toContain("browser_forward");
+});
+
 test("the lock says how safe the connection is", async ({ page }) => {
   await open(page, state());
   await expect(security(page)).toHaveAttribute("data-security", "secure");
