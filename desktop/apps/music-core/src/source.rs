@@ -362,6 +362,19 @@ impl Shared {
     }
 }
 
+/// Whether something here can play sound of this kind, written as GStreamer's caps.
+pub fn decodes(kind: &str) -> bool {
+    let Some(caps) = gst::init()
+        .ok()
+        .and_then(|()| kind.parse::<gst::Caps>().ok())
+    else {
+        return false;
+    };
+    let decoders = gst::ElementFactoryType::DECODER;
+    let all = gst::ElementFactory::factories_with_type(decoders, gst::Rank::MARGINAL);
+    all.iter().any(|f| f.can_sink_any_caps(&caps))
+}
+
 fn fault_of(e: &gst::glib::Error) -> Fault {
     use gst::ResourceError as R;
     if e.matches(R::Seek) {

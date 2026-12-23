@@ -1,6 +1,7 @@
 // Podcasts: the shows someone follows, their episodes, and what plays.
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { AppCall } from "../../gen/apps/AppCall";
+import type { PodcastsDownload } from "../../gen/apps/PodcastsDownload";
 import type { PodcastsEvent } from "../../gen/apps/PodcastsEvent";
 import type { PodcastsFollowed } from "../../gen/apps/PodcastsFollowed";
 import type { PodcastsListReply } from "../../gen/apps/PodcastsListReply";
@@ -11,6 +12,7 @@ import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
 import { done, failed, refused, startPap } from "@plutos/app/frame/pap";
+import { fmtSize } from "../files/words";
 import { Add } from "./Add";
 import { Art } from "./Art";
 import { Episodes } from "./Episodes";
@@ -70,6 +72,11 @@ function Podcasts({ app }: { app: AppApi }) {
     const stop = onHostEvent((e) => {
       const ev = e as PodcastsEvent | null;
       if (ev?.event === "podcasts") arrived(ev.data);
+      if (ev?.event === "podcasts_download") {
+        const { data } = ev;
+        const same = (d: PodcastsDownload) => d.show === data.show && d.episode === data.episode;
+        setView((v) => v && { ...v, downloads: v.downloads.map((d) => (same(d) ? data : d)) });
+      }
     });
     return () => {
       document.removeEventListener("visibilitychange", seen);
@@ -273,6 +280,18 @@ function Podcasts({ app }: { app: AppApi }) {
                 >
                   <span class="name">New episodes</span>
                   {view.new > 0 ? <span class="count">{view.new}</span> : null}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  class="row"
+                  aria-current={at === "downloads" ? "true" : undefined}
+                  data-pap-key="podcasts.downloads"
+                  onClick={() => go("downloads")}
+                >
+                  <span class="name">Downloads</span>
+                  {view.space > 0 ? <span class="count">{fmtSize(view.space)}</span> : null}
                 </button>
               </li>
               {view.shows.map((s) => (

@@ -7,8 +7,8 @@ use serde_json::Value;
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
 use crate::clock::{MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S};
 use crate::podcasts::{
-    MAX_PODCASTS_ADDRESS, MAX_PODCASTS_LISTED, MAX_PODCASTS_QUERY, MAX_PODCASTS_SLEEP,
-    PODCASTS_SPEEDS, PodcastsWhich,
+    MAX_PODCASTS_ADDRESS, MAX_PODCASTS_KEEP, MAX_PODCASTS_LISTED, MAX_PODCASTS_QUERY,
+    MAX_PODCASTS_SLEEP, PODCASTS_SPEEDS, PodcastsWhich,
 };
 use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
 use pikko_bridge::MAX_MESSAGE_BYTES;
@@ -704,6 +704,8 @@ fn check_podcasts(call: &AppCall) -> Result<(), AppError> {
         | AppCall::PodcastsAbout { episode: text, .. }
         | AppCall::PodcastsPlay { episode: text, .. }
         | AppCall::PodcastsSetPlayed { episode: text, .. }
+        | AppCall::PodcastsDownload { episode: text, .. }
+        | AppCall::PodcastsRemoveDownload { episode: text, .. }
             if text.len() > MAX_PODCASTS_ADDRESS =>
         {
             bad("address or episode too long")
@@ -720,6 +722,11 @@ fn check_podcasts(call: &AppCall) -> Result<(), AppError> {
         }
         AppCall::PodcastsSleep { minutes } if *minutes > MAX_PODCASTS_SLEEP => {
             bad("no such sleep timer")
+        }
+        AppCall::PodcastsKeepDays { days: Some(days) }
+            if !(1..=MAX_PODCASTS_KEEP).contains(days) =>
+        {
+            bad("no such number of days")
         }
         _ => Ok(()),
     }

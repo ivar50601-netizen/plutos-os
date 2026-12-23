@@ -4,6 +4,7 @@ use gtk4::glib;
 use pikko_app_bridge::{PODCASTS_SPEEDS, PodcastsPlay, PodcastsPlayer};
 use pikko_music_core::engine::Engine;
 use pikko_music_core::source::{Fault, Source, SourceEvent};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -173,9 +174,11 @@ impl Player {
         self.open = true;
         now.play = PodcastsPlay::Waiting;
         now.begun = false;
+        let file = now.track.file.as_ref();
+        let file = file.and_then(|f| glib::filename_to_uri(f, None).ok());
         sound.open(&Source {
             id: self.run,
-            uri: now.track.url.clone(),
+            uri: file.map_or_else(|| now.track.url.clone(), String::from),
             start_s: if whole { 0 } else { now.at },
             speed: if whole { 100 } else { self.speed.into() },
             agent: self.agent.to_owned(),
@@ -233,6 +236,21 @@ impl Player {
             sound.stop();
         }
         self.open = false;
+    }
+
+    /// The episode has a file now, or has none any more. One that plays goes on as it does.
+    pub fn has_file(&mut self, file: Option<PathBuf>) {
+        let Some(now) = &mut self.now else { return };
+        now.track.file = file;
+        if now.play == PodcastsPlay::Paused {
+            self.stop();
+            if let Some(now) = &mut self.now
+                && let Some(had) = now.had.take()
+            {
+                now.at = now.at.max(had);
+                now.problem = None;
+            }
+        }
     }
 
     /// Nothing is in the player any more. Gives the place in what was.

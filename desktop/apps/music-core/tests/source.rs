@@ -1,6 +1,6 @@
 #![cfg(feature = "engine")]
 use pikko_music_core::engine::{Engine, EngineEvent, Sink};
-use pikko_music_core::source::{Fault, Find, Source, SourceEvent};
+use pikko_music_core::source::{Fault, Find, Source, SourceEvent, decodes};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
@@ -160,6 +160,13 @@ fn held_while_it_loads_and_moved_while_held() {
     e.listen(true);
     until(&e, SourceEvent::Playing);
     until(&e, SourceEvent::Ended);
+}
+
+#[test]
+fn knows_what_it_can_play() {
+    assert!(decodes("audio/mpeg, mpegversion=1, layer=3"));
+    assert!(!decodes("audio/x-no-such-kind"));
+    assert!(!decodes("no kind at all;;"));
 }
 
 #[test]

@@ -523,8 +523,8 @@ fn no_call_takes_a_path_or_command() {
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.) Podcasts' 17.
-        343,
+        // System monitor's 2 went with it to its own folder.) Podcasts' 20.
+        346,
         "{call_inline}"
     );
 
@@ -1239,6 +1239,11 @@ fn the_podcasts_calls_belong_to_podcasts_alone() {
         call("podcasts_speed", r#"{"percent":125}"#),
         call("podcasts_sleep", r#"{"minutes":30}"#),
         of_an_episode("podcasts_set_played", "ep-1", r#","played":true"#),
+        call("podcasts_list", r#"{"which":"downloads","many":100}"#),
+        of_an_episode("podcasts_download", "ep-1", ""),
+        of_an_episode("podcasts_remove_download", "ep-1", ""),
+        call("podcasts_keep_days", r#"{"days":7}"#),
+        call("podcasts_keep_days", r#"{"days":null}"#),
     ] {
         let raw = raw.replace(r#","args":null"#, "");
         let env = decode(AppId::Podcasts, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
@@ -1276,6 +1281,7 @@ fn the_podcasts_calls_are_bounded() {
         speed(200),
         sleep(0),
         sleep(120),
+        call("podcasts_keep_days", r#"{"days":365}"#),
         of_an_episode("podcasts_play", &"a".repeat(2048), ""),
     ] {
         assert!(decode(AppId::Podcasts, &raw).is_ok(), "{raw}");
@@ -1290,6 +1296,10 @@ fn the_podcasts_calls_are_bounded() {
         speed(79),
         speed(201),
         sleep(121),
+        call("podcasts_keep_days", r#"{"days":0}"#),
+        call("podcasts_keep_days", r#"{"days":366}"#),
+        of_an_episode("podcasts_download", &"a".repeat(2049), ""),
+        of_an_episode("podcasts_remove_download", &"a".repeat(2049), ""),
         of_an_episode("podcasts_play", &"a".repeat(2049), ""),
         of_an_episode("podcasts_about", &"a".repeat(2049), ""),
         of_an_episode(

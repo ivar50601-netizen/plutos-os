@@ -1,12 +1,16 @@
-"""A made-up show's server, for the files of a folder. Its port and what it is asked are kept there."""
+"""A made-up show's server, for the files of a folder. Its port and what it is asked are kept there.
+
+slow.mp3 is rye.mp3, but its second half comes only once there is a file "go"."""
 
 import http.server
 import os
 import re
 import sys
+import time
 
 ROOT = sys.argv[1]
 TAG = '"one"'
+LOAF = '"loaf"'
 FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
 <title>Bread at home</title><description>Loaves for every day.</description>
@@ -15,6 +19,8 @@ FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <itunes:duration>2:00</itunes:duration><enclosure url="{at}/rye.mp3" type="audio/mpeg" length="{size}"/></item>
 <item><guid>oven</guid><title>A cold oven</title><pubDate>Tue, 24 Feb 2026 08:00:00 GMT</pubDate>
 <enclosure url="{at}/gone.mp3" type="audio/mpeg" length="1"/></item>
+<item><guid>slow</guid><title>A slow loaf</title><pubDate>Tue, 17 Feb 2026 08:00:00 GMT</pubDate>
+<enclosure url="{at}/slow.mp3" type="audio/mpeg" length="{size}"/></item>
 </channel></rss>"""
 # Episodes that lead elsewhere: to one that is there, out of https, and a list of addresses.
 ODD = """<?xml version="1.0" encoding="UTF-8"?>
@@ -49,23 +55,31 @@ class Show(http.server.BaseHTTPRequestHandler):
         if name == "list.mp3":
             return self.give(200, "audio/mpeg", LIST.format(at=at).encode())
         kind = KINDS.get(os.path.splitext(name)[1])
-        path = os.path.join(ROOT, os.path.basename(name))
+        path = os.path.join(ROOT, "rye.mp3" if name == "slow.mp3" else os.path.basename(name))
         if kind is None or not os.path.isfile(path):
             return self.give(404, "text/plain", b"nothing here")
         with open(path, "rb") as f:
             body = f.read()
+        more = {"Accept-Ranges": "bytes", "ETag": LOAF}
+        half = len(body) // 2 if name == "slow.mp3" else None
         part = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
-        if part is None:
-            return self.give(200, kind, body, {"Accept-Ranges": "bytes"})
+        if part is None or self.headers.get("If-Range", LOAF) != LOAF:
+            return self.give(200, kind, body, more, half)
         start, end = int(part[1]), min(int(part[2] or len(body)), len(body) - 1)
-        self.give(206, kind, body[start : end + 1], {"Content-Range": f"bytes {start}-{end}/{len(body)}"})
+        more["Content-Range"] = f"bytes {start}-{end}/{len(body)}"
+        self.give(206, kind, body[start : end + 1], more, half and max(half - start, 0))
 
-    def give(self, status, kind, body, more=None):
+    def give(self, status, kind, body, more=None, half=None):
         self.send_response(status)
         for name, value in {"Content-Type": kind, "Content-Length": str(len(body)), **(more or {})}.items():
             self.send_header(name, value)
         self.end_headers()
         try:
+            if half is not None:
+                self.wfile.write(body[:half])
+                body = body[half:]
+                while not os.path.exists(os.path.join(ROOT, "go")):
+                    time.sleep(0.05)
             self.wfile.write(body)
         except OSError:  # it was heard enough
             self.close_connection = True

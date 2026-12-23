@@ -1,6 +1,7 @@
 // Podcasts. The host's answers are canned; the real host is Rust (app-host/src/apps/podcasts/).
 import { expect, test, type Page } from "@playwright/test";
 import type { AppCall } from "../src/gen/apps/AppCall";
+import type { PodcastsDownload } from "../src/gen/apps/PodcastsDownload";
 import type { PodcastsEpisode } from "../src/gen/apps/PodcastsEpisode";
 import type { PodcastsListReply } from "../src/gen/apps/PodcastsListReply";
 import type { PodcastsPlayer } from "../src/gen/apps/PodcastsPlayer";
@@ -11,15 +12,14 @@ import { appCalls, emitApp, mountApp, setReply } from "./harness";
 const BREAD = "5b0c6f1e-0000-4000-8000-000000000001";
 const ROME = "5b0c6f1e-0000-4000-8000-000000000002";
 
-const NONE: PodcastsView = { revision: 1, shows: [], new: 0, player: null };
+const NONE: PodcastsView = { revision: 1, shows: [], new: 0, player: null, downloads: [], space: 0, keep_days: 7 };
 const VIEW: PodcastsView = {
-  revision: 1,
+  ...NONE,
   shows: [
     { id: BREAD, name: "Bread at home", art: null, new: 2 },
     { id: ROME, name: "Rome, slowly", art: null, new: 0 },
   ],
   new: 2,
-  player: null,
 };
 const PLAYER: PodcastsPlayer = {
   show: BREAD,
@@ -43,6 +43,8 @@ const episode = (id: string, title: string, more: Partial<PodcastsEpisode> = {})
   position_s: 0,
   played: false,
   new: false,
+  bytes: null,
+  can_play: true,
   ...more,
 });
 const list = (episodes: PodcastsEpisode[], more: Partial<PodcastsListReply> = {}): PodcastsListReply => ({
@@ -232,7 +234,7 @@ test("a show that is unfollowed can be put back, for ten seconds", async ({ page
 test("the shows, the new episodes, and one show with what it says about itself", async ({ page }) => {
   await open(page);
   const nav = page.getByRole("navigation", { name: "Your shows" });
-  await expect(nav.getByRole("listitem")).toHaveText(["New episodes2", "BBread at home2 new", "RRome, slowly"]);
+  await expect(nav.getByRole("listitem")).toHaveText(["New episodes2", "Downloads", "BBread at home2 new", "RRome, slowly"]);
   await expect(nav.getByRole("button", { name: /^New episodes/ })).toHaveAttribute("aria-current", "true");
   expect(await asked(page, "podcasts_list")).toEqual([{ which: "new", many: 100 }]);
   await expect(rows(page).first()).toContainText("Bread at home · 1 h");
@@ -336,6 +338,125 @@ test("a long list is shown in parts, and the keyboard goes on where it grew", as
   await expect(button(page, "Part 101")).toBeFocused();
   await expect(button(page, "Show more")).toHaveCount(0);
   await expect.poll(async () => (await asked(page, "podcasts_list")).at(-1)).toEqual({ which: "new", many: 200 });
+});
+
+// Downloads
+
+const getting = (more: Partial<PodcastsDownload> = {}): PodcastsDownload => ({
+  show: BREAD,
+  episode: "oven",
+  on: true,
+  done: 12_000_000,
+  size: 48_000_000,
+  problem: null,
+  held: false,
+  ...more,
+});
+const downloads = (page: Page) => page.getByRole("navigation").getByRole("button", { name: /^Downloads/ });
+
+test("an episode is downloaded in sight, and cancelled from the same button", async ({ page }) => {
+  await open(page);
+  await button(page, "Download A cold oven").focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => asked(page, "podcasts_download")).toEqual([{ show: BREAD, episode: "oven" }]);
+  const row = rows(page).nth(1);
+  await tell(page, { ...VIEW, downloads: [getting({ on: false, done: 0, size: null })] });
+  await expect(row).toContainText("Waiting for its turn");
+  await tell(page, { ...VIEW, downloads: [getting({ size: null })] });
+  await expect(row).toContainText("12 MB so far");
+  await emitApp(page, { event: "podcasts_download", data: getting({ done: 24_000_000 }) });
+  await expect(row).toContainText("24 MB of 48 MB");
+  await expect(row.getByRole("progressbar", { name: "Download of A cold oven" })).toHaveJSProperty("position", 0.5);
+  expect(await asked(page, "podcasts_list")).toHaveLength(1);
+
+  await expect(button(page, "Cancel the download of A cold oven")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => asked(page, "podcasts_remove_download")).toEqual([{ show: BREAD, episode: "oven" }]);
+  await tell(page, VIEW);
+  await expect(button(page, "Download A cold oven")).toBeFocused();
+});
+
+test("a download that stopped says why, and is tried again", async ({ page }) => {
+  const problem = "This episode isn't on the show's server any more.";
+  await open(page, { ...VIEW, downloads: [getting()] });
+  const row = rows(page).nth(1);
+  await expect(row.getByRole("status")).toBeEmpty();
+  await tell(page, { ...VIEW, downloads: [getting({ on: false, problem })] });
+  await expect(row.getByRole("status")).toHaveText(problem);
+  await expect(row.getByRole("progressbar")).toHaveCount(0);
+  await button(page, "Try again to download A cold oven").click();
+  await expect.poll(() => asked(page, "podcasts_download")).toEqual([{ show: BREAD, episode: "oven" }]);
+});
+
+test("a download that may cost money waits until the person asks", async ({ page }) => {
+  const problem = "It waits, as you may pay for what this connection uses.";
+  const held = getting({ on: false, done: 0, size: null, problem, held: true });
+  await open(page, { ...VIEW, downloads: [held] });
+  const row = rows(page).nth(1);
+  await expect(row.getByRole("status")).toHaveText(problem);
+  await expect(row.locator(".error")).toHaveCount(0);
+  await expect(row.getByRole("button", { name: /^Try again/ })).toHaveCount(0);
+  await button(page, "Download A cold oven now").click();
+  await expect.poll(() => asked(page, "podcasts_download")).toEqual([{ show: BREAD, episode: "oven" }]);
+});
+
+test("an episode this computer can't play says so before it is downloaded", async ({ page }) => {
+  await open(page, VIEW, list([episode("salt", "Salt", { can_play: false })]));
+  await expect(rows(page)).toContainText("Can't be played on this computer");
+  const get = button(page, "Download Salt");
+  await get.click();
+  const asks = page.getByRole("alertdialog", { name: "Download Salt?" });
+  await expect(asks).toContainText("This computer can't play this kind of episode.");
+  await expect(asks.getByRole("button", { name: "Don't download" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(asks).toHaveCount(0);
+  await expect(get).toBeFocused();
+  expect(await asked(page, "podcasts_download")).toEqual([]);
+  await get.click();
+  await asks.getByRole("button", { name: "Download anyway" }).click();
+  await expect.poll(() => asked(page, "podcasts_download")).toEqual([{ show: BREAD, episode: "salt" }]);
+});
+
+test("the downloads are listed with their space, and deleting one asks first", async ({ page }) => {
+  await open(page, { ...VIEW, space: 48_000_000 }, list([episode("salt", "Salt", { bytes: 48_000_000 })]));
+  await expect(downloads(page)).toContainText("48 MB");
+  await downloads(page).click();
+  await expect(title(page)).toHaveText("Downloads");
+  await expect.poll(async () => (await asked(page, "podcasts_list")).at(-1)).toEqual({ which: "downloads", many: 100 });
+  await expect(page.getByText("48 MB on this computer")).toBeVisible();
+  await expect(rows(page)).toContainText("Bread at home · 1 h · Downloaded, 48 MB");
+
+  const bin = button(page, "Delete the download of Salt");
+  await bin.click();
+  const asks = page.getByRole("alertdialog", { name: "Delete the download of Salt?" });
+  await expect(asks.getByRole("button", { name: "Keep it" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(asks).toHaveCount(0);
+  await expect(bin).toBeFocused();
+  expect(await asked(page, "podcasts_remove_download")).toEqual([]);
+  await page.keyboard.press("Enter");
+  await asks.getByRole("button", { name: "Delete it" }).click();
+  await expect.poll(() => asked(page, "podcasts_remove_download")).toEqual([{ show: BREAD, episode: "salt" }]);
+  await setReply(page, "podcasts_list", list([]));
+  await tell(page, { ...VIEW, revision: 2 });
+  await expect(page.getByText("Nothing is downloaded.")).toBeVisible();
+  await expect(title(page)).toBeFocused();
+});
+
+test("how long played downloads are kept is chosen", async ({ page }) => {
+  await open(page, { ...VIEW, keep_days: 14 });
+  await downloads(page).click();
+  const keep = page.getByRole("combobox", { name: "Delete played ones" });
+  await expect(keep.locator("option:checked")).toHaveText("14 days after download");
+  await keep.selectOption("1 week after download");
+  await tell(page, VIEW);
+  await expect(keep.locator("option")).toHaveCount(4);
+  await keep.selectOption("Never");
+  await expect.poll(() => asked(page, "podcasts_keep_days")).toEqual([{ days: 7 }, { days: null }]);
+  await setReply(page, "podcasts_keep_days", { err: "Couldn't save: the disk is full." });
+  await keep.selectOption("1 month after download");
+  await expect(page.getByRole("alert")).toHaveText("Couldn't save: the disk is full.");
+  await expect(keep.locator("option:checked")).toHaveText("1 week after download");
 });
 
 // The player

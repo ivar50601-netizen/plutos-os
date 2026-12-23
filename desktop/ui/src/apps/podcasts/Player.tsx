@@ -75,7 +75,7 @@ export function Player({ player, show, send }: Props) {
           data-pap-key="podcasts.play_pause"
           onClick={() => send({ call: held ? "podcasts_resume" : "podcasts_pause" })}
         >
-          <Glyph pause={!held} />
+          <Glyph of={held ? "play" : "pause"} />
         </button>
         <button
           type="button"
