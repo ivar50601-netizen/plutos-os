@@ -5,7 +5,7 @@
 // page area under them. The host keeps the page view over the page area, so
 // this page reports where that is, and again whenever it moves or changes
 // size. Nothing here is drawn over the page: menus open in the popover.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AppCall } from "../../gen/apps/AppCall";
 import type { BrowserFirstRun } from "../../gen/apps/BrowserFirstRun";
 import type { BrowserResendAsk } from "../../gen/apps/BrowserResendAsk";
@@ -97,7 +97,7 @@ export function Chrome({ state, focusAsk, asks }: { state: BrowserState; focusAs
 
   // The keys, while the chrome has the keyboard (the window catches them
   // first when the page has it).
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey && !e.altKey && !e.metaKey;
       const alt = e.altKey && !e.ctrlKey && !e.metaKey;
