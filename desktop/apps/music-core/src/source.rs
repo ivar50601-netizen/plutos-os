@@ -348,7 +348,10 @@ impl Shared {
                     length(run);
                     return true;
                 }
-                gst::MessageView::Eos(_) => SourceEvent::Ended,
+                gst::MessageView::Eos(_) => {
+                    println!("SEEN eos loaded {} ready {} length {} at {:?}", run.loaded, run.ready, run.length, run.place());
+                    SourceEvent::Ended
+                }
                 gst::MessageView::Error(e) => match fault_of(&e.error()) {
                     // A server that nobody answers at gives no better reason.
                     Fault::Other if run.web && !run.loaded => run.failed(Fault::Unreachable),

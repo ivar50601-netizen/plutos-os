@@ -289,3 +289,34 @@ fn plays_what_was_found_and_says_when_it_may_not() {
     e.listen(true);
     until(&e, SourceEvent::Playing);
 }
+
+#[test]
+fn many_unreachable() {
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+    let d = tempfile::tempdir().unwrap();
+    let text = d.path().join("page.mp3");
+    std::fs::write(&text, "This is a page and not a sound. ".repeat(200)).unwrap();
+    for (what, uri) in [
+        ("closed", format!("http://{}/x.mp3", closed.unwrap())),
+        ("missing", serve(Vec::new(), true)),
+        ("nofile", format!("file://{}/none.mp3", d.path().display())),
+        ("text", format!("file://{}", text.display())),
+    ] {
+        let mut seen = std::collections::BTreeMap::new();
+        let e = Engine::new(Sink::Fake);
+        for _ in 0..1000 {
+            e.open(&source(&uri, 0, 100), AS_IT_IS);
+            let mut all = String::new();
+            loop {
+                let ev = next(&e);
+                all += &format!("{ev:?} ");
+                if matches!(ev, SourceEvent::Ended | SourceEvent::Failed { .. }) {
+                    break;
+                }
+            }
+            *seen.entry(all).or_insert(0) += 1;
+        }
+        println!("SEEN {what} {seen:?}");
+    }
+    panic!("to show it");
+}
