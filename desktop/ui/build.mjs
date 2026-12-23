@@ -56,6 +56,7 @@ const TITLES = {
   store: "App store",
   made: "App",
   settings: "Settings",
+  video: "Video player",
   testapp: "Plutos test app",
   viewer: "Viewer",
   convert: "Make Plutos your desktop",

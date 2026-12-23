@@ -21,7 +21,7 @@ import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
 import { clockWith } from "./clock-view";
 import { filesView, showDocuments, showZipLines } from "./files-view";
-import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions } from "./harness";
+import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions, setReply } from "./harness";
 
 // ---------------------------------------------------------------- fixtures
 
@@ -902,3 +902,53 @@ test("Viewer, a page of text with find and Show more: axe, high contrast, no mot
   await page.emulateMedia({ contrast: "no-preference" });
   await expect(page.locator("html")).not.toHaveAttribute("data-hc");
 });
+
+const FILM = {
+  status: "paused",
+  name: "Goa trip.mkv",
+  at: 750_000,
+  length: 3_600_000,
+  can_seek: true,
+  volume: 60,
+  muted: false,
+  speed: 100,
+  full_screen: false,
+  subtitles: ["English", "German"],
+  track: 0,
+  resumed: 720_000,
+  words: { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that.", get_player: true },
+};
+const NO_FILM = { ...FILM, name: "", at: 0, length: null, can_seek: false, subtitles: [], track: null, resumed: null };
+
+const VIDEO_APP = {
+  "a film with everything it can say": FILM,
+  "nothing to play": { ...NO_FILM, status: "empty", words: null },
+  "a film it can't play": {
+    ...NO_FILM,
+    status: "failed",
+    name: "Goa trip.mp4",
+    words: { title: "This video can't play here yet", detail: "Its picture is in H.264. Plutos doesn't come with it.", get_player: true },
+  },
+} as const;
+
+for (const [name, view] of Object.entries(VIDEO_APP)) {
+  test(`Video player, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "video", { replies: { video_state: view } });
+    await expect(page.getByRole("main")).toBeVisible();
+    if (view.status === "paused") {
+      await setReply(page, "video_subtitles", { err: "I can't read those subtitles. Choose others, or play without them." });
+      await page.getByRole("combobox", { name: "Subtitles" }).selectOption("German");
+      await expect(page.getByRole("alert")).toBeVisible();
+    }
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}

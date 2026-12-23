@@ -15,5 +15,6 @@ pub mod settings;
 pub mod sheets;
 pub mod slides;
 pub mod store;
+pub mod video;
 pub mod viewer;
 pub mod viewer_pdf;

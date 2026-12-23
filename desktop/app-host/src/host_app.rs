@@ -106,6 +106,7 @@ fn legacy_title(app: AppId) -> &'static str {
         AppId::MadeApp => "App",
         AppId::Camera => "Camera",
         AppId::Settings => "Settings",
+        AppId::Video => "Video player",
         AppId::Office => "Office",
         AppId::Browser => "Plutos Browser",
         AppId::Clock => "Clock",
@@ -118,6 +119,7 @@ fn legacy_size(app: AppId) -> (i32, i32) {
         AppId::Convert => (720, 560),
         AppId::HwCheck => (760, 680),
         AppId::Clock => (560, 704),
+        AppId::Video => (960, 540),
         _ => (960, 640),
     }
 }

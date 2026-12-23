@@ -122,12 +122,13 @@ fn the_built_in_apps_are_tracked() {
         "Files",
         "Viewer",
         "Settings",
+        "Video",
     ] {
         t.on_toplevel(&format!("org.pikkoos.{id}"), true, t0);
     }
     let mut due = t.due(t0 + HIDE_AFTER);
     due.sort();
-    assert_eq!(due.len(), 6);
+    assert_eq!(due.len(), 7);
     assert!(due.iter().all(|(_, hide)| *hide));
 }
 

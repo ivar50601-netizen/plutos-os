@@ -287,6 +287,11 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
                 }
                 win.window.present();
             }
+            // One video plays at a time: another file takes its place.
+            Some(win) if app_id == AppId::Video => {
+                env.backend.relaunch(&launch.targets);
+                win.window.present();
+            }
             Some(win)
                 if launch.place.is_none()
                     && launch.targets.is_empty()

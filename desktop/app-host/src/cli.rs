@@ -3,7 +3,7 @@
 //! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
 //! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`,
 //! and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
-//! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
+//! `pikko-app <office|photos|music|video> [FILE_OR_URI…]` (`docs`, `sheets` and
 //! `slides` are aliases that run Office: see [`app_of`]) and
 //! `pikko-app made <id>`. (`AppId::Camera` and `AppId::Browser` have no word
 //! here: they are the separate `pikko-camera` and `pikko-browser` binaries'.)
@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music|video> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -88,6 +88,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::MadeApp => "made",
         AppId::Camera => "camera",
         AppId::Settings => "settings",
+        AppId::Video => "video",
         AppId::Office => "office",
         AppId::Browser => "browser",
         AppId::Clock => "clock",
@@ -128,6 +129,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Music,
         AppId::MadeApp,
         AppId::Settings,
+        AppId::Video,
         AppId::Clock,
     ]
     .into_iter()
@@ -393,6 +395,9 @@ mod tests {
         assert_eq!(a.place, Some(Place::Bin));
         assert_eq!(a.targets, ["/tmp/a.txt", "file:///tmp/b", "https://x/y"]);
         assert_eq!(p(&["viewer", "x.pdf"]).unwrap().targets, ["x.pdf"]);
+        let a = p(&["video", "/home/ann/film.webm"]).unwrap();
+        assert_eq!(a.app, AppId::Video);
+        assert_eq!(a.targets, ["/home/ann/film.webm"]);
     }
 
     #[test]

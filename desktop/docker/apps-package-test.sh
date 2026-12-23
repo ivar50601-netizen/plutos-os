@@ -44,7 +44,7 @@ done
 # desktop/apps/apps.gen.sh, which the Dockerfile copies in beside this script).
 # shellcheck source=../apps/apps.gen.sh
 . "$(dirname "$0")/apps.gen.sh"
-ENTRIES="Calculator Camera Clock Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
+ENTRIES="Calculator Camera Clock Files Notes Office Terminal Video Viewer $APPS_GEN_ENTRIES"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"
@@ -113,6 +113,11 @@ grep -qx 'application/pdf=org.pikkoos.Viewer.desktop' /usr/share/applications/pi
   fail "pikko-mimeapps.list: application/pdf"
 grep -qx 'text/plain=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: text/plain"
+# What the Video player always plays, as the Camera makes it. It is offered for the rest too.
+for m in webm ogg; do
+  grep -qx "video/$m=org.pikkoos.Video.desktop" /usr/share/applications/pikko-mimeapps.list ||
+    fail "pikko-mimeapps.list: video/$m"
+done
 # Every entry runs a program the packages ship.
 grep -qx 'Exec=pikko-app calculator' /usr/share/applications/org.pikkoos.Calculator.desktop ||
   fail "the Calculator entry's Exec"
@@ -164,6 +169,9 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
   webmmux name=mux ! filesink location=/tmp/cam.webm || fail "camera smoke: WebM (VP8 + Opus)"
 [ "$(head -c4 /tmp/cam.webm | xxd -p)" = 1a45dfa3 ] || fail "camera smoke: not a WebM"
 echo "camera: JPEG and WebM smoke OK"
+for el in playbin3 scaletempo matroskademux oggdemux vp8dec vp9dec theoradec opusdec vorbisdec; do
+  gst-inspect-1.0 "$el" >/dev/null 2>&1 || fail "GStreamer element $el (Video player) is not installed by pikko-apps' Depends"
+done
 
 # Plutos Browser (Task 45a): the binary, for `pikko-browser --doctor` and the
 # ready-made web apps; its own desktop entry comes with the image (Task 45l). The pikko-browser package is

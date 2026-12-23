@@ -1,6 +1,6 @@
 [package]
 name = "pikko-app-host"
-description = "pikko-app: the host that runs Plutos's built-in web apps (Calculator, Clock, Notes, Files, Viewer, Settings, Make Plutos your desktop, Hardware check), one process and one web process each."
+description = "pikko-app: the host that runs Plutos's built-in web apps (Calculator, Clock, Notes, Files, Viewer, Settings, Video player, Make Plutos your desktop, Hardware check), one process and one web process each."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -52,7 +52,9 @@ async-trait.workspace = true
 chrono.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 gio.workspace = true
+gstreamer = "0.25"
 gtk4.workspace = true
+mpris-server = "0.11"
 pam-client.workspace = true
 rustix = { version = "1", features = ["fs"] }
 serde = "1"
@@ -88,7 +90,7 @@ license-file = ["../../core/packaging/copyright", "0"]
 changelog = "../packaging/changelog-apps"
 extended-description = """\
 Plutos's built-in apps: Calculator, Clock, Notes, Files, Viewer, Settings, Terminal, App Store, \
-Docs, Sheets, Slides, Photos, Music, Camera and made apps. They \
+Docs, Sheets, Slides, Photos, Music, Video player, Camera and made apps. They \
 run as one small process each and release their web view when hidden."""
 section = "x11"
 priority = "optional"
@@ -135,6 +137,7 @@ assets = [
   ["../apps/data/org.pikkoos.Files.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Notes.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Settings.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.Video.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Terminal.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Viewer.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.AppStore.desktop", "usr/share/applications/", "644"],
@@ -179,6 +182,7 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.Office.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Photos.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Settings.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Video.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Terminal.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Viewer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   # Our own drawings: never the sites' logos.

@@ -57,6 +57,8 @@ pub enum AppId {
     Camera,
     /// Settings (the backend library is `pikko-settings`).
     Settings,
+    /// Plays the person's video files.
+    Video,
     /// Office: one window with a Home page and a tab per open document,
     /// spreadsheet or presentation (`pikko-app office`). `pikko-app docs`,
     /// `sheets` and `slides` are aliases that run this app.
@@ -88,6 +90,7 @@ impl AppId {
             AppId::MadeApp => "org.pikkoos.MadeApp",
             AppId::Camera => "org.pikkoos.Camera",
             AppId::Settings => "org.pikkoos.Settings",
+            AppId::Video => "org.pikkoos.Video",
             AppId::Office => "org.pikkoos.Office",
             AppId::Clock => "org.pikkoos.Clock",
             AppId::Browser => "org.pikkoos.Browser",
@@ -125,7 +128,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 16] = [
+pub const LEGACY_COMMANDS: [&str; 17] = [
     "calculator",
     "notes",
     "files",
@@ -141,6 +144,7 @@ pub const LEGACY_COMMANDS: [&str; 16] = [
     "music",
     "made",
     "settings",
+    "video",
     "clock",
 ];
 
@@ -1579,6 +1583,40 @@ pub enum AppCall {
     /// repeat). The page carries no password and learns only a
     /// `PasswordChangeReply`; `null` if the person cancelled.
     AccountsChangePassword,
+    /// Video player: how it stands (a [`crate::VideoView`]). Asked once the page can hear events.
+    VideoState,
+    /// The host's own file chooser; nothing changes if the person cancels.
+    VideoOpen,
+    VideoPlay {
+        on: bool,
+    },
+    /// To `at` milliseconds.
+    VideoSeek {
+        #[ts(type = "number")]
+        at: u64,
+    },
+    VideoVolume {
+        percent: u8,
+    },
+    VideoMute {
+        on: bool,
+    },
+    VideoSpeed {
+        percent: u16,
+    },
+    VideoFullScreen {
+        on: bool,
+    },
+    /// Which of the view's subtitles to show; `null` for none.
+    VideoSubtitles {
+        track: Option<u8>,
+    },
+    /// How much of the window's height the controls cover at its foot, in percent; 0 when hidden.
+    VideoControls {
+        covers: u8,
+    },
+    /// Opens the App store on a player for what this one can't play.
+    VideoGetPlayer,
     /// Viewer: the file this window was opened on (a [`ViewerInfoReply`]).
     /// There is no argument: the file came only as a launch argument, and the
     /// host holds it. The page can never name a path, and no call takes one.
@@ -2180,6 +2218,7 @@ pub enum AppNs {
     Storage,
     Account,
     Sys,
+    Video,
     /// PAP's calls: the page's tree and its invoke results.
     Pap,
     /// Plutos Browser's chrome: its buttons and address bar. Only the browser's.
@@ -2541,6 +2580,17 @@ impl AppCall {
             | AppCall::PrintRemove { .. }
             | AppCall::ScanList
             | AppCall::ScanToPdf { .. } => AppNs::Print,
+            AppCall::VideoState
+            | AppCall::VideoOpen
+            | AppCall::VideoPlay { .. }
+            | AppCall::VideoSeek { .. }
+            | AppCall::VideoVolume { .. }
+            | AppCall::VideoMute { .. }
+            | AppCall::VideoSpeed { .. }
+            | AppCall::VideoFullScreen { .. }
+            | AppCall::VideoSubtitles { .. }
+            | AppCall::VideoControls { .. }
+            | AppCall::VideoGetPlayer => AppNs::Video,
             AppCall::ViewerInfo | AppCall::ViewerText { .. } | AppCall::ViewerPdfInfo => {
                 AppNs::Viewer
             }
@@ -2611,6 +2661,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
                 | AppNs::Account
                 | AppNs::Sys
         ),
+        AppId::Video => matches!(ns, AppNs::App | AppNs::Video),
     }
 }
 

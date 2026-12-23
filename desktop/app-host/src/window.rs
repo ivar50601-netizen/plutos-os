@@ -245,6 +245,12 @@ impl AppEnv {
             };
             Top::new(&window, app, self.app.title(), tabs, page)
         });
+        let stage = self.backend.stage(&window).map(|under| {
+            let stage = gtk4::Overlay::new();
+            stage.set_child(Some(&under));
+            window.set_child(Some(&stage));
+            stage
+        });
         if let Some(page) = launch.page {
             self.settings_page.set(Some(page));
         }
@@ -264,6 +270,7 @@ impl AppEnv {
             page,
             window,
             top,
+            stage,
             view,
             state: RefCell::new(None),
             last_death: Cell::new(None),
@@ -395,6 +402,8 @@ pub struct AppWindow {
     pub window: gtk4::ApplicationWindow,
     /// The top the window draws itself, for an app that asks for one.
     pub top: Option<Top>,
+    /// Holds what the app draws under its page, for one that does.
+    stage: Option<gtk4::Overlay>,
     view: Rc<RefCell<Option<webkit6::WebView>>>,
     /// What the page last kept (`app_save_state`).
     state: RefCell<Option<String>>,
@@ -499,6 +508,18 @@ impl AppWindow {
 
     /// Shows `what` in the window: below its own top, if it draws one.
     fn set_content(&self, what: Option<&gtk4::Widget>) {
+        if let Some(stage) = &self.stage {
+            if let Some(old) = stage
+                .last_child()
+                .filter(|w| Some(w) != stage.child().as_ref())
+            {
+                stage.remove_overlay(&old);
+            }
+            if let Some(new) = what {
+                stage.add_overlay(new);
+            }
+            return;
+        }
         match &self.top {
             Some(top) => top.set_page(what),
             None => self.window.set_child(what),

@@ -546,7 +546,10 @@ fn contrast_event(high: bool) -> String {
 /// Marks `window` while the system asks for high contrast, and tells `page`
 /// when that changes. The settings it returns must be kept: they carry the
 /// signal.
-fn follow_contrast(window: &gtk4::ApplicationWindow, page: WindowHandle) -> Option<gio::Settings> {
+pub fn follow_contrast(
+    window: &gtk4::ApplicationWindow,
+    page: WindowHandle,
+) -> Option<gio::Settings> {
     // Looked up first: GSettings ends the process over a schema that is missing.
     gio::SettingsSchemaSource::default()?.lookup(A11Y_SCHEMA, true)?;
     let settings = gio::Settings::new(A11Y_SCHEMA);
@@ -569,6 +572,12 @@ fn follow_contrast(window: &gtk4::ApplicationWindow, page: WindowHandle) -> Opti
     });
     mark(settings.boolean(HIGH_CONTRAST_KEY));
     Some(settings)
+}
+
+/// Tells `page` whether the system asks for high contrast, by [`follow_contrast`]'s settings.
+pub fn tell_contrast(settings: Option<&gio::Settings>, page: &WindowHandle) {
+    let high = settings.is_some_and(|s| s.boolean(HIGH_CONTRAST_KEY));
+    page.emit(&contrast_event(high));
 }
 
 /// What is shown below the top: the page, or what stands in for it.
@@ -787,11 +796,7 @@ impl Top {
     /// Tells the page whether the system asks for high contrast. For when it
     /// says it is ready: it hears nothing before.
     pub fn tell_contrast(&self) {
-        let high = self
-            .contrast
-            .as_ref()
-            .is_some_and(|s| s.boolean(HIGH_CONTRAST_KEY));
-        self.page.emit(&contrast_event(high));
+        tell_contrast(self.contrast.as_ref(), &self.page);
     }
 
     /// Shows `page` below the top, in place of what was there.
