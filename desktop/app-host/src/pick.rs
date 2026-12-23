@@ -20,6 +20,8 @@ use gtk4::prelude::*;
 pub enum PickKind {
     /// A picture (a wallpaper photo, an account picture).
     Image,
+    /// A calendar (`.ics`).
+    Calendar,
     /// Any file (a theme to import).
     Any,
 }
@@ -69,10 +71,15 @@ pub async fn pick_folder() -> Option<PathBuf> {
 pub async fn pick_file(kind: PickKind) -> Option<PathBuf> {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title("Choose a file");
-    if kind == PickKind::Image {
+    let wanted = match kind {
+        PickKind::Image => Some(("Pictures", "image/*")),
+        PickKind::Calendar => Some(("Calendars", "text/calendar")),
+        PickKind::Any => None,
+    };
+    if let Some((name, mime)) = wanted {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Pictures"));
-        filter.add_mime_type("image/*");
+        filter.set_name(Some(name));
+        filter.add_mime_type(mime);
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
         dialog.set_filters(Some(&filters));

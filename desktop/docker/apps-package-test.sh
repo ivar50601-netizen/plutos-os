@@ -44,7 +44,7 @@ done
 # desktop/apps/apps.gen.sh, which the Dockerfile copies in beside this script).
 # shellcheck source=../apps/apps.gen.sh
 . "$(dirname "$0")/apps.gen.sh"
-ENTRIES="Calculator Camera Clock Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
+ENTRIES="Calculator Calendar Camera Clock Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"
@@ -113,6 +113,10 @@ grep -qx 'application/pdf=org.pikkoos.Viewer.desktop' /usr/share/applications/pi
   fail "pikko-mimeapps.list: application/pdf"
 grep -qx 'text/plain=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: text/plain"
+grep -qx 'text/calendar=org.pikkoos.Calendar.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list: text/calendar"
+grep -qx 'MimeType=text/calendar;' /usr/share/applications/org.pikkoos.Calendar.desktop ||
+  fail "the Calendar entry's MimeType"
 # Every entry runs a program the packages ship.
 grep -qx 'Exec=pikko-app calculator' /usr/share/applications/org.pikkoos.Calculator.desktop ||
   fail "the Calculator entry's Exec"

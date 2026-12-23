@@ -2,6 +2,7 @@
 //! `pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]`.
 //! `pikko-app <calculator|notes|files|viewer> [--place <home|recent|bin>] [FILE_OR_URI…]`,
 //! `pikko-app settings [--page <id>]`, `pikko-app clock [--alarm <id>]`,
+//! `pikko-app calendar [FILE_OR_URI…]`,
 //! and for sub-project 7: `pikko-app store [--detail <source>:<id>]`,
 //! `pikko-app <office|photos|music> [FILE_OR_URI…]` (`docs`, `sheets` and
 //! `slides` are aliases that run Office: see [`app_of`]) and
@@ -57,7 +58,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]\n       pikko-app calendar [FILE_OR_URI…]";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -91,6 +92,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Office => "office",
         AppId::Browser => "browser",
         AppId::Clock => "clock",
+        AppId::Calendar => "calendar",
     }
 }
 
@@ -129,6 +131,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::MadeApp,
         AppId::Settings,
         AppId::Clock,
+        AppId::Calendar,
     ]
     .into_iter()
     .find(|a| app_name(*a) == name)
@@ -360,6 +363,15 @@ mod tests {
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn calendar_takes_files() {
+        assert_eq!(p(&["calendar"]).unwrap().app, AppId::Calendar);
+        let a = p(&["calendar", "file:///home/u/a.ics", "b.ics"]).unwrap();
+        assert_eq!(a.targets, ["file:///home/u/a.ics", "b.ics"]);
+        assert!(p(&["calendar", "--place", "home"]).is_err());
+        assert!(p(&["calendar", "--alarm", "1"]).is_err());
     }
 
     #[test]

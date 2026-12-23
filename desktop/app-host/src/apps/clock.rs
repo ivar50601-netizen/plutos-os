@@ -545,11 +545,11 @@ impl ClockApp {
     }
 }
 
-const CLOCK_FORMAT: &str = "clock-format";
+pub(super) const CLOCK_FORMAT: &str = "clock-format";
 
 /// The desktop's own settings, when they are installed (a missing schema would end the program, so
 /// look first).
-fn interface_settings() -> Option<gio::Settings> {
+pub(super) fn interface_settings() -> Option<gio::Settings> {
     const SCHEMA: &str = "org.gnome.desktop.interface";
     let schema = gio::SettingsSchemaSource::default()?.lookup(SCHEMA, true)?;
     schema
@@ -557,7 +557,7 @@ fn interface_settings() -> Option<gio::Settings> {
         .then(|| gio::Settings::new(SCHEMA))
 }
 
-fn is_h12(settings: &gio::Settings) -> bool {
+pub(super) fn is_h12(settings: &gio::Settings) -> bool {
     ClockFormat::from_setting(&settings.string(CLOCK_FORMAT)) == ClockFormat::H12
 }
 
