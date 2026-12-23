@@ -10,7 +10,7 @@ use gio::glib;
 use gio::glib::translate::IntoGlib;
 use soup::prelude::*;
 
-const USER_AGENT: &str = "PlutosOS (+https://github.com/plutos-operating-system/plutos-os)";
+pub const USER_AGENT: &str = "PlutosOS (+https://github.com/plutos-operating-system/plutos-os)";
 const MAX_HOPS: usize = 10;
 const CHUNK: u64 = 64 * 1024;
 const URI_FLAGS: glib::UriFlags = glib::UriFlags::HAS_PASSWORD
@@ -35,6 +35,8 @@ pub struct Got {
     pub body: Vec<u8>,
     /// Where the redirects ended.
     pub url: String,
+    /// The same, when each of them was for good.
+    pub moved_to: Option<String>,
 }
 
 impl Got {
@@ -61,6 +63,23 @@ pub async fn get(ask: Ask) -> Result<Got, Fault> {
     fetch(&ask, cfg!(feature = "test-hooks"), public).await
 }
 
+/// Where `url` leads, for a player that follows no redirects itself. Only its first bytes are
+/// asked for, and none are read.
+pub async fn find(url: &str, timeout: Duration) -> Result<String, Fault> {
+    find_from(url, timeout, cfg!(feature = "test-hooks"), public).await
+}
+
+async fn find_from(
+    url: &str,
+    timeout: Duration,
+    local_http: bool,
+    may: fn(IpAddr) -> bool,
+) -> Result<String, Fault> {
+    let part = [("Range".to_owned(), "bytes=0-1".to_owned())];
+    let answer = glib::future_with_timeout(timeout, reach(url, &part, local_http, may)).await;
+    Ok(answer.unwrap_or(Err(Fault::TimedOut))?.uri.to_str().into())
+}
+
 /// `may`: which addresses https may go to.
 async fn fetch(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<Got, Fault> {
     glib::future_with_timeout(ask.timeout, follow(ask, local_http, may))
@@ -69,13 +88,64 @@ async fn fetch(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<G
 }
 
 async fn follow(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<Got, Fault> {
+    let answer = reach(&ask.url, &ask.headers, local_http, may).await?;
+    if answer.length > ask.max_bytes {
+        return Err(Fault::TooBig);
+    }
+    let body = read(&answer.stream, ask.max_bytes).await?;
+    if !answer.is_whole() {
+        return Err(Fault::Failed);
+    }
+    let mut list = Vec::new();
+    let headers = &answer.headers;
+    headers.foreach(|n, v| list.push((n.to_owned(), v.to_owned())));
+    let url = String::from(answer.uri.to_str());
+    Ok(Got {
+        status: answer.status,
+        headers: list,
+        body,
+        moved_to: answer.for_good.then(|| url.clone()),
+        url,
+    })
+}
+
+/// A reply, before its body is read.
+struct Answer {
+    message: soup::Message,
+    stream: gio::InputStream,
+    status: u16,
+    headers: soup::MessageHeaders,
+    /// How much the server says is to come.
+    length: u64,
+    uri: glib::Uri,
+    /// There were redirects, each of them for good.
+    for_good: bool,
+    /// It ends what it still reads when it goes.
+    _session: soup::Session,
+}
+
+impl Answer {
+    /// soup takes a connection that breaks off for the end of the body.
+    fn is_whole(&self) -> bool {
+        let metrics = self.message.metrics();
+        metrics.is_some_and(|mut m| m.response_body_bytes_received() >= self.length)
+    }
+}
+
+async fn reach(
+    url: &str,
+    more: &[(String, String)],
+    local_http: bool,
+    may: fn(IpAddr) -> bool,
+) -> Result<Answer, Fault> {
     // glib's strings end at a NUL.
     let plain = |s: &str| !s.contains(char::is_control);
-    if !plain(&ask.url) || !ask.headers.iter().all(|(n, v)| plain(n) && plain(v)) {
+    if !plain(url) || !more.iter().all(|(n, v)| plain(n) && plain(v)) {
         return Err(Fault::Refused);
     }
-    let mut uri = glib::Uri::parse(&ask.url, URI_FLAGS).map_err(|_| Fault::Refused)?;
+    let mut uri = glib::Uri::parse(url, URI_FLAGS).map_err(|_| Fault::Refused)?;
     let session = soup::Session::builder().user_agent(USER_AGENT).build();
+    let (mut moved, mut for_a_while) = (false, false);
     for _ in 0..MAX_HOPS {
         if !allowed(&uri, local_http, may) {
             return Err(Fault::Refused);
@@ -83,7 +153,7 @@ async fn follow(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<
         let message = soup::Message::from_uri("GET", &uri);
         message.add_flags(soup::MessageFlags::NO_REDIRECT | soup::MessageFlags::COLLECT_METRICS);
         if let Some(h) = message.request_headers() {
-            for (name, value) in &ask.headers {
+            for (name, value) in more {
                 h.append(name, value);
             }
         }
@@ -117,6 +187,8 @@ async fn follow(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<
             uri = uri
                 .parse_relative(&to, URI_FLAGS)
                 .map_err(|_| Fault::Failed)?;
+            moved = true;
+            for_a_while |= !matches!(status, 301 | 308);
             continue;
         }
         // A 304 may name the length of the body it doesn't send.
@@ -124,22 +196,15 @@ async fn follow(ask: &Ask, local_http: bool, may: fn(IpAddr) -> bool) -> Result<
             304 => 0,
             _ => u64::try_from(headers.content_length()).unwrap_or(0),
         };
-        if length > ask.max_bytes {
-            return Err(Fault::TooBig);
-        }
-        let body = read(&stream, ask.max_bytes).await?;
-        // soup takes a connection that breaks off for the end of the body.
-        let metrics = message.metrics();
-        if metrics.is_none_or(|mut m| m.response_body_bytes_received() < length) {
-            return Err(Fault::Failed);
-        }
-        let mut list = Vec::new();
-        headers.foreach(|n, v| list.push((n.to_owned(), v.to_owned())));
-        return Ok(Got {
+        return Ok(Answer {
+            message,
+            stream,
             status,
-            headers: list,
-            body,
-            url: uri.to_str().into(),
+            headers,
+            length,
+            uri,
+            for_good: moved && !for_a_while,
+            _session: session,
         });
     }
     Err(Fault::Failed)
@@ -474,6 +539,57 @@ mod tests {
         let round = run(ask(format!("http://{at}/round"), 9), true);
         assert_eq!(round, Err(Fault::Failed));
         assert_eq!(asked.try_iter().count(), 1 + MAX_HOPS);
+    }
+
+    #[test]
+    fn a_move_for_good_is_told_from_one_for_a_while() {
+        let (at, _asked) = server(|asked, c| {
+            let to = |status, to| format!("{status} Moved\r\nLocation: {to}");
+            let head = match asked.split(' ').nth(1) {
+                Some("/for-good") => to(301, "/again"),
+                Some("/again") => to(308, "/there"),
+                Some("/for-a-while") => to(302, "/for-good"),
+                Some("/then-for-a-while") => to(301, "/soon-back"),
+                Some("/soon-back") => to(307, "/there"),
+                _ => "200 OK".into(),
+            };
+            say(c, &head, b"");
+        });
+        let there = format!("http://{at}/there");
+        for (path, moved) in [
+            ("for-good", true),
+            ("again", true),
+            ("for-a-while", false),
+            ("then-for-a-while", false),
+            ("there", false),
+        ] {
+            let got = run(ask(format!("http://{at}/{path}"), 9), true).unwrap();
+            assert_eq!(got.url, there, "{path}");
+            assert_eq!(got.moved_to, moved.then(|| there.clone()), "{path}");
+        }
+    }
+
+    #[test]
+    fn finds_where_an_address_leads_without_reading_it() {
+        let (at, asked) = server(|asked, c| match asked.split(' ').nth(1) {
+            Some("/a") => say(c, "302 Found\r\nLocation: /b", b""),
+            Some("/plain") => say(c, "302 Found\r\nLocation: http://example.org/", b""),
+            Some("/near") => say(c, "302 Found\r\nLocation: https://192.168.1.1/", b""),
+            // Never ends.
+            _ => {
+                say(c, "200 OK", b"");
+                while c.write_all(&[b'x'; 4096]).is_ok() {}
+            }
+        });
+        let find = |path: &str| {
+            let url = format!("http://{at}/{path}");
+            let found = find_from(&url, Duration::from_secs(20), true, public);
+            glib::MainContext::new().block_on(found)
+        };
+        assert_eq!(find("a"), Ok(format!("http://{at}/b")));
+        assert!(asked.recv().unwrap().contains("Range: bytes=0-1\r\n"));
+        assert_eq!(find("plain"), Err(Fault::Refused));
+        assert_eq!(find("near"), Err(Fault::Refused));
     }
 
     #[test]
