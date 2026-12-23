@@ -8,6 +8,7 @@
 
 pub mod edit;
 pub mod here;
+pub mod reminders;
 pub mod words;
 
 use crate::drafts::{sync_dir, write_atomic};
@@ -534,6 +535,27 @@ pub fn reminders_due(
     out
 }
 
+/// The last reminder whose time is over, for the next time each event is on.
+pub fn reminders_over(events: &[(Uuid, Event)], now: DateTime<Utc>, person: &Tz) -> Vec<Due> {
+    let next = |(cal, ev): &(Uuid, Event)| {
+        let lead = ev.reminders.iter().copied().max()?.max(0);
+        let to = now + TimeDelta::minutes(lead) + TimeDelta::seconds(1);
+        let occurrence = occurrences_of(*cal, ev, now, to, person)
+            .into_iter()
+            .filter(|o| o.starts(person) > now)
+            .min_by_key(|o| o.starts(person))?;
+        let start = occurrence.starts(person);
+        let over = |m: &i64| start - TimeDelta::minutes(*m) <= now;
+        let minutes_before = ev.reminders.iter().copied().filter(over).min()?;
+        Some(Due {
+            at: start - TimeDelta::minutes(minutes_before),
+            minutes_before,
+            occurrence,
+        })
+    };
+    events.iter().filter_map(next).collect()
+}
+
 #[derive(Debug)]
 pub enum CalendarError {
     /// The end is before the start.
@@ -677,6 +699,13 @@ impl CalendarStore {
             s.add_calendar("Personal")?;
         }
         Ok(s)
+    }
+
+    /// Only to read what is there: makes nothing.
+    pub fn to_read(root: &Path) -> CalendarStore {
+        CalendarStore {
+            root: root.to_path_buf(),
+        }
     }
 
     fn path(&self, id: Uuid) -> PathBuf {

@@ -21,6 +21,10 @@ path = "src/main.rs"
 name = "pikko-drafts"
 path = "src/bin/pikko-drafts.rs"
 
+[[bin]]
+name = "pikko-reminders"
+path = "src/bin/pikko-reminders.rs"
+
 [dependencies]
 pikko-app-bridge = { path = "../app-bridge" }
 pikko-apps-common = { path = "../apps/common", features = ["gtk"] }
@@ -32,6 +36,7 @@ pikko-convert = { path = "../../os/convert" }
 pikko-hwcheck = { path = "../../os/hwcheck" }
 pikko-appsrc = { path = "../../core/pikko-appsrc" }
 pikko-genapp = { path = "../../core/pikko-genapp" }
+pikko-login = { path = "../login" }
 pikko-madeapp = { path = "../apps/madeapp" }
 pikko-music = { path = "../apps/music" }
 pikko-music-core = { path = "../apps/music-core" }
@@ -55,7 +60,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 gio.workspace = true
 gtk4.workspace = true
 pam-client.workspace = true
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["event", "fs", "time"] }
 serde = "1"
 serde_json = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }
@@ -124,6 +129,9 @@ assets = [
   ["target/release/pikko-drafts", "usr/bin/", "755"],
   ["../session/data/units/pikko-drafts.service", "usr/lib/systemd/user/", "644"],
   ["../session/data/units/pikko-session.target.d/pikko-drafts.conf", "usr/lib/systemd/user/pikko-session.target.d/", "644"],
+  ["target/release/pikko-reminders", "usr/libexec/pikko/", "755"],
+  ["../session/data/units/pikko-reminders.service", "usr/lib/systemd/user/", "644"],
+  ["../session/data/units/pikko-session.target.d/pikko-reminders.conf", "usr/lib/systemd/user/pikko-session.target.d/", "644"],
   # Alarms and timers: a program without a window, started with the session.
   ["target/release/pikko-ringer", "usr/libexec/pikko/", "755"],
   ["../ringer/data/chime.wav", "usr/share/pikko/sounds/", "644"],

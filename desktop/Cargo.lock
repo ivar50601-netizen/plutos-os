@@ -2451,6 +2451,7 @@ dependencies = [
  "pikko-genapp",
  "pikko-hwcheck",
  "pikko-ipc",
+ "pikko-login",
  "pikko-madeapp",
  "pikko-music",
  "pikko-music-core",

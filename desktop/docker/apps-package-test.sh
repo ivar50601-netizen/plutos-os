@@ -219,7 +219,7 @@ grep -q "^EasyPrivacy $v (GPL-3.0-or-later OR CC-BY-SA-3.0+) <https://easylist.t
 echo "browser: tracker list OK ($n rules, EasyPrivacy $v)"
 
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan \
-  /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
+  /usr/libexec/pikko/pikko-ringer /usr/libexec/pikko/pikko-reminders /usr/bin/pikko-browser; do
   out="$(ldd "$b" 2>&1)" || fail "ldd $b: $out"
   ! grep -q 'not found' <<<"$out" || fail "$b misses a library: $out"
 done
@@ -229,7 +229,7 @@ done
 # PIKKO_PAP_HELPER_EXE among them: a shipped app talks to the installed
 # helper only).
 HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|PIKKO_PAP_HELPER_EXE|Plutos test app'
-for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
+for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer /usr/libexec/pikko/pikko-reminders /usr/bin/pikko-browser; do
   n="$(strings "$b" | grep -cE -- "$HOOKS" || true)"
   [ "$n" = 0 ] || fail "$b contains $n test hook strings: $(strings "$b" | grep -oE -- "$HOOKS" | sort -u | tr '\n' ' ')"
 done
@@ -330,6 +330,13 @@ grep -qx 'Wants=pikko-drafts.service' $U/pikko-session.target.d/pikko-drafts.con
 RUNTIME="$(mktemp -d)"
 chmod 700 "$RUNTIME"
 out="$(XDG_RUNTIME_DIR="$RUNTIME" systemd-analyze verify --user $U/pikko-drafts.service 2>&1)" || fail "systemd-analyze verify pikko-drafts.service: $out"
+
+# Calendar's reminders: a small program without GTK that runs all the time.
+R=/usr/libexec/pikko/pikko-reminders
+! ldd $R | grep -qiE 'gtk|glib|gobject|webkit' || fail "pikko-reminders links GTK or GLib: $(ldd $R)"
+grep -qx "ExecStart=$R" $U/pikko-reminders.service || fail "pikko-reminders.service ExecStart"
+grep -qx 'Wants=pikko-reminders.service' $U/pikko-session.target.d/pikko-reminders.conf || fail "pikko-reminders' drop-in"
+out="$(XDG_RUNTIME_DIR="$RUNTIME" systemd-analyze verify --user $U/pikko-reminders.service 2>&1)" || fail "systemd-analyze verify pikko-reminders.service: $out"
 
 # Alarms and timers: a small program without GTK, started with the session and
 # again by the bus when someone calls it.
