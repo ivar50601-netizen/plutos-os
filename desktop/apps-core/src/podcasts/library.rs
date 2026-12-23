@@ -557,6 +557,19 @@ impl Library {
         })
     }
 
+    /// The downloaded episodes and those in `more`, newest first.
+    pub fn downloads(&self, more: &HashSet<(Uuid, &str)>) -> Vec<(Uuid, Episode)> {
+        let mut out = Vec::new();
+        let some = |b: &Brief| b.downloads > 0 || more.iter().any(|(show, _)| *show == b.id);
+        for id in self.ids(some) {
+            let Ok(s) = self.show(id) else { continue };
+            let listed = |e: &Episode| e.download.is_some() || more.contains(&(id, e.id.as_str()));
+            out.extend(s.episodes.into_iter().filter(listed).map(|e| (id, e)));
+        }
+        out.sort_by_key(|(_, e)| std::cmp::Reverse((e.published, e.first_seen)));
+        out
+    }
+
     /// The file was deleted.
     pub fn download_removed(&self, show: Uuid, episode: &str) -> Result<()> {
         self.episode_mut(show, episode, |e| e.download = None)

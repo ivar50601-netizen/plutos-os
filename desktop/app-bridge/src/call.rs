@@ -998,6 +998,20 @@ pub enum AppCall {
         episode: String,
         played: bool,
     },
+    /// Podcasts: get an episode onto this computer, or go on with one that stopped.
+    PodcastsDownload {
+        show: Uuid,
+        episode: String,
+    },
+    /// Podcasts: an episode needn't be on this computer, whether it is there or on its way.
+    PodcastsRemoveDownload {
+        show: Uuid,
+        episode: String,
+    },
+    /// Podcasts: delete played downloads after this many days; null is never.
+    PodcastsKeepDays {
+        days: Option<u16>,
+    },
     /// Clock: the page begins. The reply is everything it shows (a
     /// [`crate::ClockView`]), and from now on it gets the event `clock` after
     /// every change and at each full minute.
@@ -2455,7 +2469,10 @@ impl AppCall {
             | AppCall::PodcastsSeek { .. }
             | AppCall::PodcastsSpeed { .. }
             | AppCall::PodcastsSleep { .. }
-            | AppCall::PodcastsSetPlayed { .. } => AppNs::Podcasts,
+            | AppCall::PodcastsSetPlayed { .. }
+            | AppCall::PodcastsDownload { .. }
+            | AppCall::PodcastsRemoveDownload { .. }
+            | AppCall::PodcastsKeepDays { .. } => AppNs::Podcasts,
             AppCall::ClockState
             | AppCall::ClockTryAgain
             | AppCall::ClockSay { .. }

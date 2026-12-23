@@ -24,12 +24,14 @@ app_build
 rig_up
 shell_start
 export XDG_DATA_HOME="$RIG_RUNTIME/data" XDG_CACHE_HOME="$RIG_RUNTIME/cache" PIKKO_MUSIC_SINK=fake
+export PIKKO_TEST_METERED="$RIG_RUNTIME/metered"
 
 # ---- a show, and its server
 
 gst-launch-1.0 -q audiotestsrc num-buffers=5200 ! audio/x-raw,rate=44100 ! lamemp3enc ! filesink location="$WEB/rye.mp3"
 cp desktop/session/data/wallpapers/sunrise.jpg "$WEB/show.jpg"
 rig_spawn python3 desktop/docker/rig/podcast_server.py "$WEB"
+SERVER=$RIG_LAST_PID
 rig_wait '[ -s "$WEB/port" ]' 10 || rig_assert_eq "no port" "a port" "the show's server is up"
 SHOW="http://127.0.0.1:$(cat "$WEB/port")"
 asked() { grep -c -- "$1" "$WEB/asked" || true; }
@@ -85,7 +87,7 @@ state="$(call state)"
 got "$state" '[s["name"] for s in j["ok"]["shows"]]' "['Bread at home']" "one show"
 ID="$(json_get "$state" 'j["ok"]["shows"][0]["id"]')"
 got "$(call list "{\"which\":{\"show\":\"$ID\"},\"many\":10}")" '[(e["title"], e["length_s"]) for e in j["ok"]["episodes"]]' \
-  "[('All about rye', 120), ('A cold oven', None)]" "its episodes, newest first"
+  "[('All about rye', 120), ('A cold oven', None), ('A slow loaf', None)]" "its episodes, newest first"
 rig_wait 'ls "$XDG_CACHE_HOME"/pikko/podcasts/art/*.jpg' 20 || rig_assert_eq "none" "a picture" "the show's picture is kept"
 rig_assert_eq "$(python3 -c 'import sys; from PIL import Image; print(max(Image.open(sys.argv[1]).size))' "$XDG_CACHE_HOME"/pikko/podcasts/art/*.jpg)" 320 "the picture is made small"
 
@@ -148,6 +150,67 @@ rig_wait '[ "$(player play)" = playing ]' 20 || rig_assert_eq "$(player problem)
 odd away "isn.t secure" "one that leads out of https isn't opened"
 odd list "can.t play this kind" "a list of addresses is no episode"
 rig_assert_eq "$(asked stolen)" 0 "and none of them is asked for"
+
+# ---- downloads
+
+FILES="$XDG_DATA_HOME/pikko/podcasts/downloads"
+SLOW="{\"show\":\"$ID\",\"episode\":\"slow\"}"
+download() { json_get "$(call state)" "j[\"ok\"][\"downloads\"][0][\"$1\"]"; }
+some() { # WHY
+  rig_wait '[ "$(download done)" -gt 100000 ]' 20 || rig_assert_eq "$(call state)" "a part of it" "$1"
+}
+open_downloads() {
+  rig_wait 'rig_key ctrl+f; rig_key Tab; rig_key Tab; rig_key Return; rig_wait "shows \"^heading:Downloads$\"" 3' 30 ||
+    page "^heading:Downloads$" 1 "the list of downloads opens"
+}
+parts() { find "$FILES" -name '*.part' 2>/dev/null | wc -l; }
+
+got "$(call download "$SLOW")" 'j["ok"]' None "an episode is downloaded"
+some "a part of it is here"
+open_downloads
+page "^button:Cancel the download of A slow loaf$" 10 "the page shows the download"
+got "$(call remove_download "$SLOW")" 'j["ok"]' None "the download is cancelled"
+rig_assert_eq "$(json_get "$(call state)" 'j["ok"]["downloads"]')" "[]" "nothing waits any more"
+rig_assert_eq "$(parts)" 0 "and nothing of it is left"
+
+got "$(call download "$SLOW")" 'j["ok"]' None "it is downloaded again"
+some "a part of it is here again"
+app_call_as podcasts '{"id":3,"body":{"call":"app_request_close"}}' >/dev/null
+rig_wait '! kill -0 "$APP_PID"' 15 || rig_assert_eq "alive" "gone" "Podcasts closes during a download"
+rig_assert_eq "$(parts)" 1 "what came so far is kept"
+before="$(asked "GET /slow.mp3")"
+touch "$PIKKO_TEST_METERED"
+APP_PAGE="" app_start podcasts
+page "^button:Downloads$" 60 "the page is back"
+open_downloads
+page "^button:Download A slow loaf now$" 10 "the download waits, as it may cost money"
+rig_assert_eq "$(download held)" True "and the app knows why"
+rig_assert_eq "$(asked "GET /slow.mp3")" "$before" "nothing was fetched"
+got "$(call download "$SLOW")" 'j["ok"]' None "the person wants it anyway"
+page "^button:Cancel the download of A slow loaf$" 10 "it is fetched"
+rig_wait 'asked "GET /slow.mp3 HTTP/1.1 bytes=[1-9]" | grep -qx 1' 20 || {
+  cat "$WEB/asked" >&2
+  rig_assert_eq "from the start" "from where it was" "the download goes on"
+}
+touch "$WEB/go"
+rig_wait 'cmp "$WEB/rye.mp3" "$FILES"/*/*.mp3' 20 || rig_assert_eq "$(call state)" "whole" "the download is whole"
+page "^button:Delete the download of A slow loaf$" 20 "the page knows it is here"
+got "$(call state)" 'j["ok"]["space"]' "$(stat -c %s "$WEB/rye.mp3")" "the space it uses"
+for episode in away list; do
+  got "$(call download "{\"show\":\"$ODD\",\"episode\":\"$episode\"}")" 'j["ok"]' None "$episode is downloaded"
+done
+rig_wait '[[ "$(download problem)" == *"t secure"* ]]' 20 || rig_assert_eq "$(call state)" "isn't secure" "one that leads out of https isn't downloaded"
+rig_wait '[ "$(json_get "$(call state)" "len(j[\"ok\"][\"downloads\"])")" = 1 ]' 20 || rig_assert_eq "$(call state)" "one" "the list is here"
+odd list "can.t play this kind" "nor is it one when it is here"
+rig_assert_eq "$(asked stolen)" 0 "and nothing in it is asked for"
+for episode in away list; do
+  got "$(call remove_download "{\"show\":\"$ODD\",\"episode\":\"$episode\"}")" 'j["ok"]' None "$episode is removed"
+done
+kill "$SERVER"
+got "$(call play "$SLOW")" 'j["ok"]' None "the download is played"
+rig_wait '[ "$(player play)" = playing ]' 20 || rig_assert_eq "$(player problem)" "it plays" "it is heard without the server"
+got "$(call remove_download "$SLOW")" 'j["ok"]' None "the download is deleted"
+rig_assert_eq "$(find "$FILES" -type f | wc -l)" 0 "its file is gone"
 
 # ---- who may ask what
 

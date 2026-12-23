@@ -1062,6 +1062,12 @@ fn downloads_their_names_their_space_and_cleaning_up() {
             .ends_with(".m4a")
     );
     assert_eq!(l.download_space().unwrap(), 24_001_000);
+    let list = |more: &[&str]| -> Vec<String> {
+        let more = more.iter().map(|e| (id, *e)).collect();
+        let found = l.downloads(&more).into_iter();
+        found.map(|(_, e)| e.id).collect()
+    };
+    assert_eq!(list(&[]), ["garden-0003", "garden-0002"]);
     // Only played ones, downloaded long enough ago.
     assert!(l.downloads_to_delete(EP3 + 30 * DAY, 7).unwrap().is_empty());
     l.set_played(id, "garden-0003", true).unwrap();
@@ -1072,6 +1078,8 @@ fn downloads_their_names_their_space_and_cleaning_up() {
     );
     l.download_removed(id, "garden-0003").unwrap();
     assert_eq!(l.download_space().unwrap(), 1_000);
+    assert_eq!(list(&[]), ["garden-0002"]);
+    assert_eq!(list(&["garden-0003"]), ["garden-0003", "garden-0002"]);
 }
 
 #[test]

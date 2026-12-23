@@ -18,3 +18,4 @@ soup3 = "0.9"
 
 [dev-dependencies]
 flate2 = "1"
+tempfile = "3"

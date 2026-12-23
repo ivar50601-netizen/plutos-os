@@ -711,15 +711,15 @@ test("settings_ai_switches_are_keyed_and_the_agent_cannot_raise_its_rights", asy
 
 test("podcasts_plays_the_latest_episode_of_a_show_the_person_names", async ({ page }) => {
   const shows = ["Bread at home", "Bread on holiday", "Rome, slowly"].map((name, i) => ({ id: `s${i}`, name, art: null, new: 0 }));
-  const latest = { show: "s0", id: "rye", title: "Rye", published: null, length_s: null, position_s: 0, played: false, new: false };
+  const latest = { show: "s0", id: "rye", title: "Rye", published: null, length_s: null, position_s: 0, played: false, new: false, bytes: null, can_play: true };
   await mountApp(page, "podcasts", {
     replies: {
       ...ON,
-      podcasts_state: { revision: 1, shows, new: 0, player: null },
+      podcasts_state: { revision: 1, shows, new: 0, player: null, downloads: [], space: 0, keep_days: 7 },
       podcasts_list: { about: null, shows: [], episodes: [latest], total: 9 },
     },
   });
-  await waitKeys(page, ["podcasts.add", "podcasts.search", "podcasts.new", "podcasts.show.s2"]);
+  await waitKeys(page, ["podcasts.add", "podcasts.search", "podcasts.new", "podcasts.downloads", "podcasts.show.s2"]);
   expect(await call(page, "podcasts.play_latest", { show: "bread at HOME" })).toMatchObject({ status: "done" });
   const made = (await appCalls(page)).filter((c) => c.call === "podcasts_play" || (c.call === "podcasts_list" && c.args.many === 1));
   expect(made).toEqual([

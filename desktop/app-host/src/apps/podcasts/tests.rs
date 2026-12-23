@@ -41,6 +41,11 @@ fn moved(status: u16, body: Vec<u8>, to: Option<&str>) -> Given {
     })
 }
 
+/// A computer that can't play AAC.
+fn plays(kind: &str) -> bool {
+    kind != "m4a"
+}
+
 struct Shows {
     home: tempfile::TempDir,
     core: PodcastsCore,
@@ -55,7 +60,7 @@ impl Shows {
 
     fn open(home: &tempfile::TempDir) -> PodcastsCore {
         let folders = Folders::of(home.path(), |_| None);
-        PodcastsCore::open(folders, Some(SystemTime::now())).expect("the shows")
+        PodcastsCore::open(folders, Some(SystemTime::now()), plays).expect("the shows")
     }
 
     /// The program ends and starts again.
@@ -125,7 +130,7 @@ fn only_a_show_is_followed_and_only_once() {
         let no = s.core.follow("https://a.example/garden", gave, TODAY);
         let no = no.expect_err("not a show");
         assert!(no.contains(says), "{no}");
-        assert_eq!(s.core.rows(), Rows::default());
+        assert!(s.core.rows().shows.is_empty());
     }
 
     let show = s.garden();
@@ -294,6 +299,36 @@ fn a_file_that_cant_be_read_is_no_reason_to_stop() {
 }
 
 #[test]
+fn nothing_is_deleted_when_what_was_chosen_cant_be_read() {
+    let mut s = Shows::new();
+    let show = s.garden();
+    let soil = s.download(show, "Soil");
+    s.core.set_played(show, "Soil", true).expect("marked");
+    s.core.want(show, "Seeds").expect("wanted");
+    let part = s.part("Seeds").part;
+    s.core.set_keep_days(None).expect("kept");
+    let kept = Folders::of(s.home.path(), |_| None).kept;
+    std::fs::write(kept, "{\"speed\":").expect("written");
+    s.again();
+    assert_eq!(s.core.rows().keep_days, None);
+    s.core.tidy(TODAY + 99 * DAY, None);
+    assert!(soil.exists() && part.exists());
+}
+
+#[test]
+fn a_choice_that_cant_be_kept_is_said_and_not_shown() {
+    let mut s = Shows::new();
+    s.garden();
+    let kept = Folders::of(s.home.path(), |_| None).kept;
+    let folder = kept.parent().expect("a folder").to_owned();
+    std::fs::create_dir_all(folder.parent().expect("a folder")).expect("made");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, "in the way").expect("written");
+    assert!(s.core.set_keep_days(None).is_err());
+    assert_eq!(s.core.rows().keep_days, Some(7));
+}
+
+#[test]
 fn an_unsure_clock_empties_no_bin() {
     let mut s = Shows::new();
     let show = s.garden();
@@ -301,8 +336,42 @@ fn an_unsure_clock_empties_no_bin() {
     let folders = Folders::of(s.home.path(), |_| None);
     let file = folders.library.join(format!("deleted/{show}.json"));
     make_old(&file, 90);
-    s.core = PodcastsCore::open(folders, None).expect("the shows");
+    s.core = PodcastsCore::open(folders, None, plays).expect("the shows");
     s.core.restore(show).expect("still there");
+}
+
+#[test]
+fn a_show_followed_again_has_its_places_and_downloads() {
+    let mut s = Shows::new();
+    let show = s.garden();
+    let soil = s.download(show, "Soil");
+    let place = Place {
+        show,
+        episode: "Seeds".into(),
+        at: 700,
+        length: Some(1800),
+        ended: false,
+    };
+    s.core.keep_place(&place).expect("kept");
+    s.core.unfollow(show).expect("unfollowed");
+    s.again();
+    assert_eq!(s.garden(), show);
+    let track = s.core.track(show, "Soil").expect("an episode");
+    assert_eq!(track.file, Some(soil));
+    assert_eq!(s.core.track(show, "Seeds").expect("an episode").at, 700);
+}
+
+#[test]
+fn an_episode_of_a_kind_that_cant_be_played_says_so() {
+    let mut s = Shows::new();
+    let feed = feed_of("Garden", "", &["Soil", "Seeds"]);
+    let feed = String::from_utf8(feed).expect("text");
+    let feed = feed.replace("Seeds.mp3", "Seeds.m4a").into_bytes();
+    let done = s.core.follow("https://a.example/x", got(200, feed), TODAY);
+    let show = PodcastsWhich::Show(done.expect("followed").show);
+    let list = s.core.list(&show, 9).expect("a list").episodes;
+    let can: Vec<bool> = list.iter().map(|e| e.can_play).collect();
+    assert_eq!(can, [true, false]);
 }
 
 fn make_old(file: &Path, days: u64) {
@@ -354,6 +423,123 @@ fn what_plays_is_a_file_or_on_the_internet() {
     assert!(near.accept().is_err());
 }
 
+impl Shows {
+    /// The first download in the queue, with this much of it here.
+    fn part(&self, of: &str) -> Order {
+        let order = self.core.next_download(|w| w.episode == of);
+        let order = order.expect("one to download");
+        std::fs::write(&order.part, "so far").expect("written");
+        order
+    }
+
+    fn download(&mut self, show: Uuid, episode: &str) -> PathBuf {
+        self.core.want(show, episode).expect("wanted");
+        let order = self.part(episode);
+        self.core.arrived(&order, TODAY).expect("here")
+    }
+
+    fn wanted(&self) -> Vec<String> {
+        let wanted = self.core.rows().wanted.into_iter();
+        wanted.map(|w| w.episode).collect()
+    }
+}
+
+#[test]
+fn a_download_goes_on_after_a_restart_and_then_is_played() {
+    let mut s = Shows::new();
+    let show = s.garden();
+    for episode in ["Soil", "Seeds", "Soil"] {
+        s.core.want(show, episode).expect("wanted");
+    }
+    assert!(s.core.want(show, "Stones").is_err());
+    assert_eq!(s.wanted(), ["Soil", "Seeds"]);
+    let order = s.part("Soil");
+    assert_eq!(order.url, "https://a.example/Soil.mp3");
+    s.core.tagged(&order, Some("\"one\"".into()));
+
+    s.again();
+    assert_eq!(s.wanted(), ["Soil", "Seeds"]);
+    let first = s.core.next_download(|_| true).expect("the same");
+    assert_eq!(first.wanted.tag.as_deref(), Some("\"one\""));
+    assert_eq!(std::fs::read(&first.part).expect("a part"), b"so far");
+    let file = s.core.arrived(&first, TODAY).expect("here");
+    assert!(!first.part.exists());
+    assert_eq!((s.wanted(), s.core.rows().space), (vec!["Seeds".into()], 6));
+    assert_eq!(s.list(PodcastsWhich::Downloads).len(), 2);
+    let track = s.core.track(show, "Soil").expect("an episode");
+    assert_eq!(track.file, Some(file.clone()));
+    s.core.want(show, "Soil").expect("it is here");
+    assert_eq!(s.wanted(), ["Seeds"]);
+
+    // Someone deletes it by hand.
+    std::fs::remove_file(file).expect("deleted");
+    assert_eq!(s.core.track(show, "Soil").expect("an episode").file, None);
+    assert_eq!(s.core.rows().space, 0);
+}
+
+#[test]
+fn a_download_is_removed_wherever_it_is() {
+    let mut s = Shows::new();
+    let show = s.garden();
+    let file = s.download(show, "Soil");
+    s.core.want(show, "Seeds").expect("wanted");
+    let part = s.part("Seeds").part;
+    for episode in ["Soil", "Seeds"] {
+        s.core.remove_download(show, episode).expect("removed");
+    }
+    assert!(!file.exists() && !part.exists());
+    assert!(s.list(PodcastsWhich::Downloads).is_empty());
+    assert_eq!((s.wanted().len(), s.core.rows().space), (0, 0));
+
+    s.core.want(show, "Seeds").expect("wanted");
+    let part = s.part("Seeds").part;
+    s.core.unfollow(show).expect("unfollowed");
+    assert_eq!(
+        (s.wanted().len(), s.core.next_download(|_| true)),
+        (0, None)
+    );
+    s.core.restore(show).expect("followed");
+    assert_eq!(s.wanted(), ["Seeds"], "Undo brings it back");
+    s.core.unfollow(show).expect("unfollowed");
+    s.again();
+    assert!(!part.exists());
+}
+
+#[test]
+fn played_downloads_go_after_a_while_but_not_what_is_on() {
+    let mut s = Shows::new();
+    let show = s.garden();
+    let (soil, seeds) = (s.download(show, "Soil"), s.download(show, "Seeds"));
+    s.core.set_played(show, "Soil", true).expect("marked");
+    let on = (show, "Soil".to_owned());
+    s.core.tidy(TODAY + 6 * DAY, None);
+    s.core.tidy(TODAY + 8 * DAY, Some(&on));
+    s.core.set_keep_days(None).expect("kept");
+    s.core.tidy(TODAY + 99 * DAY, None);
+    assert!(soil.exists() && seeds.exists());
+    s.core.set_keep_days(Some(30)).expect("kept");
+    s.again();
+    assert_eq!(s.core.rows().keep_days, Some(30));
+    s.core.tidy(TODAY + 29 * DAY, None);
+    assert!(soil.exists());
+    s.core.tidy(TODAY + 31 * DAY, None);
+    assert!(!soil.exists() && seeds.exists());
+    assert_eq!(s.core.rows().space, 6);
+}
+
+#[test]
+fn why_a_download_stopped() {
+    let status = |s| why_not(NotSaved::Status(s), MAX_EPISODE);
+    assert_eq!([status(404), status(403)], [IS_GONE, NOT_GIVEN]);
+    assert_eq!([status(503), status(429)], [BROKEN_OFF, BROKEN_OFF]);
+    let fault = |f, most| why_not(NotSaved::Fault(f), most);
+    assert_eq!(fault(Fault::TooBig, MAX_EPISODE), TOO_BIG);
+    assert_eq!(fault(Fault::TooBig, 10), NO_ROOM);
+    assert_eq!(fault(Fault::Offline, 10), NO_INTERNET);
+    let full = glib::Error::new(gio::IOErrorEnum::NoSpace, "");
+    assert_eq!(why_not(NotSaved::Disk(full), 10), NO_ROOM);
+}
+
 /// A made-up sound card.
 #[derive(Default)]
 struct Fake {
@@ -394,6 +580,7 @@ fn track(episode: &str, at: u32) -> Track {
         title: episode.into(),
         show_name: "Garden".into(),
         url: format!("https://a.example/{episode}.mp3"),
+        file: None,
         length: Some(1800),
         at,
     }
@@ -534,6 +721,46 @@ fn a_server_that_only_gives_the_whole_of_it() {
     assert_eq!((p.skip(30), p.set_speed(200)), (None, None));
     assert_eq!(how(&p), (20, PodcastsPlay::Playing, true));
     assert_eq!(p.view(None).map(|v| v.speed), Some(100));
+}
+
+#[test]
+fn a_file_is_played_when_there_is_one() {
+    let file = || Some(PathBuf::from("/a b/Soil.mp3"));
+    let last = Track {
+        file: file(),
+        ..track("Soil", 600)
+    };
+    let (mut p, sound) = player(Some(last));
+    p.resume();
+    assert_eq!(sound.opened.borrow()[0].uri, "file:///a%20b/Soil.mp3");
+    p.hear(1, SourceEvent::Playing);
+    sound.place.set(Some(610));
+    p.has_file(None);
+    assert_eq!(how(&p), (610, PodcastsPlay::Playing, false), "it goes on");
+    p.pause();
+    p.has_file(None);
+    p.resume();
+    let s = sound.opened.borrow()[1].clone();
+    assert_eq!(
+        (s.uri.as_str(), s.start_s),
+        ("https://a.example/Soil.mp3", 610)
+    );
+
+    // What its server can't do, its file can.
+    let (mut p, sound) = player(None);
+    p.start(track("Soil", 900));
+    let no = SourceEvent::Failed {
+        why: Trouble::NoSeeking,
+        at: None,
+    };
+    p.hear(1, no);
+    p.hear(2, SourceEvent::Playing);
+    sound.place.set(Some(60));
+    p.pause();
+    p.has_file(file());
+    p.resume();
+    assert_eq!(sound.opened.borrow()[2].start_s, 900);
+    assert_eq!(how(&p), (900, PodcastsPlay::Waiting, false));
 }
 
 #[test]

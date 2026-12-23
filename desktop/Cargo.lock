@@ -2690,6 +2690,7 @@ dependencies = [
  "flate2",
  "gio",
  "soup3",
+ "tempfile",
 ]
 
 [[package]]
