@@ -2682,6 +2682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pikko-fetch"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "gio",
+ "soup3",
+]
+
+[[package]]
 name = "pikko-genapp"
 version = "0.4.1"
 dependencies = [

@@ -22,7 +22,7 @@ shell_ui_ready
 desktop/docker/rig/clippy.sh
 
 M=(--manifest-path desktop/Cargo.toml --locked)
-CRATES=(-p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host -p pikko-terminal -p pikko-browser -p pikko-webapps)
+CRATES=(-p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host -p pikko-terminal -p pikko-browser -p pikko-webapps -p pikko-fetch)
 trap rig_down EXIT
 rig_up
 cargo test "${M[@]}" "${CRATES[@]}"

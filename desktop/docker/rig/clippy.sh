@@ -30,7 +30,7 @@ for c in $APPS_GEN_CRATES; do
 done
 # pikko-terminal without test-hooks has methods only the hooks use (dead code);
 # it is linted with them below.
-cargo clippy "${M[@]}" -p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host -p pikko-browser "${APPS[@]}" --features "${HOST%,}" --all-targets -- -D warnings
-cargo clippy "${M[@]}" -p pikko-shell -p pikko-lock -p pikko-session -p pikko-web-host -p pikko-app-host -p pikko-terminal -p pikko-browser "${APPS[@]}" --features \
+cargo clippy "${M[@]}" -p pikko-session -p pikko-web-host -p pikko-shell -p pikko-lock -p pikko-app-host -p pikko-browser -p pikko-fetch "${APPS[@]}" --features "${HOST%,}" --all-targets -- -D warnings
+cargo clippy "${M[@]}" -p pikko-shell -p pikko-lock -p pikko-session -p pikko-web-host -p pikko-app-host -p pikko-terminal -p pikko-browser -p pikko-fetch "${APPS[@]}" --features \
   "${HOST}"pikko-shell/test-hooks,pikko-lock/test-hooks,pikko-session/test-hooks,pikko-web-host/test-hooks,pikko-app-host/test-hooks,pikko-terminal/test-hooks,pikko-browser/test-hooks,pikko-apps-registry/test-hooks --all-targets -- -D warnings
 echo "RIG CLIPPY PASSED"
