@@ -4,6 +4,7 @@
 
 use crate::library::Track;
 use crate::mpris::{NowPlaying, Status, Transport};
+use crate::offline::keep_sources;
 use crate::queue::Queue;
 use gst::prelude::*;
 use gstreamer as gst;
@@ -95,6 +96,7 @@ impl Engine {
     }
 
     fn build(&self, uri: &str) -> Result<gst::Element, gst::glib::BoolError> {
+        keep_sources(&["filesrc"]);
         let p = gst::ElementFactory::make("playbin3").build()?;
         p.set_property("uri", uri);
         // Audio only: any video stream goes nowhere.
@@ -198,6 +200,15 @@ impl Drop for Engine {
     }
 }
 
+/// A file that only says where the song is gives a `redirect`, and no error.
+fn failed(view: &gst::MessageView) -> bool {
+    match view {
+        gst::MessageView::Error(_) => true,
+        gst::MessageView::Element(e) => e.structure().is_some_and(|s| s.has_name("redirect")),
+        _ => false,
+    }
+}
+
 /// Reads one pipeline's bus until the song ends, fails or is replaced.
 fn watch(shared: Arc<Shared>, epoch: u64, pipeline: gst::Element, id: i64) {
     let Some(bus) = pipeline.bus() else {
@@ -229,7 +240,7 @@ fn watch(shared: Arc<Shared>, epoch: u64, pipeline: gst::Element, id: i64) {
                     }
                     return;
                 }
-                gst::MessageView::Error(_) => {
+                view if failed(&view) => {
                     if shared.finish(epoch, &pipeline) {
                         shared.send(EngineEvent::Error(CANT_PLAY.into()));
                     }

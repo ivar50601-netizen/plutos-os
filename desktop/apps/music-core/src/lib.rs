@@ -21,3 +21,5 @@ pub mod mpris;
 #[cfg(feature = "bus")]
 pub mod music1;
 pub mod names;
+#[cfg(feature = "engine")]
+pub mod offline;
