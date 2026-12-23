@@ -20,6 +20,7 @@ mod ai;
 mod apps;
 mod bluetooth;
 mod browser;
+mod calendar;
 mod call;
 mod clock;
 mod decode;
@@ -56,6 +57,11 @@ pub use browser::{
     BrowserUpdate, DownloadItem, DownloadOp, DownloadState, EngineView, FindView,
     MAX_BROWSER_INPUT_BYTES, MAX_ENGINE_ID_CHARS, MAX_FIND_CHARS, MAX_PAGE_AREA_PX, MenuItem,
     PermissionAsk, Popover, Security, Suggestion, TabOp, TabView, WebAppView, browser_state_event,
+};
+pub use calendar::{
+    CalendarDetails, CalendarDraft, CalendarForm, CalendarImported, CalendarItem, CalendarKept,
+    CalendarNews, CalendarRepeat, CalendarSaved, CalendarView, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID,
+    MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE, MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE,
 };
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,

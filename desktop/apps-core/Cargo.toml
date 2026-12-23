@@ -17,6 +17,8 @@ crc32fast = "1"
 deflate64 = "0.1"
 encoding_rs = "=0.8.44"
 flate2 = "1"
+# The person's time zone, for Calendar. Already shipped by chrono.
+iana-time-zone = "0.1"
 # Podcast feeds and lists of shows; already shipped through syscore.
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }

@@ -4,6 +4,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::calendar::{
+    CalendarDraft, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID, MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE,
+    MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE, MAX_CALENDAR_ZONE,
+};
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
 use crate::clock::{MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S};
 use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
@@ -167,6 +171,7 @@ fn decode_as(
     check_photos(&env.body)?;
     check_music(&env.body)?;
     check_clock(&env.body)?;
+    check_calendar(&env.body)?;
     check_prefs(&env.body)?;
     check_ai(&env.body)?;
     check_phone(&env.body)?;
@@ -478,6 +483,57 @@ fn check_clock(call: &AppCall) -> Result<(), AppError> {
         }
         _ => Ok(()),
     }
+}
+
+/// Calendar's size limits; its host reads the days.
+fn check_calendar(call: &AppCall) -> Result<(), AppError> {
+    let bad = |why: &str| Err(AppError::Malformed(why.into()));
+    let long = |id: &str| id.chars().count() > MAX_CALENDAR_ID;
+    match call {
+        AppCall::CalendarView { from, days }
+            if from.len() != 10 || !(1..=MAX_CALENDAR_DAYS).contains(days) =>
+        {
+            bad("no such days")
+        }
+        AppCall::CalendarEvent { id }
+        | AppCall::CalendarDelete { id, .. }
+        | AppCall::CalendarPutBack { id, .. }
+        | AppCall::CalendarSave { id: Some(id), .. }
+            if long(id) =>
+        {
+            bad("id too long")
+        }
+        AppCall::CalendarSave { draft, .. } => check_event(draft, MAX_CALENDAR_NOTES),
+        AppCall::CalendarKeep { form: Some(form) } => {
+            if form.id.as_deref().is_some_and(long) {
+                return bad("id too long");
+            }
+            // Notes that are too long to save are still kept.
+            check_event(&form.draft, usize::MAX)
+        }
+        _ => Ok(()),
+    }
+}
+
+fn check_event(draft: &CalendarDraft, most_notes: usize) -> Result<(), AppError> {
+    let bad = |why: &str| Err(AppError::Malformed(why.into()));
+    let long = |text: &str, most: usize| text.chars().count() > most;
+    let no_day = |day: &str| day.len() != 10;
+    if long(&draft.title, MAX_CALENDAR_TITLE)
+        || long(&draft.place, MAX_CALENDAR_PLACE)
+        || long(&draft.notes, most_notes)
+        || long(&draft.zone, MAX_CALENDAR_ZONE)
+        || draft.reminders.len() > MAX_CALENDAR_REMINDERS
+    {
+        return bad("event too long");
+    }
+    if no_day(&draft.first) || no_day(&draft.last) || draft.until.as_deref().is_some_and(no_day) {
+        return bad("no such day");
+    }
+    if draft.start >= 1440 || draft.end > 1440 {
+        return bad("no such time");
+    }
+    Ok(())
 }
 
 /// The longest queue name CUPS allows, and the longest token (32 characters).

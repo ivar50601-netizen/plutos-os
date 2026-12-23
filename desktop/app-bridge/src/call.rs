@@ -16,6 +16,7 @@ use crate::ai::{AiEvent, AiPapSwitches, AiPrefChoice, AiTierChoice};
 use crate::apps::{DefaultKind, PermTable};
 use crate::bluetooth::BtPromptView;
 use crate::browser::TabOp;
+use crate::calendar::{CalendarDraft, CalendarForm};
 use crate::clock::ClockPress;
 use crate::displays::DisplayHeadView;
 use crate::files::SmartFolder;
@@ -64,6 +65,8 @@ pub enum AppId {
     /// Alarms, timers, a stopwatch and the time in other cities. What rings
     /// is kept by `pikko-ringer`, not here.
     Clock,
+    /// Events, kept as `.ics` files.
+    Calendar,
     /// Plutos Browser's chrome (its own buttons). Decoded only by the separate
     /// `pikko-browser` binary, never by `pikko-app`.
     Browser,
@@ -90,6 +93,7 @@ impl AppId {
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
             AppId::Clock => "org.pikkoos.Clock",
+            AppId::Calendar => "org.pikkoos.Calendar",
             AppId::Browser => "org.pikkoos.Browser",
         }
     }
@@ -125,7 +129,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 16] = [
+pub const LEGACY_COMMANDS: [&str; 17] = [
     "calculator",
     "notes",
     "files",
@@ -142,6 +146,7 @@ pub const LEGACY_COMMANDS: [&str; 16] = [
     "made",
     "settings",
     "clock",
+    "calendar",
 ];
 
 /// One request from an app page: `{"id": 1, "body": {"call": "...", "args": {...}}}`.
@@ -1007,6 +1012,44 @@ pub enum AppCall {
     ClockRemoveCity {
         id: u32,
     },
+    /// Calendar: what is on in `days` days from `from` (a [`crate::CalendarView`]).
+    CalendarView {
+        from: String,
+        days: u8,
+    },
+    /// Calendar: one event (a [`crate::CalendarDetails`]).
+    CalendarEvent {
+        id: String,
+    },
+    /// Calendar: a new event, or with `id` a changed one (a [`crate::CalendarSaved`]). `once`:
+    /// only this one of its repeats.
+    CalendarSave {
+        id: Option<String>,
+        once: bool,
+        draft: Box<CalendarDraft>,
+    },
+    CalendarDelete {
+        id: String,
+        once: bool,
+    },
+    /// Calendar: Undo, for what `CalendarDelete` took away.
+    CalendarPutBack {
+        id: String,
+        once: bool,
+    },
+    /// Calendar: asks for a file and adds its events (a [`crate::CalendarImported`], or null).
+    CalendarImport,
+    /// Calendar: adds the events of files it was opened with, once (as `CalendarImport`).
+    CalendarOpened,
+    /// Calendar: Undo, for the last import. What was changed since stays: words that say so, or
+    /// null.
+    CalendarTakeBack,
+    /// Calendar: keeps what is typed so far until it is saved, or forgets it.
+    CalendarKeep {
+        form: Option<Box<CalendarForm>>,
+    },
+    /// Calendar: what was typed when it was closed (a [`crate::CalendarKept`], or null).
+    CalendarKept,
     /// Camera: open the camera and show the preview. The camera is held only
     /// while the window is visible and the mode needs it.
     CameraStart,
@@ -2160,6 +2203,7 @@ pub enum AppNs {
     Photos,
     Music,
     Clock,
+    Calendar,
     MadeApp,
     Camera,
     /// Settings' own calls, and the namespaces each of its pages uses (every
@@ -2394,6 +2438,16 @@ impl AppCall {
             | AppCall::ClockFindCity { .. }
             | AppCall::ClockAddCity { .. }
             | AppCall::ClockRemoveCity { .. } => AppNs::Clock,
+            AppCall::CalendarView { .. }
+            | AppCall::CalendarEvent { .. }
+            | AppCall::CalendarSave { .. }
+            | AppCall::CalendarDelete { .. }
+            | AppCall::CalendarPutBack { .. }
+            | AppCall::CalendarImport
+            | AppCall::CalendarOpened
+            | AppCall::CalendarTakeBack
+            | AppCall::CalendarKeep { .. }
+            | AppCall::CalendarKept => AppNs::Calendar,
             AppCall::CameraStart
             | AppCall::CameraStop
             | AppCall::CameraMode { .. }
@@ -2585,6 +2639,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Photos => matches!(ns, AppNs::App | AppNs::Photos),
         AppId::Music => matches!(ns, AppNs::App | AppNs::Music),
         AppId::Clock => matches!(ns, AppNs::App | AppNs::Clock),
+        AppId::Calendar => matches!(ns, AppNs::App | AppNs::Calendar),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
         // The browser's chrome: its own calls and the app's. No `Agent`: the

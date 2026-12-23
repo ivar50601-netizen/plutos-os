@@ -16,7 +16,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, ClockEvent, MAX_OFFICE_TABS, Reply};
+use pikko_app_bridge::{
+    AppCall, AppEnvelope, AppId, AppNs, CalendarNews, ClockEvent, MAX_OFFICE_TABS, Reply,
+};
 use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::pap::{PapSurface, WaylandCarrier};
 use pikko_web_host::scheme;
@@ -269,6 +271,7 @@ impl AppEnv {
             last_death: Cell::new(None),
             tokens: Rc::new(RefCell::new(tokens)),
             alarm: Cell::new(launch.alarm),
+            opened: RefCell::new(launch.targets.clone()),
             launch,
             events: self.events.clone(),
             shown: Cell::new(false),
@@ -408,6 +411,8 @@ pub struct AppWindow {
     page_ready: Cell<bool>,
     /// Clock: the alarm that was asked for, until the page hears of it.
     alarm: Cell<Option<u32>>,
+    /// Calendar: files it was opened with that aren't imported yet.
+    opened: RefCell<Vec<TokenTarget>>,
     /// Office: files asked for (a second launch) while the page could not hear
     /// them; its first `office_dirty` (it is listening) gets them.
     pending_open: RefCell<Vec<Value>>,
@@ -494,6 +499,15 @@ impl AppWindow {
                 .emit(&json!(ClockEvent::OpenAlarm { id }).to_string());
         } else {
             self.alarm.set(Some(id));
+        }
+    }
+
+    /// Calendar: a second launch brought these files. A page that starts asks for them itself.
+    pub fn open_files(&self, files: Vec<TokenTarget>) {
+        if !files.is_empty() {
+            self.opened.borrow_mut().extend(files);
+            self.handle()
+                .emit(&json!(CalendarNews::CalendarOpened).to_string());
         }
     }
 
@@ -808,6 +822,10 @@ pub async fn handle_message(
                 };
                 handle = handle.for_tab(tab);
             }
+            let launch = match other {
+                AppCall::CalendarOpened => win.opened.take(),
+                _ => win.launch.targets.clone(),
+            };
             let ctx = AppCtx {
                 window: handle,
                 win_id: session,
@@ -816,7 +834,7 @@ pub async fn handle_message(
                 // Home, plus the drives and network folders that are open now.
                 roots: env.roots.with_drives(env.shared.drives.borrow().clone()),
                 agent: env.agent.clone(),
-                launch: win.launch.targets.clone(),
+                launch,
             };
             match env.backend.handle(other, &ctx).await {
                 Ok(value) => Reply::ok(id, value),
