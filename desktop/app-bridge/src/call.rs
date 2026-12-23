@@ -58,6 +58,8 @@ pub enum AppId {
     MadeApp,
     /// Decoded only by the separate `pikko-camera` binary, never by `pikko-app`.
     Camera,
+    /// Voice recorder.
+    Recorder,
     /// Settings (the backend library is `pikko-settings`).
     Settings,
     /// Office: one window with a Home page and a tab per open document,
@@ -91,6 +93,7 @@ impl AppId {
             AppId::Music => "org.pikkoos.Music",
             AppId::MadeApp => "org.pikkoos.MadeApp",
             AppId::Camera => "org.pikkoos.Camera",
+            AppId::Recorder => "org.pikkoos.Recorder",
             AppId::Settings => "org.pikkoos.Settings",
             AppId::Office => "org.pikkoos.Office",
             AppId::Clock => "org.pikkoos.Clock",
@@ -129,7 +132,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 17] = [
+pub const LEGACY_COMMANDS: [&str; 18] = [
     "calculator",
     "contacts",
     "notes",
@@ -145,6 +148,7 @@ pub const LEGACY_COMMANDS: [&str; 17] = [
     "photos",
     "music",
     "made",
+    "recorder",
     "settings",
     "clock",
 ];
@@ -1067,6 +1071,41 @@ pub enum AppCall {
     },
     /// Camera: throw the pages grabbed so far away.
     CameraScanDiscard,
+    /// Voice recorder: everything it shows (a [`RecorderView`](crate::RecorderView)), after a
+    /// new look at the folder and the microphones. The page hears events from now on.
+    RecorderState,
+    /// Voice recorder: the microphone to use from now on.
+    RecorderChooseMic {
+        mic: u32,
+    },
+    /// Voice recorder: open the microphone and record. Only this and `RecorderResume` do.
+    RecorderStart,
+    /// Voice recorder: let the microphone go, and stay ready to go on.
+    RecorderPause,
+    RecorderResume,
+    /// Voice recorder: let the microphone go and save.
+    RecorderStop,
+    /// Voice recorder: play a recording, from `at` seconds in.
+    RecorderPlay {
+        id: u32,
+        at: u32,
+    },
+    RecorderStopPlaying,
+    /// Voice recorder: keep one that a crash cut short.
+    RecorderKeep {
+        id: u32,
+    },
+    RecorderRename {
+        id: u32,
+        name: String,
+    },
+    /// Voice recorder: move a recording to the Bin (a
+    /// [`RecorderDeletedReply`](crate::RecorderDeletedReply)).
+    RecorderDelete {
+        id: u32,
+    },
+    /// Voice recorder: bring back the one that was deleted last.
+    RecorderUndo,
     /// Browser: the chrome has drawn; the reply is the `BrowserState`, and a
     /// `browser_state` event follows every change.
     BrowserReady,
@@ -2205,6 +2244,8 @@ pub enum AppNs {
     Clock,
     MadeApp,
     Camera,
+    /// Only Voice recorder's.
+    Recorder,
     /// Settings' own calls, and the namespaces each of its pages uses (every
     /// later Settings task adds its calls inside one of these).
     Settings,
@@ -2455,6 +2496,18 @@ impl AppCall {
             | AppCall::CameraScanAdd
             | AppCall::CameraScanFinish { .. }
             | AppCall::CameraScanDiscard => AppNs::Camera,
+            AppCall::RecorderState
+            | AppCall::RecorderChooseMic { .. }
+            | AppCall::RecorderStart
+            | AppCall::RecorderPause
+            | AppCall::RecorderResume
+            | AppCall::RecorderStop
+            | AppCall::RecorderPlay { .. }
+            | AppCall::RecorderStopPlaying
+            | AppCall::RecorderKeep { .. }
+            | AppCall::RecorderRename { .. }
+            | AppCall::RecorderDelete { .. }
+            | AppCall::RecorderUndo => AppNs::Recorder,
             AppCall::BrowserReady
             | AppCall::BrowserNavigate { .. }
             | AppCall::BrowserBack
@@ -2642,6 +2695,7 @@ pub fn allowed(a: AppId, ns: AppNs) -> bool {
         AppId::Clock => matches!(ns, AppNs::App | AppNs::Clock),
         AppId::MadeApp => matches!(ns, AppNs::App | AppNs::MadeApp),
         AppId::Camera => matches!(ns, AppNs::App | AppNs::Camera),
+        AppId::Recorder => matches!(ns, AppNs::App | AppNs::Recorder),
         // The browser's chrome: its own calls and the app's. No `Agent`: the
         // assistant reaches pages through PAP and the helper, never here.
         AppId::Browser => matches!(ns, AppNs::App | AppNs::Browser),

@@ -40,6 +40,7 @@ const BUILTIN_NAMES: Readonly<Record<string, string>> = {
   Settings: "org.pikkoos.Settings",
   Terminal: "org.pikkoos.Terminal",
   Viewer: "org.pikkoos.Viewer",
+  "Voice recorder": "org.pikkoos.Recorder",
 };
 
 /** Docs, Sheets and Slides are the one Office app now; their old desktop ids

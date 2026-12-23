@@ -33,6 +33,7 @@ mod notify;
 mod phone;
 mod power;
 mod print;
+mod recorder;
 pub mod roots;
 mod sound;
 mod storage;
@@ -110,6 +111,10 @@ pub use power::{Battery, BatteryState, PowerReply, Profile};
 pub use print::{
     FoundPrinterView, InkView, PrintDiscoverReply, PrintListReply, PrinterStateView, PrinterView,
     ScanDoneReply, ScanListReply, ScannerView,
+};
+pub use recorder::{
+    MAX_RECORDING_NAME, RecorderDeletedReply, RecorderEvent, RecorderItem, RecorderMic,
+    RecorderNow, RecorderPlaying, RecorderView,
 };
 pub use sound::{AlertSound, SoundAppView, SoundDeviceView, SoundReply};
 pub use storage::{

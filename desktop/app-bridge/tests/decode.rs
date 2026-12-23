@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use pikko_app_bridge::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppError, AppId, AppNs, CalcEvalReply, CalcState,
     CalcTab, EvalMode, FileResultView, MAX_COMPRESS_ITEMS, MAX_MESSAGE_BYTES,
-    MAX_PAP_MESSAGE_BYTES, PasteMode, allowed, decode, decode_shared,
+    MAX_PAP_MESSAGE_BYTES, MAX_RECORDING_NAME, PasteMode, allowed, decode, decode_shared,
 };
 use ts_rs::{Config, TS, TypeVisitor};
 
@@ -584,8 +584,8 @@ fn no_call_takes_a_path_or_command() {
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.) Contacts: 11.
-        337,
+        // System monitor's 2 went with it to its own folder.) Contacts: 11. Voice recorder: 12.
+        349,
         "{call_inline}"
     );
 
@@ -627,6 +627,7 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<CalcEvalReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
         .chain(inline_types_from::<pikko_app_bridge::ClockEvent>())
+        .chain(inline_types_from::<pikko_app_bridge::RecorderEvent>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -689,6 +690,8 @@ fn bindings_are_current() {
     pikko_app_bridge::ClockFoundReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockMadeReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ClockSaidReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::RecorderEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::RecorderDeletedReply::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
     pikko_app_bridge::Preview::export_all(&cfg).unwrap();
     pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
@@ -1220,6 +1223,46 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
         &format!(r#"{{"title":"{}"}}"#, "x".repeat(MAX_MESSAGE_BYTES)),
     );
     assert_eq!(decode_shared(&huge, true), Err(AppError::TooLarge));
+}
+
+#[test]
+fn the_recorder_calls_belong_to_the_recorder_alone() {
+    assert_eq!(AppId::Recorder.app_id(), "org.pikkoos.Recorder");
+    for (name, args) in [
+        ("recorder_state", "null"),
+        ("recorder_choose_mic", r#"{"mic":52}"#),
+        ("recorder_start", "null"),
+        ("recorder_pause", "null"),
+        ("recorder_resume", "null"),
+        ("recorder_stop", "null"),
+        ("recorder_play", r#"{"id":1,"at":0}"#),
+        ("recorder_stop_playing", "null"),
+        ("recorder_keep", r#"{"id":1}"#),
+        ("recorder_rename", r#"{"id":1,"name":"Interview"}"#),
+        ("recorder_delete", r#"{"id":1}"#),
+        ("recorder_undo", "null"),
+    ] {
+        let raw = call(name, args).replace(r#","args":null"#, "");
+        let env = decode(AppId::Recorder, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Recorder, "{raw}");
+        for other in [AppId::Camera, AppId::Files, AppId::Music, AppId::MadeApp] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    // Nothing else, and never the assistant.
+    use AppNs::*;
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Recorder, ns), ns == App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Recorder, Camera));
+    assert!(!allowed(AppId::Recorder, Sound));
+
+    let named = |n: usize| {
+        let args = format!(r#"{{"id":1,"name":"{}"}}"#, "ழ".repeat(n));
+        decode(AppId::Recorder, &call("recorder_rename", &args))
+    };
+    assert!(named(MAX_RECORDING_NAME).is_ok());
+    assert!(named(MAX_RECORDING_NAME + 1).is_err());
 }
 
 #[test]

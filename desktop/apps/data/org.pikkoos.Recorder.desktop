@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Voice recorder
+Comment=Record a talk, an idea or an interview
+Exec=pikko-app recorder
+Icon=org.pikkoos.Recorder
+Terminal=false
+Categories=AudioVideo;Audio;Recorder;
+X-Pikko-Builtin=true
+Keywords=record;microphone;voice memo;dictaphone;sound;audio;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Recorder
+DBusActivatable=false

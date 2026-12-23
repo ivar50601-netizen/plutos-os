@@ -31,7 +31,7 @@ import { AppIcon, appIconKey } from "@plutos/app/components/AppIcon";
  * ".desktop"). An app that isn't installed is left out. */
 export const SIDE_GROUPS: readonly { id: string; title: string; apps: readonly string[] }[] = [
   { id: "work", title: "Work", apps: ["org.pikkoos.Files", "org.pikkoos.Office", "org.pikkoos.Notes", "org.pikkoos.Viewer"] },
-  { id: "pictures", title: "Pictures and music", apps: ["org.pikkoos.Photos", "org.pikkoos.Camera", "org.pikkoos.Music"] },
+  { id: "pictures", title: "Pictures and music", apps: ["org.pikkoos.Photos", "org.pikkoos.Camera", "org.pikkoos.Recorder", "org.pikkoos.Music"] },
   {
     id: "internet",
     title: "Internet",
@@ -63,6 +63,7 @@ export const WHAT_IT_DOES: Readonly<Record<string, string>> = {
   "org.pikkoos.Viewer": "Look at a page of text",
   "org.pikkoos.Photos": "Look after your pictures",
   "org.pikkoos.Camera": "Take a photo or record a video",
+  "org.pikkoos.Recorder": "Record a talk or an idea",
   "org.pikkoos.Music": "Play your music",
   "org.pikkoos.Browser": "Look at websites",
   "org.pikkoos.News": "Read stories from the sites you choose",

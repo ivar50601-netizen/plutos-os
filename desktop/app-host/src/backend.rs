@@ -26,6 +26,7 @@ use crate::apps::music::MusicApp;
 use crate::apps::notes::Notes;
 use crate::apps::office::OfficeApp;
 use crate::apps::photos::PhotosApp;
+use crate::apps::recorder::RecorderApp;
 use crate::apps::settings::Settings;
 use crate::apps::sheets::SheetsApp;
 use crate::apps::slides::SlidesApp;
@@ -196,6 +197,12 @@ pub trait AppBackend {
         false
     }
 
+    /// Whether the page asks the person before the window closes (the
+    /// `close_requested` event). Office's unsaved tabs are asked about anyway.
+    fn asks_before_closing(&self) -> bool {
+        false
+    }
+
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.
     fn flush(&self, _closing_last: bool) {}
@@ -235,6 +242,7 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
         },
         AppId::Clock => Rc::new(ClockApp::new()),
+        AppId::Recorder => Rc::new(RecorderApp::new()),
         AppId::Notes => match Notes::new() {
             Ok(n) => Rc::<Notes>::new(n) as Rc<dyn AppBackend>,
             Err(e) => Rc::<NoCalls>::new(NoCalls::because(e)) as Rc<dyn AppBackend>,

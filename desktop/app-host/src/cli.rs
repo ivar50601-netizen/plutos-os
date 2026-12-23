@@ -57,7 +57,7 @@ pub struct Args {
     pub alarm: Option<u32>,
 }
 
-const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music|contacts> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]";
+const USAGE: &str = "usage: pikko-app <calculator|notes|files|viewer|convert|hwcheck> [--place <home|recent|bin>] [FILE_OR_URI…]\n       pikko-app store [--detail <apt|snap|flatpak>:<id>]\n       pikko-app <office|docs|sheets|slides|photos|music|contacts> [FILE_OR_URI…]\n       pikko-app made <id>\n       pikko-app settings [--page <id>]\n       pikko-app clock [--alarm <id>]\n       pikko-app recorder";
 
 /// What `pikko-app` takes: the old apps' words, then one line for each app
 /// in the registry.
@@ -88,6 +88,7 @@ pub fn app_name(app: AppId) -> &'static str {
         AppId::Music => "music",
         AppId::MadeApp => "made",
         AppId::Camera => "camera",
+        AppId::Recorder => "recorder",
         AppId::Settings => "settings",
         AppId::Office => "office",
         AppId::Browser => "browser",
@@ -129,6 +130,7 @@ pub fn legacy_app_of(name: &str) -> Option<AppId> {
         AppId::Photos,
         AppId::Music,
         AppId::MadeApp,
+        AppId::Recorder,
         AppId::Settings,
         AppId::Clock,
     ]
@@ -270,7 +272,11 @@ impl Args {
         if app == AppId::Office && out.targets.is_empty() {
             out.new_kind = alias_kind(name);
         }
-        if matches!(app.legacy(), Some(AppId::Settings | AppId::Clock)) && !out.targets.is_empty() {
+        if matches!(
+            app.legacy(),
+            Some(AppId::Settings | AppId::Clock | AppId::Recorder)
+        ) && !out.targets.is_empty()
+        {
             return Err(format!("{name} takes no files"));
         }
         if let HostApp::Framework(entry) = app

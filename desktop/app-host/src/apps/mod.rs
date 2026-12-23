@@ -12,6 +12,7 @@ pub mod music;
 pub mod notes;
 pub mod office;
 pub mod photos;
+pub mod recorder;
 pub mod settings;
 pub mod sheets;
 pub mod slides;

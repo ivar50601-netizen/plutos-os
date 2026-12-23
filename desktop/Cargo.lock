@@ -2457,6 +2457,7 @@ dependencies = [
  "pikko-os-core",
  "pikko-photos",
  "pikko-photos-core",
+ "pikko-recorder",
  "pikko-ringer",
  "pikko-settings",
  "pikko-shell-core",
@@ -2908,6 +2909,17 @@ dependencies = [
  "tracing-subscriber",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "pikko-recorder"
+version = "0.1.0"
+dependencies = [
+ "gstreamer",
+ "gstreamer-app",
+ "pikko-apps-core",
+ "pikko-music-core",
+ "tempfile",
 ]
 
 [[package]]

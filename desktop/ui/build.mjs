@@ -45,6 +45,7 @@ const TITLES = {
   calculator: "Calculator",
   contacts: "Contacts",
   camera: "Camera",
+  recorder: "Voice recorder",
   clock: "Clock",
   docs: "Docs",
   files: "Files",

@@ -830,6 +830,63 @@ for (const [name, show] of Object.entries(FILES_APP)) {
   });
 }
 
+// Voice recorder, a white window.
+const RECORDED = { id: 1, name: "Interview with Mira", ms: 83_400, made: 1_766_412_330, rescued: false };
+const RECORDER = {
+  ms: 0,
+  mics: [{ id: 52, name: "Built-in microphone" }],
+  mic: 52,
+  list: [RECORDED, { ...RECORDED, id: 2, name: "Recording 2025-12-22 14.05.30", rescued: true }],
+  playing: null,
+  problem: "Something to say.",
+};
+
+const RECORDER_APP = {
+  "while it records": {
+    now: "recording",
+    show: async (page: Page) => {
+      await emitApp(page, { event: "recorder_sound", data: { ms: 65_400, level: 60 } });
+      await expect(page.getByRole("timer")).toHaveText("1:05");
+    },
+  },
+  "a recording open, and one deleted": {
+    now: "idle",
+    show: async (page: Page) => {
+      await page.getByRole("button", { name: /^Recording 2025/ }).press("Delete");
+      await expect(page.getByRole("status", { name: "Deleted" })).toBeVisible();
+      await page.getByRole("button", { name: /^Interview/ }).click();
+      await expect(page.getByRole("slider")).toBeVisible();
+    },
+  },
+  "the question before it closes": {
+    now: "paused",
+    show: async (page: Page) => {
+      await emitApp(page, { event: "close_requested", data: { unsaved: 0 } });
+      await expect(page.getByRole("alertdialog")).toBeVisible();
+    },
+  },
+} as const;
+
+for (const [name, { now, show }] of Object.entries(RECORDER_APP)) {
+  test(`Voice recorder, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "recorder", { replies: { recorder_state: { ...RECORDER, now }, recorder_delete: { undo: true } } });
+    await page.setViewportSize({ width: 560, height: 664 });
+    await expect(page.getByRole("region", { name: "Cut short" })).toBeVisible();
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
 // Notes and the Viewer, white windows (boards PvNotes and PvViewer): a note
 // chosen with its checklist and a summary, a recovery, the delete toast, and
 // the Viewer's page of text with find and Show more open.

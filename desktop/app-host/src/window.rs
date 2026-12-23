@@ -278,6 +278,7 @@ impl AppEnv {
             pap: RefCell::new(None),
             dirty: Cell::new(0),
             close_asked: Cell::new(None),
+            close_waits: Cell::new(false),
             force_close: Cell::new(false),
         });
         // The page owns the keyboard: whenever the window becomes active (or
@@ -299,9 +300,10 @@ impl AppEnv {
         win.window.connect_close_request(move |_| {
             if let (Some(env), Some(win)) = (env.upgrade(), weak.upgrade()) {
                 // Office: tabs with unsaved changes are the page's to ask
-                // about. It is asked once; if it does not answer within a few
-                // seconds (it is stuck) the window closes, as any would.
-                if win.must_ask_before_closing(env.app) {
+                // about, and so is a recording that goes on. It is asked once;
+                // if it does not answer within a few seconds (it is stuck) the
+                // window closes, as any would.
+                if win.must_ask_before_closing(&env) {
                     return glib::Propagation::Stop;
                 }
                 win.release_view(false);
@@ -403,8 +405,9 @@ pub struct AppWindow {
     pub launch: Launch,
     events: Rc<EventLog>,
     shown: Cell<bool>,
-    /// Office and Clock: the page is listening for events (its first
-    /// `office_dirty` or `clock_state` since its view was made).
+    /// Office, Clock and Voice recorder: the page is listening for events (its
+    /// first `office_dirty`, `clock_state` or `recorder_state` since its view
+    /// was made).
     page_ready: Cell<bool>,
     /// Clock: the alarm that was asked for, until the page hears of it.
     alarm: Cell<Option<u32>>,
@@ -422,6 +425,8 @@ pub struct AppWindow {
     /// Office: when the window was last asked to close with unsaved changes
     /// and the page was asked what to do.
     close_asked: Cell<Option<std::time::Instant>>,
+    /// The window was asked to close while no page could ask about it.
+    close_waits: Cell<bool>,
     /// Office: the page has answered; close without asking again.
     force_close: Cell<bool>,
     /// When the page's web process last died (a second death within
@@ -434,6 +439,9 @@ const CRASH_LOOP_WINDOW: std::time::Duration = std::time::Duration::from_secs(30
 
 /// How long Office's page has to answer a close request that has unsaved tabs.
 const CLOSE_ASK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// How long a page that isn't there yet has to come and ask.
+const PAGE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl AppWindow {
     pub fn handle(&self) -> WindowHandle {
@@ -449,27 +457,42 @@ impl AppWindow {
         self.view.borrow().is_some()
     }
 
-    /// Office: with unsaved tabs and a page that can answer, asks the page
-    /// (the `close_requested` event) and says the window should stay open.
-    fn must_ask_before_closing(&self, app: HostApp) -> bool {
-        if app != AppId::Office
-            || self.force_close.get()
-            || self.dirty.get() == 0
-            || !self.page_ready.get()
-            || !self.has_view()
-        {
+    /// With unsaved tabs (Office) and a page that can answer, or a backend
+    /// that has something to ask about: asks the page (the `close_requested`
+    /// event), once there is one, and says the window should stay open.
+    fn must_ask_before_closing(self: &Rc<Self>, env: &Rc<AppEnv>) -> bool {
+        let page = self.page_ready.get() && self.has_view();
+        let asks = env.backend.asks_before_closing() || (page && self.dirty.get() > 0);
+        if self.force_close.get() || !asks {
             return false;
         }
-        if let Some(t) = self.close_asked.get()
-            && t.elapsed() > CLOSE_ASK_PATIENCE
-        {
+        let patience = if page {
+            CLOSE_ASK_PATIENCE
+        } else {
+            PAGE_PATIENCE
+        };
+        let before = self.close_asked.get();
+        if before.is_some_and(|t| t.elapsed() > patience) {
             return false;
         }
+        if page {
+            self.ask_to_close();
+        } else {
+            self.close_waits.set(true);
+            self.close_asked
+                .set(before.or_else(|| Some(std::time::Instant::now())));
+            env.set_hidden(false);
+            self.window.present();
+        }
+        true
+    }
+
+    fn ask_to_close(&self) {
         self.close_asked.set(Some(std::time::Instant::now()));
+        self.window.present();
         self.handle().emit(
             &json!({"event": "close_requested", "data": {"unsaved": self.dirty.get()}}).to_string(),
         );
-        true
     }
 
     /// Office: a second launch asked for these files (or a blank one). The
@@ -794,6 +817,15 @@ pub async fn handle_message(
                 win.page_ready.set(true);
                 if let Some(alarm) = win.alarm.take() {
                     win.open_alarm(alarm);
+                }
+            }
+            // Voice recorder's page listens, and isn't stuck: a close is asked
+            // about afresh.
+            if matches!(other, AppCall::RecorderState) {
+                win.page_ready.set(true);
+                win.close_asked.set(None);
+                if win.close_waits.take() && env.backend.asks_before_closing() {
+                    win.ask_to_close();
                 }
             }
             // Office: every call has a tab or is Home's; a tab is held to the

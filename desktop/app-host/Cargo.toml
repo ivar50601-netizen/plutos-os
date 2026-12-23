@@ -11,7 +11,7 @@ publish = false
 default = []
 # Test rig only, never packaged: the org.pikkoos.AppTest1 D-Bus interface
 # (State, CallAs) and the test app page (PIKKO_APP_TEST_PAGE=testapp).
-test-hooks = ["pikko-web-host/test-hooks", "pikko-store/test-hooks", "pikko-settings/test-hooks", "pikko-apps-registry/test-hooks"]
+test-hooks = ["pikko-web-host/test-hooks", "pikko-store/test-hooks", "pikko-settings/test-hooks", "pikko-recorder/test-hooks", "pikko-apps-registry/test-hooks"]
 
 [[bin]]
 name = "pikko-app"
@@ -38,6 +38,7 @@ pikko-music-core = { path = "../apps/music-core" }
 pikko-office = { path = "../apps/office" }
 pikko-photos = { path = "../apps/photos" }
 pikko-photos-core = { path = "../apps/photos-core" }
+pikko-recorder = { path = "../apps/recorder" }
 pikko-ringer = { path = "../ringer" }
 pikko-store = { path = "../apps/store" }
 pikko-ipc = { path = "../../core/pikko-ipc" }
@@ -88,7 +89,7 @@ license-file = ["../../core/packaging/copyright", "0"]
 changelog = "../packaging/changelog-apps"
 extended-description = """\
 Plutos's built-in apps: Calculator, Clock, Notes, Files, Viewer, Settings, Terminal, App Store, \
-Docs, Sheets, Slides, Photos, Music, Camera and made apps. They \
+Docs, Sheets, Slides, Photos, Music, Camera, Voice recorder and made apps. They \
 run as one small process each and release their web view when hidden."""
 section = "x11"
 priority = "optional"
@@ -130,6 +131,7 @@ assets = [
   ["../ringer/data/org.pikkoos.Ringer1.service", "usr/share/dbus-1/services/", "644"],
   ["../session/data/units/pikko-session.target.d/pikko-ringer.conf", "usr/lib/systemd/user/pikko-session.target.d/", "644"],
   ["../apps/data/org.pikkoos.Camera.desktop", "usr/share/applications/", "644"],
+  ["../apps/data/org.pikkoos.Recorder.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Calculator.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Contacts.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Clock.desktop", "usr/share/applications/", "644"],
@@ -174,6 +176,7 @@ assets = [
   ["../ui/src/lib/appicons/org.pikkoos.Calculator.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Contacts.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Camera.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Recorder.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Clock.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Files.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Music.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
