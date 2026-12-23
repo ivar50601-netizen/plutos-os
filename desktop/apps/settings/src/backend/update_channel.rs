@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn the_last_line_is_the_result() {
         assert_eq!(
-            result_words("Looking for updates...\nPikko updated from 0.3.0 to 0.4.0.\n"),
+            result_words("Looking for updates...\nPlutos updated from 0.3.0 to 0.4.0.\n"),
             "Plutos updated from 0.3.0 to 0.4.0."
         );
         assert_eq!(result_words("Looking for updates...\n"), UPDATE_DONE);
@@ -397,7 +397,7 @@ mod tests {
             true,
             UpdateChannel::Testing,
             Ended::Done(
-                "Looking for updates...\nPikko is up to date (0.4.0~test202612131200).\n".into(),
+                "Looking for updates...\nPlutos is up to date (0.4.0~test202612131200).\n".into(),
             ),
         );
         let u = UpdateChannels::with_port(f);
