@@ -1,8 +1,15 @@
-The cities in Plutos Clock come from GeoNames (https://www.geonames.org), files
-cities15000.zip, countryInfo.txt and admin1CodesASCII.txt, licensed under
-Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/).
+The cities in Plutos Clock and Weather come from GeoNames
+(https://www.geonames.org), files cities15000.zip, countryInfo.txt and
+admin1CodesASCII.txt, licensed under Creative Commons Attribution 4.0
+(https://creativecommons.org/licenses/by/4.0/).
 Data was downloaded on 2026-12-17 and converted by tools/build_cities.py, which
 keeps the capitals and the cities with 100,000 people or more.
-Cities are looked up on the device; no network is used when the app runs.
+Cities are looked up on the device, without the network.
 
 cities.tsv sha256: c827011d3731dfbcdcaac2dca0cb00625c409123af7bbb72ea71e565da55786d
+
+Where they are, rounded to two decimals, comes from cities15000.zip of
+2026-12-22 and was converted by build_city_coordinates.py in
+desktop/apps/weather/backend/tools.
+
+city_coordinates.tsv sha256: eb56373d8df17c9b97a78a9afa095d29222ce6784555426d7c2e84991e9a9c57

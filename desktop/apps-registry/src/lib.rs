@@ -8,6 +8,7 @@ use plutos_app::registry::Entry;
 #[rustfmt::skip]
 pub static APPS: &[Entry] = &[
     Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())) },
+    Entry { id: "org.pikkoos.Weather", name: "Weather", command: "weather", aliases: &[], width: 840, height: 704, targets: false, owns: &["weather"], pap: true, make: Some(|| plutos_app::erase(pikko_weather::new())) },
 ];
 
 /// The app that runs as `pikko-app <command>`, by its command or an alias.

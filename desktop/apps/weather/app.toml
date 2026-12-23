@@ -1,0 +1,8 @@
+id = "org.pikkoos.Weather"
+name = "Weather"
+command = "weather"
+comment = "See the weather now and in the next days, for the places you choose"
+window = { width = 840, height = 704 }
+categories = ["Utility"]
+keywords = ["forecast", "temperature", "rain", "snow", "wind", "sun"]
+owns = ["weather"]

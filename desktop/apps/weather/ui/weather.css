@@ -1,0 +1,344 @@
+/* Weather's window, white and quiet: now on a soft card, then the hours and the days. */
+
+.weather {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px 24px 20px;
+}
+.weather :is(p, h1, h2, dl, dd, ol, ul) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.weather :is(ol, ul) {
+  padding: 0;
+  list-style: none;
+}
+.weather h1:focus {
+  outline: none;
+}
+.weather h2 {
+  margin-bottom: 8px;
+  font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.quiet {
+  color: var(--quiet);
+}
+.strong {
+  font-weight: var(--fw-semibold);
+}
+.refused:empty,
+.none:empty {
+  display: none;
+}
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+/* -------------------------------------------------------------------------------- controls */
+
+.btn {
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+}
+.btn:hover,
+.seg:hover {
+  background: var(--soft-fill);
+  color: var(--ink);
+}
+.btn[aria-disabled="true"] {
+  opacity: 0.55;
+}
+.btn.link {
+  padding-inline: 0;
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font-weight: var(--fw-medium);
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.seg {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--quiet);
+}
+.seg[aria-checked="true"],
+.seg[aria-checked="true"]:hover {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+
+/* ------------------------------------------------------------------- the cities, and a new one */
+
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 16px;
+}
+.top .segmented {
+  flex: 1 1 0;
+  min-width: 12rem;
+  margin-inline-start: -12px;
+}
+.find {
+  position: relative;
+  flex: 0 1 16rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 19px;
+  background: var(--soft-fill);
+}
+.find:has(input:focus) {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.find input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+.find input:focus-visible {
+  outline: none;
+}
+.find ::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+.find svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--quiet);
+}
+.none {
+  flex: 1 0 100%;
+  padding-bottom: 8px;
+}
+.found {
+  position: absolute;
+  z-index: 1;
+  top: calc(100% + 6px);
+  inset-inline: 0;
+  max-height: calc(100vh - 190px);
+  overflow-y: auto;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 12px 32px rgba(9, 20, 55, 0.16);
+}
+.weather .found {
+  padding: 6px;
+}
+.found li {
+  padding: 8px 12px;
+  border-radius: 8px;
+}
+.found span {
+  color: var(--quiet);
+}
+.found [aria-selected="true"],
+.found [aria-selected="true"] span {
+  background: var(--chosen-fill);
+  color: var(--ink);
+}
+
+/* --------------------------------------------------------------------------------- the weather */
+
+.weather svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.weather .falls {
+  stroke: var(--brand);
+}
+.weather .dots {
+  stroke-width: 2.4;
+}
+.sky svg {
+  display: block;
+  width: 28px;
+  height: 28px;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.head .btn {
+  margin-inline-start: auto;
+}
+.told {
+  display: grid;
+  gap: 2px;
+  margin-top: -12px;
+}
+
+.now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: var(--soft-fill);
+}
+.now .sky svg {
+  width: 72px;
+  height: 72px;
+  stroke-width: 1.2;
+}
+.temperature {
+  font-family: var(--font-ui-display);
+  font-size: var(--fs-display);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-display);
+  letter-spacing: var(--ls-display);
+}
+.now dl {
+  flex: 1 1 18rem;
+  display: grid;
+  gap: 4px;
+}
+.now dl div {
+  display: flex;
+  gap: 12px;
+}
+.now dt {
+  flex: none;
+  width: 7rem;
+  color: var(--quiet);
+}
+
+.hours {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(4.1rem, 1fr));
+  row-gap: 8px;
+}
+.hours li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.hours .sky {
+  margin: 4px 0;
+}
+
+.weather table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.weather :is(th, td) {
+  padding: 8px;
+  border-bottom: 1px solid var(--hairline);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.weather :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.weather :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.weather :is(th, td):nth-child(-n + 2) {
+  text-align: start;
+}
+.weather thead th {
+  color: var(--quiet);
+  font-weight: var(--fw-medium);
+}
+.weather tbody th {
+  font-weight: var(--fw-regular);
+}
+.with-sky {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.with-sky svg {
+  width: 24px;
+  height: 24px;
+}
+
+.weather footer {
+  display: grid;
+  gap: 8px;
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+}
+
+@media (max-width: 520px) {
+  .weather {
+    padding-inline: 16px;
+  }
+  .find {
+    flex-basis: 100%;
+  }
+  .weather :is(th, td) {
+    padding: 8px 3px;
+    vertical-align: top;
+  }
+  .weather td:nth-child(n + 3) {
+    white-space: nowrap;
+  }
+  .with-sky {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+}
+
+[data-hc] :is(.btn:not(.link), .seg, .find, .now) {
+  border: 1px solid var(--ink);
+}
+[data-hc] .btn.link {
+  text-decoration: underline;
+}
+[data-hc] :is(.seg[aria-checked="true"], .found [aria-selected="true"]) {
+  border: 3px solid var(--ink);
+}

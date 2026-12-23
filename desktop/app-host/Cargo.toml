@@ -192,6 +192,8 @@ assets = [
   # apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit)
   ["../apps/data/org.pikkoos.Monitor.desktop", "usr/share/applications/", "644"],
   ["../apps/monitor/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Monitor.svg", "644"],
+  ["../apps/data/org.pikkoos.Weather.desktop", "usr/share/applications/", "644"],
+  ["../apps/weather/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Weather.svg", "644"],
   # apps-gen: end
   ["../apps/data/pikko-apps.lintian-overrides", "usr/share/lintian/overrides/pikko-apps", "644"],
   ["../apps/data/terminal/bashrc", "usr/share/pikko/terminal/", "644"],

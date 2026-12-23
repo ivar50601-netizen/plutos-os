@@ -199,20 +199,28 @@ fn the_real_table_holds_with_the_real_manifests() {
         namespaces: pikko_ipc::app_rights::APP_NAMESPACES,
         exempt: pikko_ipc::app_rights::NOT_FRAMEWORK_APPS,
     };
-    // The manifests in desktop/apps: the System monitor's.
-    let manifests = claims(&[("org.pikkoos.Monitor", &["monitor"])]);
+    // The manifests in desktop/apps.
+    let manifests = claims(&[
+        ("org.pikkoos.Monitor", &["monitor"]),
+        ("org.pikkoos.Weather", &["weather"]),
+    ]);
     assert_eq!(check(&manifests, &grants), Ok(()));
-    // Every other app it names is exempt; the monitor's line needs its folder.
+    // Every other app it names is exempt; these lines need their folders.
+    let orphan = |app: &str| RightsError::Orphan { app: app.into() };
     assert_eq!(
         check(&[], &grants),
-        Err(vec![RightsError::Orphan {
-            app: "org.pikkoos.Monitor".into()
-        }])
+        Err(vec![
+            orphan("org.pikkoos.Monitor"),
+            orphan("org.pikkoos.Weather")
+        ])
     );
     // A manifest can't take a namespace the table doesn't give it.
     assert_eq!(
         check(
-            &claims(&[("org.pikkoos.Monitor", &["monitor", "notes"])]),
+            &claims(&[
+                ("org.pikkoos.Monitor", &["monitor", "notes"]),
+                ("org.pikkoos.Weather", &["weather"]),
+            ]),
             &grants
         ),
         Err(vec![RightsError::NotGranted {

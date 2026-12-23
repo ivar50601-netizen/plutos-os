@@ -2539,6 +2539,7 @@ name = "pikko-apps-registry"
 version = "0.1.0"
 dependencies = [
  "pikko-monitor",
+ "pikko-weather",
  "plutos-app",
 ]
 
@@ -3095,6 +3096,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "vte4",
+]
+
+[[package]]
+name = "pikko-weather"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "gio",
+ "pikko-apps-core",
+ "pikko-fetch",
+ "pikko-ipc",
+ "pikko-shell-core",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]

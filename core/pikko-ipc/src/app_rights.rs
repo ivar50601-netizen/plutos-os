@@ -26,6 +26,7 @@ pub const APP_NAMESPACES: &[(&str, &[&str])] = &[
     ("org.pikkoos.Sheets", &["sheets"]),
     ("org.pikkoos.Slides", &["slides"]),
     ("org.pikkoos.Terminal", &[]),
+    ("org.pikkoos.Weather", &["weather"]),
 ];
 
 /// Ids in [`APP_NAMESPACES`] that have no manifest on purpose, and why.

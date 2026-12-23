@@ -118,6 +118,7 @@ pub const BUILTIN_APPS: &[&str] = &[
     "org.pikkoos.Slides",
     "org.pikkoos.Terminal",
     "org.pikkoos.Viewer",
+    "org.pikkoos.Weather",
 ];
 
 /// True for one of [`BUILTIN_APPS`] (exactly, as the unit names it).

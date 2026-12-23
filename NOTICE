@@ -17,7 +17,7 @@ Of note:
 - Place names in Plutos Photos come from GeoNames (https://www.geonames.org),
   licensed under Creative Commons Attribution 4.0
   (desktop/apps/photos-core/data/NOTICE). So do the cities of Clock's world
-  clock (desktop/apps-core/data/NOTICE).
+  clock and of Weather (desktop/apps-core/data/NOTICE).
 - The four wallpapers (desktop/session/data/wallpapers) were made with Canva's
   image generator from our own description, then cropped and colour-corrected.
 - The PDF viewer is built on pdf.js by Mozilla (Apache-2.0).
