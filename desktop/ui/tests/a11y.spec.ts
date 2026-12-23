@@ -898,6 +898,12 @@ const A11Y_PODCASTS = {
     sleep_s: 900,
     problem: "The connection was lost. Press play to carry on from here.",
   },
+  downloads: [
+    { show: "s1", episode: "rye", on: true, done: 12_000_000, size: 48_000_000, problem: null, held: false },
+    { show: "s1", episode: "oven", on: false, done: 0, size: null, problem: "This episode isn't on the show's server any more." },
+  ],
+  space: 48_000_000,
+  keep_days: 7,
 };
 
 const PODCASTS_APP = {
@@ -915,12 +921,18 @@ const PODCASTS_APP = {
     await page.getByRole("button", { name: "Follow", exact: true }).click();
     await expect(page.getByText("There's no show at that address.")).toBeVisible();
   },
+  "the downloads, and one to delete": async (page: Page) => {
+    await page.getByRole("navigation").getByRole("button", { name: /^Downloads/ }).click();
+    await page.getByRole("button", { name: "Delete the download of Salt" }).click();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    await expect(page.getByRole("progressbar", { name: "Download of All about rye" })).toBeVisible();
+  },
 } as const;
 
 for (const [name, show] of Object.entries(PODCASTS_APP)) {
   test(`Podcasts, ${name}: axe, high contrast, no motion`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
-    const episode = { show: "s1", published: 1_796_376_600, length_s: 3600, position_s: 0, played: false, new: false };
+    const episode = { show: "s1", published: 1_796_376_600, length_s: 3600, position_s: 0, played: false, new: false, bytes: null, can_play: true };
     await mountApp(page, "podcasts", {
       replies: {
         podcasts_state: A11Y_PODCASTS,
@@ -930,6 +942,7 @@ for (const [name, show] of Object.entries(PODCASTS_APP)) {
           episodes: [
             { ...episode, id: "rye", title: "All about rye" },
             { ...episode, id: "oven", title: "A cold oven", new: true },
+            { ...episode, id: "salt", title: "Salt", bytes: 48_000_000 },
           ],
           total: 130,
         },

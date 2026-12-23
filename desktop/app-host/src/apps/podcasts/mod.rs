@@ -1,4 +1,4 @@
-//! Podcasts: follows shows, and plays their episodes from the shows' own servers.
+//! Podcasts: follows shows, and gets their episodes from the shows' own servers.
 
 mod art;
 mod core;
@@ -6,26 +6,29 @@ mod player;
 mod shelf;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use chrono::Utc;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use pikko_app_bridge::{AppCall, PodcastsEvent, PodcastsFollowed, PodcastsPlay, PodcastsView};
+use pikko_app_bridge::{
+    AppCall, PodcastsDownload, PodcastsEvent, PodcastsFollowed, PodcastsPlay, PodcastsView,
+};
 use pikko_apps_core::podcasts::library::Check;
 use pikko_apps_core::podcasts::normalise_url;
-use pikko_fetch::{Ask, Fault, Got};
+use pikko_fetch::{Ask, Fault, Got, NotSaved, Save, Saved};
 use pikko_music_core::Track as Shown;
 use pikko_music_core::engine::{Engine, EngineEvent, Sink};
 use pikko_music_core::mpris::{self, Identity, MprisHandle, NowPlaying, Status, Transport};
+use pikko_music_core::source::decodes;
 use pikko_shell_core::bin::TIME_SYNCED_FILE;
 use pikko_web_host::scheme::Dynamic;
 use serde::Serialize;
@@ -33,8 +36,11 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 use uuid::Uuid;
 
-use self::core::{Folders, Given, Picture, Place, PodcastsCore, Rows, Track, is_picture};
-use self::player::Player;
+use self::core::{
+    Folders, Given, MAX_EPISODE, Order, Picture, Place, PodcastsCore, Rows, Track, Wanted,
+    is_picture,
+};
+use self::player::{ELSEWHERE, Player};
 use self::shelf::Shelf;
 use crate::backend::{AppBackend, AppCtx};
 use crate::pick::{self, PickKind};
@@ -48,6 +54,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const AT_ONCE: usize = 3;
 /// How long after a check that couldn't be made or kept the next is, in seconds.
 const AGAIN: u32 = 15 * 60;
+/// How often the page hears how far a download is.
+const TELL: Duration = Duration::from_secs(1);
 /// How often the place is noted while something plays, in seconds.
 const NOTE: u32 = 30;
 /// How long an episode that is held stays open, in seconds.
@@ -73,6 +81,16 @@ const NOT_READ: &str = "That file couldn't be read. Choose it again, or another 
 const NO_SOUND: &str = "Podcasts couldn't start the player. Close Podcasts and open it again.";
 const NOT_ALLOWED: &str = "This app can't do that.";
 
+const MAY_COST: &str =
+    "It waits, as you may pay for what this connection uses. On another one it goes on by itself.";
+const NO_INTERNET: &str = "It waits for the internet, and goes on by itself.";
+const BROKEN_OFF: &str = "The show's server stopped answering. Plutos tries again in a while.";
+const IS_GONE: &str = "This episode isn't on the show's server any more.";
+const NOT_GIVEN: &str = "The show's server didn't let Plutos have this episode.";
+const A_PAGE: &str = "The show's server sent a web page, not the episode. Try again later.";
+const NO_ROOM: &str = "There isn't enough space for this episode. Make some space, and try again.";
+const TOO_BIG: &str = "This episode is too big to download. You can still listen to it.";
+
 fn now() -> i64 {
     Utc::now().timestamp()
 }
@@ -97,6 +115,26 @@ fn is_online() -> bool {
 async fn fetch(ask: Ask) -> Result<Got, Fault> {
     let got = pikko_fetch::get(ask).await;
     got.map_err(|fault| really(fault, is_online()))
+}
+
+/// Whether the connection may cost money.
+fn is_metered() -> bool {
+    let told = || std::env::var_os("PIKKO_TEST_METERED").is_some_and(|f| Path::new(&f).exists());
+    gio::NetworkMonitor::default().is_network_metered() || (cfg!(feature = "test-hooks") && told())
+}
+
+/// Whether the player can play a kind of recording. One nobody knows is worth a try.
+fn plays(kind: &str) -> bool {
+    static KNOWN: LazyLock<Mutex<HashMap<&str, bool>>> = LazyLock::new(Mutex::default);
+    let sound = match kind {
+        "mp3" => "audio/mpeg, mpegversion=1, layer=3",
+        "m4a" | "aac" | "mp4" | "m4v" | "mov" => "audio/mpeg, mpegversion=4",
+        "opus" => "audio/x-opus",
+        "flac" => "audio/x-flac",
+        _ => return true,
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    *known.entry(sound).or_insert_with(|| decodes(sound))
 }
 
 /// Read on a thread of its own: a feed can be long.
@@ -143,6 +181,34 @@ fn feed(url: &str, headers: Vec<(&'static str, String)>) -> Ask {
         max_bytes: MAX_FEED,
         timeout: PATIENCE,
     }
+}
+
+/// Why a download of at most `most` bytes stopped.
+fn why_not(e: NotSaved, most: u64) -> String {
+    let why = match e {
+        NotSaved::Disk(e) if !e.matches(gio::IOErrorEnum::NoSpace) => {
+            return format!(
+                "The episode couldn't be saved on this computer: {}",
+                e.message()
+            );
+        }
+        NotSaved::Disk(_) => NO_ROOM,
+        NotSaved::Fault(Fault::TooBig) if most < MAX_EPISODE => NO_ROOM,
+        NotSaved::Fault(Fault::TooBig) => TOO_BIG,
+        NotSaved::Fault(Fault::Offline) => NO_INTERNET,
+        NotSaved::Fault(Fault::Refused) => ELSEWHERE,
+        NotSaved::Fault(Fault::TimedOut | Fault::Failed) => BROKEN_OFF,
+        NotSaved::Status(408 | 429 | 500..) => BROKEN_OFF,
+        NotSaved::Status(401..=403) => NOT_GIVEN,
+        NotSaved::Status(_) => IS_GONE,
+        NotSaved::Page => A_PAGE,
+    };
+    why.to_owned()
+}
+
+/// Whether a download that stopped can go on without anyone's help.
+fn is_for_now(d: &PodcastsDownload) -> bool {
+    matches!(d.problem.as_deref(), Some(NO_INTERNET | BROKEN_OFF))
 }
 
 fn read_list(file: &Path) -> Option<Vec<u8>> {
@@ -269,6 +335,15 @@ struct Inner {
     checking: RefCell<HashSet<Uuid>>,
     next_check: Timer,
     pictures: RefCell<VecDeque<Picture>>,
+    /// The download that is on, and those that stopped.
+    downloads: RefCell<Vec<PodcastsDownload>>,
+    /// Fetches them, one after the other.
+    fetching: RefCell<Option<glib::JoinHandle<()>>>,
+    /// The queue may have more than the last time it was asked.
+    queued: Cell<bool>,
+    fetch_again: Timer,
+    /// What the person asked for while the connection may cost money.
+    anyway: RefCell<HashSet<(Uuid, String)>>,
     note: Timer,
     rest: Timer,
     sleep: Timer,
@@ -281,7 +356,7 @@ impl PodcastsApp {
         let art = folders.art.clone();
         let (told, rows) = async_channel::unbounded();
         let open = || {
-            PodcastsCore::open(folders, clock_is_right().then(SystemTime::now))
+            PodcastsCore::open(folders, clock_is_right().then(SystemTime::now), plays)
                 .map_err(|e| format!("Podcasts can't open its folder: {e}"))
         };
         let app = Rc::new(Inner {
@@ -296,6 +371,11 @@ impl PodcastsApp {
             checking: RefCell::default(),
             next_check: Timer::default(),
             pictures: RefCell::default(),
+            downloads: RefCell::default(),
+            fetching: RefCell::default(),
+            queued: Cell::new(false),
+            fetch_again: Timer::default(),
+            anyway: RefCell::default(),
             note: Timer::default(),
             rest: Timer::default(),
             sleep: Timer::default(),
@@ -310,11 +390,14 @@ impl PodcastsApp {
             app.tell();
         });
         let weak = Rc::downgrade(&app);
-        gio::NetworkMonitor::default().connect_network_changed(move |_, online| {
-            if let (true, Some(app)) = (online, weak.upgrade()) {
-                app.look();
+        let changed = move |net: &gio::NetworkMonitor| {
+            if let Some(app) = weak.upgrade() {
+                app.connected(net.is_network_available());
             }
-        });
+        };
+        let net = gio::NetworkMonitor::default();
+        net.connect_network_metered_notify(changed.clone());
+        net.connect_network_changed(move |net, _| changed(net));
         Ok(PodcastsApp(app))
     }
 }
@@ -373,17 +456,24 @@ impl Inner {
                 .player
                 .borrow()
                 .view(self.sleep_at.get().map(|at| left(at) as u32)),
+            downloads: rows.wanted.iter().map(|w| self.download_of(w)).collect(),
+            space: rows.space,
+            keep_days: rows.keep_days,
         }
     }
 
     /// Every window shows how things stand now.
     fn tell(&self) {
+        self.emit(|| PodcastsEvent::Podcasts(self.view()));
+    }
+
+    fn emit(&self, event: impl FnOnce() -> PodcastsEvent) {
         let mut windows = self.windows.borrow_mut();
         windows.retain(|(_, w)| w.has_page());
         if windows.is_empty() {
             return;
         }
-        match serde_json::to_string(&PodcastsEvent::Podcasts(self.view())) {
+        match serde_json::to_string(&event()) {
             Ok(event) => windows.iter().for_each(|(_, w)| w.emit(&event)),
             Err(e) => eprintln!("pikko-app: Podcasts' view can't be sent: {e}"),
         }
@@ -413,14 +503,27 @@ impl Inner {
             })
             .await?;
         self.fetch_picture(done.0);
+        // One from the bin may have waited for some.
+        self.fetch_downloads();
         Ok(done.1)
     }
 
     /// Checks the shows that are due, a few at a time, and is back when the next one is.
     fn look(self: &Rc<Self>) {
         let app = self.clone();
+        let on = self
+            .player
+            .borrow()
+            .track()
+            .map(|t| (t.show, t.episode.clone()));
         glib::spawn_future_local(async move {
-            let Ok((due, next)) = app.shelf.ask(|c| c.due(now())).await else {
+            let due = app.shelf.ask(move |c| {
+                if clock_is_right() {
+                    c.tidy(now(), on.as_ref());
+                }
+                c.due(now())
+            });
+            let Ok((due, next)) = due.await else {
                 return;
             };
             let mut checking = app.checking.borrow_mut();
@@ -518,6 +621,175 @@ impl Inner {
 
     fn next_picture(&self) -> Option<Picture> {
         self.pictures.borrow().front().cloned()
+    }
+
+    // Downloads
+
+    fn download_of(&self, w: &Wanted) -> PodcastsDownload {
+        let downloads = self.downloads.borrow();
+        let known = downloads.iter().find(|d| w.is(d.show, &d.episode));
+        known.cloned().unwrap_or_else(|| {
+            let held = is_metered() && !self.is_asked(w.show, &w.episode);
+            PodcastsDownload {
+                show: w.show,
+                episode: w.episode.clone(),
+                on: false,
+                done: 0,
+                size: None,
+                problem: held.then(|| MAY_COST.to_owned()),
+                held,
+            }
+        })
+    }
+
+    fn is_asked(&self, show: Uuid, episode: &str) -> bool {
+        let anyway = self.anyway.borrow();
+        anyway.iter().any(|(s, e)| *s == show && e == episode)
+    }
+
+    /// The computer is on another connection, or on none.
+    fn connected(self: &Rc<Self>, online: bool) {
+        if is_metered() {
+            self.let_go(|d| d.on && !self.is_asked(d.show, &d.episode));
+        } else {
+            self.anyway.borrow_mut().clear();
+        }
+        if online {
+            self.look();
+            self.fetch_stopped();
+        }
+        self.tell();
+    }
+
+    fn fetch_downloads(self: &Rc<Self>) {
+        self.queued.set(true);
+        let mut fetching = self.fetching.borrow_mut();
+        if fetching.is_some() {
+            return;
+        }
+        let app = self.clone();
+        *fetching = Some(glib::spawn_future_local(async move {
+            while app.queued.replace(false) {
+                while let Some(order) = app.next_order().await {
+                    app.fetch_download(order).await;
+                }
+            }
+            app.fetching.take();
+        }));
+    }
+
+    /// The next in the queue that hasn't stopped and needn't wait. None while one waits for the
+    /// internet.
+    async fn next_order(&self) -> Option<Order> {
+        let stopped = self.downloads.borrow().clone();
+        let mut why = stopped.iter().filter_map(|d| d.problem.as_deref());
+        if why.any(|p| p == NO_INTERNET) {
+            return None;
+        }
+        let asked = is_metered().then(|| self.anyway.borrow().clone());
+        let next = self.shelf.ask(move |c| {
+            let may = |w: &Wanted| {
+                let asked = asked.as_ref();
+                asked.is_none_or(|a| a.contains(&(w.show, w.episode.clone())))
+            };
+            let on = |w: &Wanted| may(w) && !stopped.iter().any(|d| w.is(d.show, &d.episode));
+            Ok(c.next_download(on))
+        });
+        next.await.ok().flatten()
+    }
+
+    async fn fetch_download(self: &Rc<Self>, order: Order) {
+        let w = &order.wanted;
+        let mut download = self.download_of(w);
+        download.on = true;
+        self.downloads.borrow_mut().push(download);
+        self.tell();
+        let what = Save {
+            url: &order.url,
+            file: &order.part,
+            tag: w.tag.clone(),
+            max_bytes: order.most,
+            patience: PATIENCE,
+        };
+        let told = Cell::new(None);
+        let done = pikko_fetch::save(what, |s| self.saved(&order, s, &told)).await;
+        let done = match done {
+            Ok(_) => {
+                let order = order.clone();
+                self.shelf.ask(move |c| c.arrived(&order, now())).await
+            }
+            Err(e) => {
+                let e = match e {
+                    NotSaved::Fault(fault) => NotSaved::Fault(really(fault, is_online())),
+                    e => e,
+                };
+                Err(why_not(e, order.most))
+            }
+        };
+        let mut downloads = self.downloads.borrow_mut();
+        match done {
+            Ok(file) => {
+                downloads.retain(|d| !w.is(d.show, &d.episode));
+                self.has_file(w.show, &w.episode, Some(file));
+            }
+            Err(why) => {
+                let here = downloads.iter_mut().find(|d| w.is(d.show, &d.episode));
+                if let Some(d) = here {
+                    d.on = false;
+                    d.problem = Some(why);
+                    if is_for_now(d) {
+                        self.later(&self.fetch_again, AGAIN, Inner::fetch_stopped);
+                    }
+                }
+            }
+        }
+        drop(downloads);
+        self.tell();
+    }
+
+    /// Hears how far a download is.
+    fn saved(&self, order: &Order, s: &Saved, told: &Cell<Option<Instant>>) {
+        let w = &order.wanted;
+        if told.get().is_none() {
+            let (order, tag) = (order.clone(), s.tag.clone());
+            drop(self.shelf.ask(move |c| {
+                c.tagged(&order, tag);
+                Ok(())
+            }));
+        }
+        let mut downloads = self.downloads.borrow_mut();
+        let here = downloads.iter_mut().find(|d| w.is(d.show, &d.episode));
+        let Some(d) = here else { return };
+        (d.done, d.size) = (s.bytes, s.size);
+        if told.get().is_none_or(|t| t.elapsed() >= TELL) {
+            told.set(Some(Instant::now()));
+            self.emit(|| PodcastsEvent::PodcastsDownload(d.clone()));
+        }
+    }
+
+    /// Goes on with what stopped for a while.
+    fn fetch_stopped(self: &Rc<Self>) {
+        self.downloads.borrow_mut().retain(|d| !is_for_now(d));
+        self.fetch_downloads();
+    }
+
+    /// Stops the download that is on, or about to be, and forgets why others stopped, where `f`
+    /// holds.
+    fn let_go(&self, f: impl Fn(&PodcastsDownload) -> bool) {
+        let mut downloads = self.downloads.borrow_mut();
+        if downloads.iter().find(|d| d.on).is_none_or(&f)
+            && let Some(fetching) = self.fetching.take()
+        {
+            fetching.abort();
+        }
+        downloads.retain(|d| !f(d));
+    }
+
+    fn has_file(&self, show: Uuid, episode: &str, file: Option<PathBuf>) {
+        let mut player = self.player.borrow_mut();
+        if player.is_on(show, episode) {
+            player.has_file(file);
+        }
     }
 
     // The player
@@ -722,6 +994,7 @@ impl AppBackend for PodcastsApp {
                 windows.push((ctx.win_id, ctx.window.clone()));
                 drop(windows);
                 app.look();
+                app.fetch_downloads();
                 return to_value(&app.view());
             }
             AppCall::PodcastsFollow { address } => return to_value(&app.follow(&address).await?),
@@ -751,9 +1024,15 @@ impl AppBackend for PodcastsApp {
                     app.keep(place);
                     app.settled();
                 }
-                app.shelf.ask(move |c| c.unfollow(show)).await?;
+                app.let_go(|d| d.show == show);
+                let gone = app.shelf.ask(move |c| c.unfollow(show)).await;
+                app.fetch_downloads();
+                gone?;
             }
-            AppCall::PodcastsRestore { show } => app.shelf.ask(move |c| c.restore(show)).await?,
+            AppCall::PodcastsRestore { show } => {
+                app.shelf.ask(move |c| c.restore(show)).await?;
+                app.fetch_downloads();
+            }
             AppCall::PodcastsList { which, many } => {
                 return to_value(&app.shelf.ask(move |c| c.list(&which, many)).await?);
             }
@@ -784,6 +1063,29 @@ impl AppBackend for PodcastsApp {
                 let marked = app.shelf.ask(move |c| c.set_played(show, &episode, played));
                 marked.await?;
             }
+            AppCall::PodcastsDownload { show, episode } => {
+                app.let_go(|d| !d.on && d.show == show && d.episode == episode);
+                if is_metered() {
+                    app.anyway.borrow_mut().insert((show, episode.clone()));
+                }
+                let wanted = app.shelf.ask(move |c| c.want(show, &episode)).await;
+                app.fetch_stopped();
+                app.tell();
+                wanted?;
+            }
+            AppCall::PodcastsRemoveDownload { show, episode } => {
+                app.let_go(|d| d.show == show && d.episode == episode);
+                app.anyway.borrow_mut().remove(&(show, episode.clone()));
+                let e = episode.clone();
+                let gone = app.shelf.ask(move |c| c.remove_download(show, &e)).await;
+                app.has_file(show, &episode, None);
+                app.tell();
+                app.fetch_downloads();
+                gone?;
+            }
+            AppCall::PodcastsKeepDays { days } => {
+                app.shelf.ask(move |c| c.set_keep_days(days)).await?;
+            }
             _ => return Err(NOT_ALLOWED.to_owned()),
         }
         Ok(Value::Null)
@@ -802,6 +1104,7 @@ impl AppBackend for PodcastsApp {
     /// The last window closes: the program ends when the place is kept.
     fn flush(&self, closing_last: bool) {
         if closing_last {
+            self.0.let_go(|_| true);
             let place = self.0.player.borrow_mut().leave();
             self.0.keep(place);
             self.0.shelf.hold_until_done();

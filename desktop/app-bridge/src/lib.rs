@@ -104,9 +104,9 @@ pub use phone::{PhoneInfoReply, PhoneLevel, PhonePairing, PhoneQrReply, PhoneVie
 pub use pikko_bridge::PlugChoice;
 pub use pikko_bridge::{AgentCard, MAX_MESSAGE_BYTES, Reply};
 pub use podcasts::{
-    MAX_PODCASTS_SLEEP, PODCASTS_SPEEDS, PodcastsAbout, PodcastsEpisode, PodcastsEvent,
-    PodcastsFollowed, PodcastsImported, PodcastsListReply, PodcastsPlay, PodcastsPlayer,
-    PodcastsShow, PodcastsView, PodcastsWhich,
+    MAX_PODCASTS_SLEEP, PODCASTS_SPEEDS, PodcastsAbout, PodcastsDownload, PodcastsEpisode,
+    PodcastsEvent, PodcastsFollowed, PodcastsImported, PodcastsListReply, PodcastsPlay,
+    PodcastsPlayer, PodcastsShow, PodcastsView, PodcastsWhich,
 };
 pub use power::{Battery, BatteryState, PowerReply, Profile};
 pub use print::{

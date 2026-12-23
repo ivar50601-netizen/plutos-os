@@ -14,6 +14,8 @@ pub const MAX_PODCASTS_LISTED: u32 = 10_000;
 pub const PODCASTS_SPEEDS: std::ops::RangeInclusive<u8> = 80..=200;
 /// The longest sleep timer, in minutes.
 pub const MAX_PODCASTS_SLEEP: u8 = 120;
+/// The longest played downloads can be kept before they are deleted, in days.
+pub const MAX_PODCASTS_KEEP: u16 = 365;
 
 /// The reply to `PodcastsState`, and the event `podcasts`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -26,6 +28,32 @@ pub struct PodcastsView {
     /// How many episodes are in the "New" list.
     pub new: u32,
     pub player: Option<PodcastsPlayer>,
+    /// What is to be downloaded, in order.
+    pub downloads: Vec<PodcastsDownload>,
+    /// The space the downloaded episodes take, in bytes.
+    #[ts(type = "number")]
+    pub space: u64,
+    /// Played downloads are deleted after this many days; null is never.
+    pub keep_days: Option<u16>,
+}
+
+/// An episode on its way to this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct PodcastsDownload {
+    pub show: Uuid,
+    pub episode: String,
+    /// It is the one that is being fetched.
+    pub on: bool,
+    /// In bytes.
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number | null")]
+    pub size: Option<u64>,
+    /// Why it stopped, in words.
+    pub problem: Option<String>,
+    /// It waits for the person, as the connection may cost money.
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -73,6 +101,8 @@ pub struct PodcastsPlayer {
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum PodcastsWhich {
     New,
+    /// What is on this computer, or on its way.
+    Downloads,
     Show(Uuid),
     Search(String),
 }
@@ -114,6 +144,11 @@ pub struct PodcastsEpisode {
     pub position_s: u32,
     pub played: bool,
     pub new: bool,
+    /// The size of its file, when it is on this computer.
+    #[ts(type = "number | null")]
+    pub bytes: Option<u64>,
+    /// This computer can play its kind.
+    pub can_play: bool,
 }
 
 /// The reply to `PodcastsFollow`.
@@ -141,4 +176,6 @@ pub struct PodcastsImported {
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub enum PodcastsEvent {
     Podcasts(PodcastsView),
+    /// How far a download is.
+    PodcastsDownload(PodcastsDownload),
 }

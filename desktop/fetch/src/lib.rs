@@ -2,7 +2,9 @@
 //! this computer or the network it is on. Behind a proxy, that is told by the address alone.
 
 use std::cell::Cell;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -13,6 +15,7 @@ use soup::prelude::*;
 pub const USER_AGENT: &str = "PlutosOS (+https://github.com/plutos-operating-system/plutos-os)";
 const MAX_HOPS: usize = 10;
 const CHUNK: u64 = 64 * 1024;
+const SAVED_AT_ONCE: usize = 256 * 1024;
 const URI_FLAGS: glib::UriFlags = glib::UriFlags::HAS_PASSWORD
     .union(glib::UriFlags::ENCODED_PATH)
     .union(glib::UriFlags::ENCODED_QUERY)
@@ -210,6 +213,134 @@ async fn reach(
     Err(Fault::Failed)
 }
 
+pub struct Save<'a> {
+    pub url: &'a str,
+    /// What is in it already is kept, if the server still has the same.
+    pub file: &'a Path,
+    /// What the server called the version that is in it.
+    pub tag: Option<String>,
+    /// The most the file may be.
+    pub max_bytes: u64,
+    /// The longest it waits for more to come.
+    pub patience: Duration,
+}
+
+/// How far a file is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saved {
+    pub tag: Option<String>,
+    pub bytes: u64,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug)]
+pub enum NotSaved {
+    Fault(Fault),
+    /// The server said no, with this status.
+    Status(u16),
+    /// It sent a page to read.
+    Page,
+    Disk(glib::Error),
+}
+
+impl From<Fault> for NotSaved {
+    fn from(fault: Fault) -> NotSaved {
+        NotSaved::Fault(fault)
+    }
+}
+
+/// Reads an address into a file, and tells how far it is before each part of it. When it fails
+/// or is dropped, what came so far stays there.
+pub async fn save(what: Save<'_>, told: impl Fn(&Saved)) -> Result<Saved, NotSaved> {
+    save_from(what, told, cfg!(feature = "test-hooks"), public).await
+}
+
+async fn within<T>(
+    patience: Duration,
+    f: impl Future<Output = Result<T, Fault>>,
+) -> Result<T, Fault> {
+    let done = glib::future_with_timeout(patience, f).await;
+    done.unwrap_or(Err(Fault::TimedOut))
+}
+
+async fn save_from(
+    what: Save<'_>,
+    told: impl Fn(&Saved),
+    local_http: bool,
+    may: fn(IpAddr) -> bool,
+) -> Result<Saved, NotSaved> {
+    let there = std::fs::metadata(what.file).map_or(0, |m| m.len());
+    let mut from = if what.tag.is_some() { there } else { 0 };
+    let answer = loop {
+        let mut headers = vec![("Accept-Encoding".to_owned(), "identity".to_owned())];
+        if let Some(tag) = what.tag.as_ref().filter(|_| from > 0) {
+            headers.push(("Range".to_owned(), format!("bytes={from}-")));
+            headers.push(("If-Range".to_owned(), tag.clone()));
+        }
+        let answer = within(what.patience, reach(what.url, &headers, local_http, may)).await?;
+        if answer.status != 416 || from == 0 {
+            break answer;
+        }
+        from = 0;
+    };
+    match answer.status {
+        206 if answer.headers.content_range().map(|r| r.0) == i64::try_from(from).ok() => {}
+        206 => return Err(Fault::Failed.into()),
+        200 => from = 0,
+        status => return Err(NotSaved::Status(status)),
+    }
+    let header = |name: &str| answer.headers.one(name).map(String::from);
+    if header("Content-Type").is_some_and(|t| t.to_ascii_lowercase().contains("html")) {
+        return Err(NotSaved::Page);
+    }
+    let mut saved = Saved {
+        // A weak one says only that it sounds the same.
+        tag: header("ETag")
+            .filter(|t| !t.starts_with("W/"))
+            .or_else(|| header("Last-Modified")),
+        bytes: from,
+        size: (answer.length > 0).then_some(from + answer.length),
+    };
+    if saved.size.is_some_and(|s| s > what.max_bytes) {
+        return Err(Fault::TooBig.into());
+    }
+    let flags = gio::FileCreateFlags::PRIVATE;
+    let file = gio::File::for_path(what.file);
+    let file = file.append_to_future(flags, glib::Priority::DEFAULT).await;
+    let file = file.map_err(NotSaved::Disk)?;
+    if from == 0 {
+        let whole = file.truncate(0, gio::Cancellable::NONE);
+        whole.map_err(NotSaved::Disk)?;
+    }
+    loop {
+        told(&saved);
+        let more = async {
+            let more = answer
+                .stream
+                .read_bytes_future(SAVED_AT_ONCE, glib::Priority::DEFAULT);
+            more.await.map_err(|e| fault(&e, online()))
+        };
+        let more = within(what.patience, more).await?;
+        if more.is_empty() {
+            break;
+        }
+        saved.bytes += more.len() as u64;
+        if saved.bytes > what.max_bytes {
+            return Err(Fault::TooBig.into());
+        }
+        match file.write_all_future(more, glib::Priority::DEFAULT).await {
+            Ok((_, _, None)) => {}
+            Ok((_, _, Some(e))) | Err((_, e)) => return Err(NotSaved::Disk(e)),
+        }
+    }
+    let closed = file.close_future(glib::Priority::DEFAULT).await;
+    closed.map_err(NotSaved::Disk)?;
+    if saved.bytes == 0 || !answer.is_whole() {
+        return Err(Fault::Failed.into());
+    }
+    Ok(saved)
+}
+
 fn allowed(uri: &glib::Uri, local_http: bool, may: fn(IpAddr) -> bool) -> bool {
     let host = uri.host().unwrap_or_default();
     match uri.scheme().as_str() {
@@ -310,6 +441,7 @@ fn fault(e: &glib::Error, online: bool) -> Fault {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -659,6 +791,147 @@ mod tests {
         let mut a = ask(format!("http://{}/", listener.local_addr().unwrap()), 9);
         a.timeout = Duration::from_millis(50);
         assert_eq!(run(a, true), Err(Fault::TimedOut));
+    }
+
+    /// Serves one file, and goes on in it for who has its first version.
+    fn ranged(body: &'static [u8]) -> (String, Receiver<String>) {
+        server(move |asked, c| {
+            let line = |name: &str| asked.lines().find_map(|l| l.strip_prefix(name));
+            let from = line("Range: bytes=").filter(|_| line("If-Range: ") == Some("\"one\""));
+            let from = from.map(|r| r.trim_end_matches('-').parse::<usize>().unwrap());
+            let all = body.len();
+            match from {
+                Some(from) if from >= all => say(c, "416 No\r\nContent-Length: 0", b""),
+                Some(from) => {
+                    let part = format!("bytes {from}-{}/{all}", all - 1);
+                    let head = format!(
+                        "206 Part\r\nETag: \"one\"\r\nContent-Range: {part}\r\nContent-Length: {}",
+                        all - from
+                    );
+                    say(c, &head, &body[from..]);
+                }
+                None => {
+                    let head = format!("200 OK\r\nETag: \"one\"\r\nContent-Length: {all}");
+                    say(c, &head, body);
+                }
+            }
+        })
+    }
+
+    /// Saves to `file`, which holds a part called `tag`. Also gives what was told on the way.
+    fn keep(
+        url: String,
+        file: &Path,
+        tag: Option<&str>,
+        max_bytes: u64,
+        patience: Duration,
+    ) -> (Result<Saved, NotSaved>, Vec<Saved>) {
+        let told = RefCell::new(Vec::new());
+        let what = Save {
+            url: &url,
+            file,
+            tag: tag.map(str::to_owned),
+            max_bytes,
+            patience,
+        };
+        let tell = |s: &Saved| told.borrow_mut().push(s.clone());
+        let done = glib::MainContext::new().block_on(save_from(what, tell, true, public));
+        (done, told.into_inner())
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_file_is_saved_and_goes_on_where_it_stopped() {
+        let (at, asked) = ranged(b"hello, bread");
+        let url = format!("http://{at}/rye.mp3");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rye.part");
+        let whole = Saved {
+            tag: Some("\"one\"".into()),
+            bytes: 12,
+            size: Some(12),
+        };
+        for (there, tag, range) in [
+            ("", None, None),
+            ("hello", Some("\"one\""), Some("Range: bytes=5-\r\n")),
+            // Of another version, of none that is known, and more than there is.
+            ("other", Some("\"old\""), Some("Range: bytes=5-\r\n")),
+            ("other", None, None),
+            (
+                "other, and more",
+                Some("\"one\""),
+                Some("Range: bytes=15-\r\n"),
+            ),
+        ] {
+            std::fs::write(&file, there).unwrap();
+            let (done, told) = keep(url.clone(), &file, tag, 100, LONG);
+            assert_eq!(done.unwrap(), whole, "{there}");
+            assert_eq!(std::fs::read(&file).unwrap(), b"hello, bread", "{there}");
+            let from = if there == "hello" { 5 } else { 0 };
+            assert_eq!((told[0].bytes, told[0].size), (from, Some(12)), "{there}");
+            assert_eq!(told.last(), Some(&whole));
+            let first = asked.try_iter().next().unwrap();
+            assert!(first.contains("Accept-Encoding: identity\r\n"), "{first}");
+            match range {
+                Some(range) => assert!(first.contains(range), "{first}"),
+                None => assert!(!first.contains("Range"), "{first}"),
+            }
+        }
+    }
+
+    #[test]
+    fn what_came_stays_when_it_breaks_off_or_goes_silent() {
+        let (at, _asked) = server(|asked, c| {
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nonly this");
+            if asked.starts_with("GET /silent") {
+                // Until the other side hangs up.
+                let _ = c.read(&mut [0; 1]);
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        for (path, patience, why) in [
+            ("broken", LONG, Fault::Failed),
+            ("silent", Duration::from_secs(1), Fault::TimedOut),
+        ] {
+            let file = dir.path().join(path);
+            let (done, _) = keep(format!("http://{at}/{path}"), &file, None, 100, patience);
+            assert!(
+                matches!(done, Err(NotSaved::Fault(f)) if f == why),
+                "{done:?}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), b"only this");
+        }
+    }
+
+    #[test]
+    fn a_page_an_error_and_too_much_are_not_saved() {
+        let (at, _asked) = server(|asked, c| match asked.split(' ').nth(1) {
+            Some("/gone") => say(c, "404 Gone", b"nothing"),
+            Some("/page") => say(c, "200 OK\r\nContent-Type: text/HTML; x=y", b"sign in"),
+            Some("/near") => say(c, "302 Found\r\nLocation: https://10.0.0.1/", b""),
+            Some("/big") => say(c, "200 OK\r\nContent-Length: 11", b""),
+            _ => {
+                say(c, "200 OK", b"");
+                while c.write_all(&[b'x'; 4096]).is_ok() {}
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("part");
+        std::fs::write(&file, "part").unwrap();
+        let get = |path: &str| keep(format!("http://{at}{path}"), &file, None, 10, LONG).0;
+        assert!(matches!(get("/gone"), Err(NotSaved::Status(404))));
+        assert!(matches!(get("/page"), Err(NotSaved::Page)));
+        let near = get("/near");
+        assert!(matches!(near, Err(NotSaved::Fault(Fault::Refused))));
+        let big = get("/big");
+        assert!(matches!(big, Err(NotSaved::Fault(Fault::TooBig))));
+        assert_eq!(std::fs::read(&file).unwrap(), b"part");
+        let endless = get("/endless");
+        assert!(matches!(endless, Err(NotSaved::Fault(Fault::TooBig))));
+        let nowhere = Path::new("/nowhere/at/all");
+        let lost = keep(format!("http://{at}/endless"), nowhere, None, 10, LONG).0;
+        assert!(matches!(lost, Err(NotSaved::Disk(_))));
     }
 
     #[test]

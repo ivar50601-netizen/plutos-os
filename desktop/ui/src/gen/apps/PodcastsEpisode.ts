@@ -8,4 +8,12 @@ published: number | null, length_s: number | null,
 /**
  * Where the person stopped.
  */
-position_s: number, played: boolean, new: boolean, };
+position_s: number, played: boolean, new: boolean, 
+/**
+ * The size of its file, when it is on this computer.
+ */
+bytes: number | null, 
+/**
+ * This computer can play its kind.
+ */
+can_play: boolean, };

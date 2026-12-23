@@ -3,4 +3,4 @@
 /**
  * A list of episodes the page can show.
  */
-export type PodcastsWhich = "new" | { "show": string } | { "search": string };
+export type PodcastsWhich = "new" | "downloads" | { "show": string } | { "search": string };

@@ -1,16 +1,38 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AppCall } from "../../gen/apps/AppCall";
+import type { PodcastsDownload } from "../../gen/apps/PodcastsDownload";
 import type { PodcastsEpisode } from "../../gen/apps/PodcastsEpisode";
 import type { PodcastsListReply } from "../../gen/apps/PodcastsListReply";
 import type { PodcastsPlayer } from "../../gen/apps/PodcastsPlayer";
 import type { PodcastsView } from "../../gen/apps/PodcastsView";
 import type { PodcastsWhich } from "../../gen/apps/PodcastsWhich";
 import { appCall } from "@plutos/app/appbridge";
+import { fmtSize } from "../files/words";
 import { Art, Glyph } from "./Art";
+import { AskFirst, Getting } from "./Download";
 import { clock, day, minutes, words } from "./words";
 
 /** How many episodes are listed at first, and with each "Show more". */
 export const PAGE = 100;
+
+/** After how many days played downloads can be deleted. */
+const KEEP: [number, string][] = [
+  [1, "1 day after download"],
+  [7, "1 week after download"],
+  [30, "1 month after download"],
+  [0, "Never"],
+];
+
+const DELETE = {
+  text: "Delete this download? You can download it again while the show still has it.",
+  no: "Keep it",
+  yes: "Delete it",
+};
+const NO_PLAY = {
+  text: "This computer can't play this kind of episode. You could only copy the file to another one.",
+  no: "Don't download",
+  yes: "Download anyway",
+};
 
 /** How far someone got in an episode, or how long it is. */
 function left(e: PodcastsEpisode, at: number): string | null {
@@ -25,12 +47,16 @@ interface RowProps {
   from: string | null;
   /** New ones are marked, unless all of them are. */
   mark: boolean;
+  /** Its download, until it is here. */
+  download: PodcastsDownload | undefined;
   player: PodcastsPlayer | null;
   send(call: AppCall): void;
 }
 
-function Row({ e, from, mark, player, send }: RowProps) {
+function Row({ e, from, mark, download, player, send }: RowProps) {
   const [open, setOpen] = useState(false);
+  const [asks, setAsks] = useState(false);
+  const key = useRef<HTMLButtonElement>(null);
   const [about, setAbout] = useState<string | null>(null);
   const on = player !== null && player.show === e.show && player.episode === e.id;
   const plays = on && player.play !== "paused";
@@ -51,7 +77,17 @@ function Row({ e, from, mark, player, send }: RowProps) {
     from,
     e.published === null ? null : day(e.published),
     left(e, on ? player.position_s : e.position_s),
+    e.bytes === null ? null : `Downloaded, ${fmtSize(e.bytes)}`,
+    e.can_play ? null : "Can't be played on this computer",
   ].filter((f) => f !== null);
+
+  const get = () => send({ call: "podcasts_download", args });
+  const drop = () => send({ call: "podcasts_remove_download", args });
+  const [does, glyph, act] = download
+    ? (["Cancel the download of", "stop", drop] as const)
+    : e.bytes === null
+      ? (["Download", "get", e.can_play ? get : () => setAsks(true)] as const)
+      : (["Delete the download of", "bin", () => setAsks(true)] as const);
 
   return (
     <li class={on ? "episode on" : "episode"}>
@@ -61,7 +97,7 @@ function Row({ e, from, mark, player, send }: RowProps) {
         aria-label={`${plays ? "Pause" : "Play"} ${title}`}
         onClick={() => send(plays ? { call: "podcasts_pause" } : { call: "podcasts_play", args })}
       >
-        <Glyph pause={plays} />
+        <Glyph of={plays ? "pause" : "play"} />
       </button>
       <div class="text">
         <button type="button" class="title" aria-expanded={open} onClick={toggle}>
@@ -71,6 +107,18 @@ function Row({ e, from, mark, player, send }: RowProps) {
           {mark && e.new ? <span class="new">New</span> : null}
           {facts.join(" · ")}
         </p>
+        {download ? <Getting d={download} title={title} onAgain={get} /> : null}
+        {asks && glyph !== "stop" ? (
+          <AskFirst
+            name={`${does} ${title}?`}
+            {...(glyph === "bin" ? DELETE : NO_PLAY)}
+            onAnswer={(yes) => {
+              setAsks(false);
+              key.current?.focus();
+              if (yes) (glyph === "bin" ? drop : get)();
+            }}
+          />
+        ) : null}
         {open ? (
           <div class="about">
             <p dir="auto">{about === null ? "Loading…" : about === "" ? "The show says nothing about this episode." : about}</p>
@@ -84,6 +132,9 @@ function Row({ e, from, mark, player, send }: RowProps) {
           </div>
         ) : null}
       </div>
+      <button ref={key} type="button" class="key" aria-label={`${does} ${title}`} onClick={act}>
+        <Glyph of={glyph} />
+      </button>
     </li>
   );
 }
@@ -129,6 +180,9 @@ export function Episodes({ which, view, send, onShow, onUnfollow, onError }: Pro
   const named = new Map(view.shows.map((s) => [s.id, s]));
   const one = typeof which === "object" && "show" in which ? named.get(which.show) : undefined;
   const search = typeof which === "object" && "search" in which;
+  const kept = which === "downloads";
+  const downloads = new Map(view.downloads.map((d) => [`${d.show} ${d.episode}`, d]));
+  const days = view.keep_days ?? 0;
   const found = (list?.shows ?? []).flatMap((id) => named.get(id) ?? []);
   const none = list !== null && list.total === 0 && found.length === 0;
 
@@ -138,8 +192,9 @@ export function Episodes({ which, view, send, onShow, onUnfollow, onError }: Pro
         {one ? <Art show={one} name={one.name} /> : null}
         <div class="text">
           <h2 id="main-title" tabIndex={-1} dir="auto">
-            {one?.name ?? (search ? "Found" : "New episodes")}
+            {one?.name ?? (search ? "Found" : kept ? "Downloads" : "New episodes")}
           </h2>
+          {kept && view.space > 0 ? <p class="facts">{fmtSize(view.space)} on this computer</p> : null}
           {list?.about?.author ? (
             <p class="facts" dir="auto">
               {list.about.author}
@@ -156,7 +211,27 @@ export function Episodes({ which, view, send, onShow, onUnfollow, onError }: Pro
             Clear this list
           </button>
         ) : null}
+        {kept ? (
+          <label class="pick">
+            <span>Delete played ones</span>
+            <select
+              data-pap-key="podcasts.keep"
+              value={days}
+              onChange={(e) => send({ call: "podcasts_keep_days", args: { days: Number(e.currentTarget.value) || null } })}
+            >
+              {KEEP.some(([d]) => d === days) ? null : <option value={days}>{days} days after download</option>}
+              {KEEP.map(([d, after]) => (
+                <option key={d} value={d}>
+                  {after}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </header>
+      {kept && view.downloads.length > 0 ? (
+        <p class="help">Downloads go on while Podcasts is open, and pick up where they stopped when you open it again.</p>
+      ) : null}
       {list?.about?.problem ? <p class="error">{list.about.problem}</p> : null}
       {list?.about?.text ? (
         <div class="about">
@@ -188,6 +263,7 @@ export function Episodes({ which, view, send, onShow, onUnfollow, onError }: Pro
               e={e}
               from={one ? null : (named.get(e.show)?.name ?? null)}
               mark={which !== "new"}
+              download={downloads.get(`${e.show} ${e.id}`)}
               player={view.player}
               send={send}
             />
@@ -213,7 +289,9 @@ export function Episodes({ which, view, send, onShow, onUnfollow, onError }: Pro
             ? "This show has no episodes yet."
             : search
               ? "Nothing found. Try fewer or other words."
-              : "Nothing new. Choose a show to see all its episodes."}
+              : kept
+                ? "Nothing is downloaded. Use the arrow beside an episode to keep it on this computer, and listen without the internet."
+                : "Nothing new. Choose a show to see all its episodes."}
       </p>
     </section>
   );
