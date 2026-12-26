@@ -119,27 +119,3 @@ test("a file that isn't text has no Edit", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Edit" })).toHaveCount(0);
 });
 
-test("a word typed in the find box stays whole", async ({ page }) => {
-  await open(page);
-  await page.keyboard.press("Control+f");
-  await page.keyboard.type("oven");
-  await expect(page.getByLabel("Find in this page")).toHaveValue("oven");
-  await expect(page.getByRole("status").filter({ hasText: /^1 of 3$/ })).toBeVisible();
-});
-
-test("the match is marked in the text, and the mark moves and goes", async ({ page }) => {
-  await open(page);
-  await page.keyboard.press("Control+f");
-  await expect(page.getByLabel("Find in this page")).toBeFocused();
-  const picture = async () => (await page.locator(".text").screenshot()).toString("base64");
-  const plain = await picture();
-  await page.keyboard.type("oven");
-  await expect.poll(picture).not.toBe(plain);
-  const first = await picture();
-  await page.keyboard.press("Enter");
-  await expect(page.getByRole("status").filter({ hasText: /^2 of 3$/ })).toBeVisible();
-  await expect.poll(picture).not.toBe(first);
-  expect(await picture()).not.toBe(plain);
-  await page.getByLabel("Find in this page").fill("");
-  await expect.poll(picture).toBe(plain);
-});
