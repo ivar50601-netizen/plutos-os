@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use pikko_app_bridge::{VideoStatus, VideoView, VideoWords};
+use pikko_app_bridge::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoStatus, VideoView, VideoWords};
 use pikko_apps_core::files::display_name;
 use pikko_apps_core::private;
 use pikko_apps_core::video::{self, Format, MAX_SUBTITLES, Places, Timeline, Trouble, Words};
@@ -369,7 +369,11 @@ impl<E: Engine> VideoCore<E> {
     }
 
     pub fn speed(&mut self, percent: u16) {
-        if !self.has_film() || !self.view.can_seek {
+        // Whoever asks, a speed outside the player's range (0 above all) is never taken.
+        if !self.has_film()
+            || !self.view.can_seek
+            || !(MIN_VIDEO_SPEED..=MAX_VIDEO_SPEED).contains(&percent)
+        {
             return;
         }
         self.view.speed = percent;
@@ -863,6 +867,12 @@ mod tests {
                 "volume 40 false"
             ]
         );
+        // A speed outside the range (0 above all: the timers divide by it) is never taken.
+        for wrong in [0, MIN_VIDEO_SPEED - 1, MAX_VIDEO_SPEED + 1] {
+            d.core.speed(wrong);
+        }
+        assert_eq!(d.core.view().speed, 150);
+        assert_eq!(d.fake.did(), Vec::<String>::new());
         d.play("other.webm");
         let v = d.core.view();
         assert_eq!(

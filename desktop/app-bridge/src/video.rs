@@ -7,8 +7,13 @@ use ts_rs::TS;
 pub const MIN_VIDEO_SPEED: u16 = 50;
 pub const MAX_VIDEO_SPEED: u16 = 200;
 
-/// The speed, in percent, that a media-controls rate (1.0 is the usual speed) asks for.
+/// The speed, in percent, that a media-controls rate (1.0 is the usual speed) asks for,
+/// kept within the player's range. `None` for a rate that is no speed at all: not a
+/// number, endless, zero or less (the player divides by its speed).
 pub fn speed_of_rate(rate: f64) -> Option<u16> {
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
     let (least, most) = (f64::from(MIN_VIDEO_SPEED), f64::from(MAX_VIDEO_SPEED));
     Some((rate * 100.0).round().clamp(least, most) as u16)
 }
