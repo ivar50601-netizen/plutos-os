@@ -7,6 +7,12 @@ use ts_rs::TS;
 pub const MIN_VIDEO_SPEED: u16 = 50;
 pub const MAX_VIDEO_SPEED: u16 = 200;
 
+/// The speed, in percent, that a media-controls rate (1.0 is the usual speed) asks for.
+pub fn speed_of_rate(rate: f64) -> Option<u16> {
+    let (least, most) = (f64::from(MIN_VIDEO_SPEED), f64::from(MAX_VIDEO_SPEED));
+    Some((rate * 100.0).round().clamp(least, most) as u16)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]

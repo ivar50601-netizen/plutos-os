@@ -119,4 +119,6 @@ pub use updates::{
     MajorUpgradeView, UpdateChannel, UpdateChannelReply, UpdateItemView, UpdateMode,
     UpdateRecordView, UpdatesReply,
 };
-pub use video::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoEvent, VideoStatus, VideoView, VideoWords};
+pub use video::{
+    MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoEvent, VideoStatus, VideoView, VideoWords, speed_of_rate,
+};

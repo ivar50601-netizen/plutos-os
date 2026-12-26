@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gtk4::glib;
 use mpris_server::{Metadata, PlaybackStatus, Player, Time, TrackId, zbus};
-use pikko_app_bridge::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoStatus, VideoView};
+use pikko_app_bridge::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoStatus, VideoView, speed_of_rate};
 
 /// What someone asks for from outside the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -84,8 +84,9 @@ async fn serve(ask: Rc<dyn Fn(Ask)>) -> zbus::Result<Player> {
     player.connect_set_volume(move |_, v| a(Ask::Volume(percent(v).clamp(0.0, 100.0) as u8)));
     let a = ask.clone();
     player.connect_set_rate(move |_, r| {
-        let (least, most) = (f64::from(MIN_VIDEO_SPEED), f64::from(MAX_VIDEO_SPEED));
-        a(Ask::Speed(percent(r).clamp(least, most) as u16));
+        if let Some(speed) = speed_of_rate(r) {
+            a(Ask::Speed(speed));
+        }
     });
     player.connect_set_fullscreen(move |_, on| ask(Ask::FullScreen(on)));
     Ok(player)
