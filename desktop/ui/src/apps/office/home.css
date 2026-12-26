@@ -1,0 +1,443 @@
+/* Office's Home: the Ask field and two shelves of tiles, each a small picture of
+   what is in the file (picture.tsx). */
+.office-home {
+  padding: 24px 40px 32px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+}
+.office-home h1 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: var(--fw-semibold);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+.office-home h1:focus {
+  outline: none;
+}
+.home-head,
+.row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.row-head {
+  min-height: 30px;
+  margin-bottom: 10px;
+}
+.row-head h2 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.soft-key {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+.soft-key:hover {
+  background: var(--chosen-fill);
+}
+
+.ask {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding-block: 8px;
+  padding-inline: 20px 10px;
+  border-radius: 26px;
+  background: var(--soft-fill);
+  color: var(--ink);
+}
+.ask-mark {
+  flex: none;
+  display: flex;
+  color: var(--quiet);
+}
+.ask input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-body);
+  outline: none;
+}
+.ask input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+.ask:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+.make {
+  flex: none;
+  min-height: 32px;
+  padding: 0 16px;
+  border-radius: 16px;
+  border: 0;
+  background: var(--brand);
+  color: var(--page);
+  font: inherit;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+.make:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.home-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  font-size: var(--fs-body);
+}
+.home-notice[data-bad="true"] {
+  background: color-mix(in srgb, var(--needs-you) 10%, var(--page));
+}
+.home-notice[hidden] {
+  display: none;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.chip {
+  min-height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--quiet);
+  font: inherit;
+  font-size: var(--fs-footnote);
+  cursor: pointer;
+}
+.chip:hover {
+  background: var(--soft-fill);
+  color: var(--ink);
+}
+.chip[aria-checked="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+[data-hc] .chip[aria-checked="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .chip[aria-checked="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* The shelves. */
+.tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 860px) {
+  .tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.tiles:empty {
+  display: none;
+}
+.tile {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.tile > span {
+  display: block;
+}
+.tile > .tile-art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 150px;
+  box-sizing: border-box;
+  padding: 8px 4px;
+  border-radius: 12px;
+  background: var(--soft-fill);
+}
+.tile:hover .tile-art {
+  background: var(--chosen-fill);
+}
+[data-hc] .tile-art {
+  outline: 1px solid var(--ink);
+  outline-offset: -1px;
+}
+.tile-name {
+  margin-top: 8px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+/* A long file name takes two lines at most; its whole name is the tile's title. */
+.recent-list .tile > .tile-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.tile-small,
+.tile-why {
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--quiet);
+}
+.tile-why {
+  text-align: center;
+  color: var(--ink);
+}
+.recent-empty {
+  margin: 0;
+  font-size: var(--fs-body);
+  color: var(--quiet);
+}
+.recent-empty[hidden] {
+  display: none;
+}
+.office-home :is(button, a):focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* The pictures. A page is white in every colour scheme, as the file is. */
+.art {
+  display: flex;
+}
+.mini {
+  --line: color-mix(in srgb, var(--ink) 24%, var(--page));
+  --dark-line: color-mix(in srgb, var(--ink) 52%, var(--page));
+  display: grid;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: var(--page);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent);
+  overflow: hidden;
+  forced-color-adjust: none;
+}
+/* Room for the reason under a page that has no picture. */
+.tile-art:has(.tile-why) .art {
+  zoom: 0.75;
+}
+.mini i,
+.mini b {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.mini-doc {
+  width: 88px;
+  height: 118px;
+  padding: 12px 11px;
+  align-content: start;
+  gap: 6px;
+}
+.mini-doc .title {
+  height: 7px;
+  background: var(--ink);
+}
+.mini-doc .heading {
+  height: 4px;
+  background: var(--dark-line);
+}
+.mini-doc .right {
+  justify-self: end;
+}
+.mini-doc .center {
+  justify-self: center;
+}
+.mini-doc .item {
+  justify-self: start;
+  margin-inline-start: 6px;
+}
+.mini-doc .gap {
+  background: none;
+}
+.mini-doc .picture {
+  height: 26px;
+}
+.mini-doc .table {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+}
+.mini-doc .table i {
+  height: 5px;
+  border-radius: 0;
+  background: none;
+}
+.mini-doc .table i + i {
+  border-top: 1px solid var(--line);
+}
+.mini-grid,
+.mini-chart {
+  width: 118px;
+  height: 100px;
+}
+.mini-grid {
+  padding: 8px;
+  grid-template-columns: repeat(4, 1fr);
+  grid-auto-rows: 4px;
+  gap: 7px 6px;
+  align-content: start;
+}
+.mini-grid i {
+  height: 4px;
+  background: none;
+}
+.mini-grid [data-cell="b"] {
+  background: var(--brand);
+}
+.mini-grid [data-cell="t"] {
+  background: var(--dark-line);
+}
+.mini-grid [data-cell="n"] {
+  background: var(--line);
+}
+.mini-grid.empty {
+  padding: 0;
+  gap: 0;
+  grid-auto-rows: 1fr;
+  align-content: stretch;
+}
+.mini-grid.empty i {
+  height: auto;
+  border: solid var(--hairline);
+  border-width: 0 1px 1px 0;
+  border-radius: 0;
+}
+.mini-chart {
+  padding: 14px;
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+.mini-chart i {
+  flex: 1;
+  background: var(--brand-on-dark);
+}
+.mini-chart i:last-child {
+  background: var(--brand);
+}
+.mini-chart svg {
+  width: 100%;
+  height: 100%;
+}
+.mini-chart .line {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mini-chart .part {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 38;
+}
+.mini-chart .part[data-part="1"] {
+  stroke: var(--brand-on-dark);
+}
+.mini-chart .part[data-part="2"] {
+  stroke: var(--dark-line);
+}
+.mini-chart .part[data-part="3"] {
+  stroke: var(--line);
+}
+/* A slide keeps its own theme's colours. */
+.mini-slide {
+  width: 126px;
+  max-width: 100%;
+  height: 72px;
+  padding: 12px 14px;
+  gap: 9px;
+  align-content: start;
+}
+.mini-slide b {
+  height: 7px;
+  background: var(--accent);
+}
+.mini-slide i {
+  background: currentColor;
+  opacity: 0.4;
+}
+.mini-slide[data-layout="Title"] {
+  align-content: center;
+}
+.mini-slide[data-layout="Section"] {
+  align-content: end;
+}
+.mini-slide .lines {
+  display: grid;
+  gap: 5px;
+  align-content: start;
+}
+.mini-slide .columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mini-slide .box {
+  height: 30px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.2;
+}
+/* Office's smallest window: a little air on both sides of the wide ones. */
+@media (max-width: 1080px) {
+  .mini-slide {
+    width: 108px;
+    height: 62px;
+    padding: 10px 12px;
+  }
+  .mini-grid,
+  .mini-chart {
+    width: 104px;
+  }
+}

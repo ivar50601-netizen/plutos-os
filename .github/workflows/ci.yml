@@ -71,7 +71,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -92,7 +92,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -105,13 +105,13 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
       # pikko-appsrc-helper links libflatpak and pikko-input-helper libxkbcommon
       # on Linux (the rig has both).
       - if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
       - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: tools/ci-run.sh cargo test --manifest-path core/Cargo.toml --workspace --locked
@@ -133,7 +133,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -146,11 +146,11 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
       - if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
       - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       # The helper's own tests, with the test seams its integration tests use.
@@ -176,7 +176,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -189,13 +189,13 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           components: clippy
       - if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libflatpak-dev libxkbcommon-dev
       - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       # The phone link with its rig seam (a file for the secret store), and agentd with its.
@@ -215,11 +215,11 @@ jobs:
       run:
         working-directory: core
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: cargo test --workspace --locked
@@ -251,7 +251,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Room on this computer (self-hosted)
@@ -276,7 +276,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -291,7 +291,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: shellcheck -s sh core/packaging/brew/*.sh core/packaging/release/*.sh core/packaging/debian/postinst core/packaging/debian/prerm core/packaging/debian/postrm
       - run: sh core/packaging/brew/bump-formula-test.sh
       - run: sh core/packaging/brew/verify-formula-test.sh
@@ -300,11 +300,15 @@ jobs:
       - run: sh core/packaging/release/phase-packages-test.sh
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq apt-utils
       - run: sh core/packaging/release/build-apt-site-test.sh
+      - run: sh core/packaging/release/debs-list-test.sh
       - run: sh core/packaging/release/phase-fetch-test.sh
       - run: sh core/packaging/release/testing-channel-test.sh
       - run: sh core/packaging/release/workflow-test.sh
       # No brown left over from the old look (tools/old-colours.allow has the exceptions).
       - run: node --test tools/old-colours.test.mjs && node tools/old-colours.mjs
+      # The shell's restart rules on a real systemd: the safe desktop only once
+      # systemd gives up on pikko-shell.service (needs root and systemd as PID 1).
+      - run: sudo bash desktop/session/tests/shell-restart.sh
 
   # The third-party notices every package ships (core/packaging/
   # THIRD-PARTY-NOTICES.txt) match the crates and npm packages locked now.
@@ -320,7 +324,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -333,11 +337,11 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
       - if: runner.environment == 'github-hosted'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: '^24.24.0'
           cache: npm
           cache-dependency-path: desktop/ui/package-lock.json
       - if: runner.environment == 'github-hosted'
@@ -362,69 +366,85 @@ jobs:
 
   # The Plutos desktop (desktop/). Pure logic on the hosts; everything that
   # links GTK, WebKit or Wayland runs in Ubuntu 26.04 containers.
+  # No job-level if: a skipped matrix job reports one check named just
+  # desktop-logic, and the merge rule needs "desktop-logic (ubuntu-24.04)".
+  # So the job always runs; when code is false (only *.md changed) it runs on
+  # GitHub's runner and skips every step (each asks for code), reporting the
+  # required name as a success.
   desktop-logic:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         # macOS in a full run only.
         os: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
     timeout-minutes: 45
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
       # job before left, its .git hooks and config included, survives).
       - name: Start from an empty workspace (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
       # commands in the rig). The rig's user writes into the checkout (the
       # generated TypeScript, the notices), so it may.
       - name: This computer's caches (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           tools/box-ci-cache.sh room 60
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
-      - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+      - if: needs.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           components: clippy, rustfmt
-      - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+      - if: needs.changes.outputs.code == 'true' && runner.environment == 'github-hosted'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
       # The pure crates: the shell's logic, the apps' and the Office editors'
       # files (no GTK, WebKit or Wayland, so they build on macOS too), apps-gen,
-      # and each framework app's backend, which desktop/apps/apps.gen.sh lists
+      # create-plutos-app, and each framework app's backend, which
+      # desktop/apps/apps.gen.sh lists
       # (without its host feature it has no GLib either). The list may be empty.
-      - run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@"'
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store -p pikko-apps-gen -p create-plutos-app "$@"'
       # The registries are generated from desktop/apps/*/app.toml and
       # committed: this fails, naming each file, when running apps-gen would
       # change one (run `npm run apps:gen` in desktop/ui and commit).
-      - run: tools/ci-run.sh cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check
-      - run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-apps-gen "$@" --all-targets -- -D warnings'
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh cargo run --manifest-path desktop/Cargo.toml --locked -p pikko-apps-gen -- --check
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash -c '. desktop/apps/apps.gen.sh || exit 1; set --; for c in $APPS_GEN_CRATES; do set -- "$@" -p "$c"; done; cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store -p pikko-apps-gen -p create-plutos-app "$@" --all-targets -- -D warnings'
       # Every workspace is rustfmt-clean (formatting only; once, on Linux).
-      - if: matrix.os == 'ubuntu-24.04'
-        run: tools/ci-run.sh bash -c 'for w in core desktop os; do cargo fmt --manifest-path "$w/Cargo.toml" --all --check; done'
+      # Each is checked, and a diff in any of them fails the step (a bare loop
+      # kept only the last one's exit code, so core's and desktop's were lost).
+      - if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-24.04'
+        run: tools/ci-run.sh bash -c 'bad=""; for w in core desktop os; do cargo fmt --manifest-path "$w/Cargo.toml" --all --check || bad="$bad $w"; done; if [ -n "$bad" ]; then echo "rustfmt found a diff in$bad (run cargo fmt there)" >&2; exit 1; fi'
       # pikko-bridge: tests, clippy and the generated TypeScript check.
-      - run: tools/ci-run.sh bash desktop/bridge/run-tests.sh
+      - if: needs.changes.outputs.code == 'true'
+        run: tools/ci-run.sh bash desktop/bridge/run-tests.sh
+      # The rig tests' runner (no Docker, no display): deadlines, stray
+      # processes, an app's own tests, and the no-name form desktop-session uses.
+      - if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-24.04'
+        run: tools/ci-run.sh bash desktop/docker/app-tests/run-selftest.sh
       # The rig has no git, so run-tests.sh skipped its committed-copy check there.
       # The framework apps' backends write theirs into desktop/apps/<name>/ui/gen
       # when their tests run (above).
       - name: The bridge's and the apps' TypeScript is committed (self-hosted)
-        if: runner.environment == 'self-hosted'
+        if: needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           git diff --exit-code -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**' || { echo "run desktop/bridge/run-tests.sh and the apps' backend tests, and commit desktop/ui/src/gen and desktop/apps/*/ui/gen" >&2; exit 1; }
           untracked="$(git ls-files --others --exclude-standard -- desktop/ui/src/gen ':(glob)desktop/apps/*/ui/gen/**')"
           [ -z "$untracked" ] || { echo "not committed: $untracked" >&2; exit 1; }
       - name: Give back the checkout, mark the caches used (self-hosted)
-        if: always() && runner.environment == 'self-hosted'
+        if: always() && needs.changes.outputs.code == 'true' && runner.environment == 'self-hosted'
         run: |
           docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db chown -R "$(id -u):$(id -g)" /w
           tools/box-ci-cache.sh stamp
@@ -446,7 +466,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: This computer's caches (self-hosted)
@@ -471,13 +491,13 @@ jobs:
           tag: pikko-rig
           label: org.pikkoos.rig.dockerfile
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
           restore-keys: npm-${{ runner.arch }}-
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rig-cache
           key: rig-lint-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
@@ -521,7 +541,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: This computer's caches (self-hosted)
@@ -541,7 +561,7 @@ jobs:
           tag: pikko-ui
           label: org.pikkoos.ui.dockerfile
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
@@ -562,7 +582,7 @@ jobs:
           tools/box-ci-cache.sh stamp
           tools/box-ci-cache.sh report
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-ui-test-results
           path: desktop/ui/test-results
@@ -586,7 +606,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: This computer's caches (self-hosted)
@@ -626,13 +646,13 @@ jobs:
           tag: pikko-rig
           label: org.pikkoos.rig.dockerfile
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
           restore-keys: npm-${{ runner.arch }}-
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rig-cache
           key: rig-session-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
@@ -683,7 +703,7 @@ jobs:
             { echo '### pikko-mem (release, rig)'; echo; cat test-artifacts/rig/memory.txt; } >>"$GITHUB_STEP_SUMMARY"
           fi
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-session-output
           path: test-artifacts/rig
@@ -715,7 +735,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Room on this computer (self-hosted)
@@ -735,7 +755,7 @@ jobs:
       # Testers install from artifacts: every full run (a push to a release/**
       # or integration-* branch) uploads its packages; take them from the
       # release branch's latest green run.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pikko-desktop-${{ matrix.arch }}
           path: debs/*.deb
@@ -773,7 +793,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Room on this computer (self-hosted)
@@ -782,14 +802,6 @@ jobs:
       # On our runners: sccache, its cache kept on that computer, and 6 compile
       # jobs at a time, as the computer is shared (see the Dockerfile).
       - run: docker build --build-arg PIKKO_SCCACHE=${{ runner.environment == 'self-hosted' && '1' || '' }} --build-arg PIKKO_CARGO_JOBS=${{ runner.environment == 'self-hosted' && '6' || '' }} -f desktop/docker/apps-package.Dockerfile -t "$PKG_IMAGE" .
-      # Plutos Browser's AppArmor profile, live (ADR-0037): installing pikko-apps
-      # loads it only where AppArmor is on, and with it WebKit's sandbox starts
-      # under Ubuntu's user-namespace limit. It loads a profile into the running
-      # kernel, so it runs on GitHub's throwaway runners only, never on ours.
-      # Before the package test, so a failure there never skips it.
-      - name: The browser's AppArmor profile, live (GitHub's runners)
-        if: runner.environment == 'github-hosted'
-        run: bash desktop/docker/browser-apparmor-test.sh
       - name: The package test (15 minutes at most)
         env:
           LIMITS: ${{ runner.environment == 'self-hosted' && '--memory 9g --memory-swap 9g' || '' }}
@@ -804,6 +816,18 @@ jobs:
             docker rm -f "$NAME" >/dev/null 2>&1 || true
           fi
           exit "$status"
+      # Plutos Browser's AppArmor profile, live (ADR-0037): installing pikko-apps
+      # loads it only where AppArmor is on, and with it WebKit's sandbox starts
+      # under Ubuntu's user-namespace limit. It loads a profile into the running
+      # kernel, so it runs on GitHub's throwaway runners only, never on ours.
+      # After the package test, and even when that failed: its privileged
+      # container installs Ubuntu 26.04's apparmor, whose profiles then sit in
+      # the runner's kernel, and every container started later runs as
+      # docker-default//&unconfined, where docker-default refuses signals
+      # between the container's own processes (the package test's kill).
+      - name: The browser's AppArmor profile, live (GitHub's runners)
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        run: bash desktop/docker/browser-apparmor-test.sh
       - run: |
           mkdir -p debs
           id="$(docker create "$PKG_IMAGE")"
@@ -813,7 +837,7 @@ jobs:
       # Testers install from artifacts: every full run (a push to a release/**
       # or integration-* branch) uploads its packages; take them from the
       # release branch's latest green run.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pikko-apps-${{ matrix.arch }}
           path: debs/*.deb
@@ -849,7 +873,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: This computer's caches (self-hosted)
@@ -887,13 +911,13 @@ jobs:
           tag: pikko-rig
           label: org.pikkoos.rig.dockerfile
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ui-cache
           key: npm-${{ runner.arch }}-${{ hashFiles('desktop/ui/package-lock.json') }}
           restore-keys: npm-${{ runner.arch }}-
       - if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/rig-cache
           key: rig-labwc-${{ runner.arch }}-${{ hashFiles('desktop/Cargo.lock', 'core/Cargo.lock', 'desktop/docker/rig.Dockerfile') }}-${{ github.sha }}
@@ -953,13 +977,13 @@ jobs:
           tools/box-ci-cache.sh stamp
           tools/box-ci-cache.sh report
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: os-labwc-output-${{ matrix.arch }}-${{ matrix.shard }}
           path: test-artifacts/rig
           if-no-files-found: ignore
       - if: matrix.shard == 1
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pikko-labwc-${{ matrix.arch }}
           path: debs/*.deb
@@ -979,7 +1003,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: os/pikko-labwc/check-upstream.sh
 
   # Office fidelity gate (Task 37): every exporter output over the 30-sample
@@ -1001,7 +1025,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -1014,9 +1038,9 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
       - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       # Copied out of the target folder, which is a Docker volume on our runners.
@@ -1033,7 +1057,7 @@ jobs:
       # Fails unless the run printed FIDELITY OK 60/60 (30 office files + 30 PDFs).
       - name: Fidelity gate
         run: sh core/fidelity/gate.sh fidelity.log 60
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: fidelity-report
@@ -1068,7 +1092,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Room on this computer (self-hosted)
@@ -1100,7 +1124,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # This runner's rig image and cache volumes (tools/ci-run.sh runs the
@@ -1113,9 +1137,9 @@ jobs:
           tools/box-ci-cache.sh env >> "$GITHUB_ENV"
           chmod -R a+rwX .
       - if: runner.environment == 'github-hosted'
-        uses: dtolnay/rust-toolchain@1.93.1
+        uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
       - if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core
       - run: tools/ci-run.sh cargo test --manifest-path core/Cargo.toml --locked -p pap-schema -p pap-tree -p pap-page -p pap-accesskit -p pap-conformance
@@ -1151,7 +1175,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: ${{ runner.temp }}
         run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/w" ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db find /w -mindepth 1 -delete
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Room on this computer (self-hosted)
@@ -1233,7 +1257,7 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - env:

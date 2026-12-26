@@ -3,9 +3,10 @@
 
 use libflatpak::prelude::*;
 use libflatpak::{Installation, RefKind, Remote, Transaction, TransactionOperationType, gio, glib};
+use pikko_appsrc::details::parse_details;
 use pikko_appsrc::{
-    AppEntry, AppRef, InstallPlan, InstalledApp, Metadata, Progress, Source, SourceBackend,
-    SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
+    AppEntry, AppRef, Details, InstallPlan, InstalledApp, Metadata, Progress, Source,
+    SourceBackend, SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
 };
 use std::cell::Cell;
 use std::io::Read;
@@ -157,13 +158,16 @@ fn each_component(mut r: impl Read, mut f: impl FnMut(&str)) -> std::io::Result<
 }
 
 fn read_catalogue(c: &Catalogue, mut each: impl FnMut(Vec<AppEntry>)) -> Result<(), SourceError> {
+    read_components(c, |chunk| {
+        each(parse_appstream(chunk, &c.icon_dir, Source::Flatpak))
+    })
+}
+
+fn read_components(c: &Catalogue, each: impl FnMut(&str)) -> Result<(), SourceError> {
     let file =
         std::fs::File::open(&c.xml_gz).map_err(|_| SourceError::Unavailable(Source::Flatpak))?;
     let gz = flate2::read::GzDecoder::new(std::io::BufReader::new(file));
-    each_component(gz, |chunk| {
-        each(parse_appstream(chunk, &c.icon_dir, Source::Flatpak))
-    })
-    .map_err(|_| SourceError::Unavailable(Source::Flatpak))
+    each_component(gz, each).map_err(|_| SourceError::Unavailable(Source::Flatpak))
 }
 
 fn app_name(inst: &Installation, id: &str) -> String {
@@ -217,6 +221,28 @@ impl SourceBackend for FlatpakBackend {
             }
         })?;
         Ok(search(&keep, query, limit).into_iter().cloned().collect())
+    }
+
+    fn details(&self, ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        let inst = installation()?;
+        if catalogue(&inst).is_none() {
+            self.refresh()?;
+        }
+        let c = catalogue(&inst).ok_or(SourceError::Unavailable(Source::Flatpak))?;
+        let mut found: Vec<Option<Details>> = vec![None; ids.len()];
+        read_components(&c, |chunk| {
+            // a cheap text check first: only components that may be wanted are parsed
+            if !ids.iter().any(|id| chunk.contains(id.as_str())) {
+                return;
+            }
+            let Some(d) = parse_details(chunk, &c.icon_dir, Source::Flatpak) else {
+                return;
+            };
+            if let Some(i) = ids.iter().position(|id| *id == d.entry.app.id) {
+                found[i].get_or_insert(d);
+            }
+        })?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     fn plan(&self, app: &AppRef) -> Result<InstallPlan, SourceError> {

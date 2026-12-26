@@ -9,9 +9,13 @@
 //! PackageKit's `pk-enum.h` (read from libpackagekit-glib2-dev on Ubuntu 26.04).
 
 use futures_util::StreamExt;
+use pikko_appsrc::details::{
+    NOTE_BLOCKS_MAX, PICTURES_MAX, Picture, PictureFile, Release, blocks_from_markup, newest,
+    parse_details, tidy,
+};
 use pikko_appsrc::{
-    AppEntry, AppRef, InstallPlan, InstalledApp, Metadata, Progress, Source, SourceBackend,
-    SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
+    AppEntry, AppRef, Details, InstallPlan, InstalledApp, Metadata, Progress, Source,
+    SourceBackend, SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
 };
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -373,13 +377,8 @@ where
 // ---------------------------------------------------------------------------------------
 // The AppStream catalogue
 
-#[derive(Default)]
-struct Catalogue {
-    /// package name -> its desktop-application component
-    apps: HashMap<String, AppEntry>,
-    /// any catalogue file exists at all
-    has_data: bool,
-}
+/// Package name -> its desktop-application component.
+type Catalogue = HashMap<String, AppEntry>;
 
 fn files_in(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else {
@@ -548,50 +547,165 @@ fn icon_for(v: &serde_yaml_ng::Value, origin: &str, cfg: &Config) -> Option<Path
     }))
 }
 
-/// Reads the catalogue for the wanted package names (`None` = every app).
-fn load_catalogue(cfg: &Config, wanted: Option<&HashSet<String>>) -> Catalogue {
-    let mut cat = Catalogue::default();
+/// One listing's text, as it is in a catalogue file.
+enum Listing<'a> {
+    Dep11 {
+        doc: &'a str,
+        origin: &'a str,
+        /// Where the file says its pictures are.
+        media: &'a str,
+    },
+    Xml {
+        chunk: &'a str,
+        icon_dir: &'a Path,
+    },
+}
+
+/// Calls `f` with every listing in the catalogue files; says whether there are any files.
+fn each_listing(cfg: &Config, mut f: impl FnMut(Listing)) -> bool {
+    let mut has_data = false;
     for root in &cfg.catalogue_roots {
         for file in files_in(
             &root.join("yaml"),
             &[".yml", ".yaml", ".yml.gz", ".yaml.gz"],
         ) {
-            cat.has_data = true;
+            has_data = true;
             let Some(r) = open_text(&file) else { continue };
             let mut origin = String::new();
+            let mut media = String::new();
             each_document(r, |doc| {
                 if doc.lines().any(|l| l.starts_with("File: DEP-11")) {
-                    origin = doc
-                        .lines()
-                        .find_map(|l| l.strip_prefix("Origin:"))
-                        .map(|o| o.trim().trim_matches(['\'', '"']).to_string())
-                        .unwrap_or_default();
+                    let value = |key: &str| {
+                        doc.lines()
+                            .find_map(|l| l.strip_prefix(key))
+                            .map(|o| o.trim().trim_matches(['\'', '"']).to_string())
+                            .unwrap_or_default()
+                    };
+                    origin = value("Origin:");
+                    media = value("MediaBaseUrl:");
                     return;
                 }
-                // a cheap text check first: only wanted documents are parsed as YAML
-                let Some(pkg) = pkg_line(doc) else { return };
-                if wanted.is_some_and(|w| !w.contains(pkg)) || cat.apps.contains_key(pkg) {
-                    return;
-                }
-                if let Some(e) = entry_from_dep11(doc, &origin, cfg) {
-                    cat.apps.insert(e.app.id.clone(), e);
-                }
+                f(Listing::Dep11 {
+                    doc,
+                    origin: &origin,
+                    media: &media,
+                });
             });
         }
         for file in files_in(&root.join("xml"), &[".xml", ".xml.gz"]) {
-            cat.has_data = true;
+            has_data = true;
             let Some(r) = open_text(&file) else { continue };
             let icon_dir = root.join("icons").join("64x64");
             each_component(r, |chunk| {
-                for e in parse_appstream(chunk, &icon_dir, Source::Apt) {
-                    if wanted.is_none_or(|w| w.contains(&e.app.id)) {
-                        cat.apps.entry(e.app.id.clone()).or_insert(e);
-                    }
-                }
+                f(Listing::Xml {
+                    chunk,
+                    icon_dir: &icon_dir,
+                });
             });
         }
     }
-    cat
+    has_data
+}
+
+/// Reads the catalogue for the wanted package names (`None` = every app).
+fn load_catalogue(cfg: &Config, wanted: Option<&HashSet<String>>) -> Catalogue {
+    let mut apps = Catalogue::new();
+    each_listing(cfg, |l| match l {
+        Listing::Dep11 { doc, origin, .. } => {
+            // a cheap text check first: only wanted documents are parsed as YAML
+            let Some(pkg) = pkg_line(doc) else { return };
+            if wanted.is_some_and(|w| !w.contains(pkg)) || apps.contains_key(pkg) {
+                return;
+            }
+            if let Some(e) = entry_from_dep11(doc, origin, cfg) {
+                apps.insert(e.app.id.clone(), e);
+            }
+        }
+        Listing::Xml { chunk, icon_dir } => {
+            for e in parse_appstream(chunk, icon_dir, Source::Apt) {
+                if wanted.is_none_or(|w| w.contains(&e.app.id)) {
+                    apps.entry(e.app.id.clone()).or_insert(e);
+                }
+            }
+        }
+    });
+    apps
+}
+
+/// A DEP-11 document as an app's page: `entry_from_dep11` and the longer texts.
+fn details_from_dep11(doc: &str, origin: &str, media: &str, cfg: &Config) -> Option<Details> {
+    let mut d = Details::new(entry_from_dep11(doc, origin, cfg)?);
+    let v: serde_yaml_ng::Value = serde_yaml_ng::from_str(doc).ok()?;
+    let blocks = |v: Option<&serde_yaml_ng::Value>| {
+        v.and_then(locale_text)
+            .map(|t| blocks_from_markup(&t))
+            .unwrap_or_default()
+    };
+    let list = |v: &serde_yaml_ng::Value, key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_sequence())
+            .cloned()
+            .unwrap_or_default()
+    };
+    d.description = blocks(v.get("Description"));
+    d.entry.publisher = v
+        .get("Developer")
+        .and_then(|x| x.get("name"))
+        .or_else(|| v.get("DeveloperName"))
+        .and_then(locale_text)
+        .map(|n| tidy(&n, 100));
+    d.license = v
+        .get("ProjectLicense")
+        .and_then(|l| l.as_str())
+        .map(|l| tidy(l, 200));
+    let releases = list(&v, "Releases");
+    d.releases = newest(
+        releases
+            .iter()
+            .filter_map(|r| {
+                let mut notes = blocks(r.get("description"));
+                notes.truncate(NOTE_BLOCKS_MAX);
+                Some(Release {
+                    version: tidy(r.get("version")?.as_str()?, 60),
+                    date_unix: r.get("unix-timestamp").and_then(|t| t.as_i64()),
+                    notes,
+                })
+            })
+            .collect(),
+    );
+    let file = |i: &serde_yaml_ng::Value| {
+        let at = i.get("url")?.as_str()?;
+        Some(PictureFile {
+            url: if at.starts_with("https://") {
+                at.to_string()
+            } else {
+                format!("{}/{at}", media.trim_end_matches('/'))
+            },
+            width: i.get("width").and_then(|w| w.as_u64()).unwrap_or(0) as u32,
+        })
+    };
+    for s in list(&v, "Screenshots").iter().take(PICTURES_MAX) {
+        let mut files: Vec<PictureFile> = list(s, "thumbnails")
+            .iter()
+            .filter_map(file)
+            .take(12)
+            .collect();
+        files.extend(s.get("source-image").and_then(file));
+        if files.is_empty() {
+            continue;
+        }
+        let caption = s.get("caption").and_then(locale_text).unwrap_or_default();
+        let p = Picture {
+            caption: tidy(&caption, 200),
+            files,
+        };
+        if s.get("default").and_then(|x| x.as_bool()) == Some(true) {
+            d.pictures.insert(0, p);
+        } else {
+            d.pictures.push(p);
+        }
+    }
+    Some(d)
 }
 
 fn has_catalogue_files(cfg: &Config) -> bool {
@@ -680,6 +794,36 @@ impl SourceBackend for PackageKitBackend {
         Source::Apt
     }
 
+    /// From the catalogue files alone: PackageKit isn't asked.
+    fn details(&self, ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        let mut found: Vec<Option<Details>> = vec![None; ids.len()];
+        let has_data = each_listing(&self.cfg, |l| {
+            let d = match l {
+                Listing::Dep11 { doc, origin, media } => {
+                    if !pkg_line(doc).is_some_and(|p| ids.iter().any(|id| id == p)) {
+                        return;
+                    }
+                    details_from_dep11(doc, origin, media, &self.cfg)
+                }
+                Listing::Xml { chunk, icon_dir } => {
+                    if !ids.iter().any(|id| chunk.contains(id.as_str())) {
+                        return;
+                    }
+                    parse_details(chunk, icon_dir, Source::Apt)
+                }
+            };
+            if let Some(d) = d
+                && let Some(i) = ids.iter().position(|id| *id == d.entry.app.id)
+            {
+                found[i].get_or_insert(d);
+            }
+        });
+        if !has_data {
+            return Err(unavailable());
+        }
+        Ok(found.into_iter().flatten().collect())
+    }
+
     /// PackageKit refreshes its own package lists on a timer, and a manual refresh would
     /// open a password window. All this checks is that PackageKit is there.
     fn refresh(&self) -> Result<(), SourceError> {
@@ -725,7 +869,7 @@ impl SourceBackend for PackageKitBackend {
             let mut entries: Vec<(AppEntry, String)> = Vec::new();
             for p in &found {
                 let entry = if with_appstream {
-                    cat.apps.get(p.name()).cloned()
+                    cat.get(p.name()).cloned()
                 } else {
                     AppRef::parse(Source::Apt, p.name())
                         .ok()
@@ -773,12 +917,7 @@ impl SourceBackend for PackageKitBackend {
             if with_appstream {
                 let wanted: HashSet<String> = [name.clone()].into();
                 let cat = load_catalogue(&self.cfg, Some(&wanted));
-                display = cat
-                    .apps
-                    .get(&name)
-                    .ok_or(SourceError::NotFound)?
-                    .name
-                    .clone();
+                display = cat.get(&name).ok_or(SourceError::NotFound)?.name.clone();
             }
             let download_size = simulated_download(&conn, &name).await?;
             Ok(InstallPlan {
@@ -861,7 +1000,7 @@ impl SourceBackend for PackageKitBackend {
                     continue;
                 };
                 if with_appstream {
-                    if let Some(e) = cat.apps.get(p.name()) {
+                    if let Some(e) = cat.get(p.name()) {
                         list.push(InstalledApp {
                             app,
                             name: e.name.clone(),

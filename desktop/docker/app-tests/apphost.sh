@@ -46,7 +46,10 @@ app_build() {
     echo "app_build: the UI build at $PIKKO_UI_DIST has no test app; run desktop/docker/ui-run.sh npm run build:test" >&2
     return 1
   fi
-  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-app-host --features test-hooks
+  if ! cargo build -q --manifest-path desktop/Cargo.toml -p pikko-app-host --features test-hooks; then
+    echo "app_build: pikko-app-host did not build (see cargo's error above)" >&2
+    return 1
+  fi
   APP_BIN="$PWD/desktop/target/debug/pikko-app"
 }
 

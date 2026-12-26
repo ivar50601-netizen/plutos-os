@@ -12,6 +12,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
@@ -20,11 +21,16 @@ use crate::call::{App, DynApp, erase};
 use crate::ctx::{AppCtx, Host};
 use crate::route::{MAX_CALL_BYTES, Target, route};
 
+/// How long one call may wait before the test fails, unless
+/// [`Harness::with_time_limit`] says otherwise.
+const CALL_LIMIT: Duration = Duration::from_secs(30);
+
 pub struct Harness {
     app: Box<dyn DynApp>,
     owns: &'static [&'static str],
     ctx: AppCtx,
     events: Rc<Events>,
+    limit: Duration,
 }
 
 #[derive(Default)]
@@ -45,7 +51,14 @@ impl Harness {
             owns,
             ctx: AppCtx::new(1, events.clone()),
             events,
+            limit: CALL_LIMIT,
         }
+    }
+
+    /// The same harness, giving each call at most `limit` (30 seconds unless
+    /// set).
+    pub fn with_time_limit(self, limit: Duration) -> Harness {
+        Harness { limit, ..self }
     }
 
     /// Sends one raw message as the page would and returns the reply as the
@@ -55,6 +68,12 @@ impl Harness {
     /// `app_ready` is answered `{"state": null}` after the app's
     /// `starting`; any other shared call is answered null, unchecked (the
     /// host's own decoder is not here).
+    ///
+    /// # Panics
+    ///
+    /// When the app's answer isn't ready within the limit: it waits for
+    /// something that isn't running here, such as a GLib main loop. (Code
+    /// that blocks the thread, instead of awaiting, can't be stopped.)
     pub fn call(&self, raw: &str) -> Value {
         let routed = match route(raw, self.owns) {
             Ok(r) => r,
@@ -72,7 +91,12 @@ impl Harness {
                 }
             }
             Target::Own { ns, body } => match self.app.call(ns, &body, &self.ctx) {
-                Ok(running) => block_on(running),
+                Ok(running) => block_on(running, self.limit).unwrap_or_else(|| {
+                    panic!(
+                        "{} had no answer after {:?}: it waits for something that isn't running in this test",
+                        body["call"], self.limit
+                    )
+                }),
                 Err(e) => Err(e.words()),
             },
         };
@@ -112,14 +136,19 @@ impl Wake for NoWake {
     fn wake(self: Arc<Self>) {}
 }
 
-/// Runs `f` to the end on this thread, polling until it is ready.
-fn block_on<F: Future>(f: F) -> F::Output {
+/// Runs `f` to the end on this thread, polling until it is ready; `None`
+/// when it isn't within `limit`.
+fn block_on<F: Future>(f: F, limit: Duration) -> Option<F::Output> {
     let waker = Waker::from(Arc::new(NoWake));
     let mut cx = Context::from_waker(&waker);
     let mut f = pin!(f);
+    let started = Instant::now();
     loop {
         if let Poll::Ready(out) = f.as_mut().poll(&mut cx) {
-            return out;
+            return Some(out);
+        }
+        if started.elapsed() >= limit {
+            return None;
         }
         std::thread::yield_now();
     }

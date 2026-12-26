@@ -4,7 +4,9 @@
 
 use crate::{CT_CORE, ExportError, Package, core_props, esc, root_rels};
 use pikko_calc::{Engine, Value};
-use pikko_doc::{CellEntry, Chart, ChartKind, NumFmt, Sheet, Workbook, normalize_formula};
+use pikko_doc::{
+    CellEntry, Chart, ChartKind, NumFmt, Sheet, Workbook, normalize_formula, settle_charts,
+};
 use std::collections::{BTreeMap, HashMap};
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -449,13 +451,15 @@ xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"{REL
     )
 }
 
-fn drawing_xml(charts: &[&Chart]) -> String {
+fn drawing_xml(charts: &[Chart]) -> String {
     let mut s = String::from(
         "<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" \
 xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">",
     );
     for (i, ch) in charts.iter().enumerate() {
-        let (row, col) = ch.anchor;
+        // The cells it covers on the grid in Sheets.
+        let at = ch.spot();
+        let (row, col) = (at.row, at.col);
         s.push_str(&format!(
             "<xdr:twoCellAnchor><xdr:from><xdr:col>{col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>\
 <xdr:to><xdr:col>{}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>\
@@ -464,8 +468,8 @@ xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">",
 <a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\">\
 <c:chart xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\" xmlns:r=\"{REL_NS}\" r:id=\"rId{}\"/>\
 </a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
-            col.saturating_add(8),
-            row.saturating_add(15),
+            col + at.cols,
+            row + at.rows,
             i + 2,
             i + 1,
             i + 1
@@ -541,7 +545,8 @@ pub(crate) fn write(w: &Workbook, today_days: i32) -> Result<Vec<u8>, ExportErro
     let mut drawing_no = 0usize;
 
     for (si, sh) in w.sheets.iter().enumerate() {
-        let charts: Vec<&Chart> = sh.charts.iter().collect();
+        let mut charts = sh.charts.clone();
+        settle_charts(&sh.cells, &mut charts);
         let sheet = sheet_xml(si, sh, &engine, &mut strings, &styles, !charts.is_empty());
         parts.push((format!("xl/worksheets/sheet{}.xml", si + 1), sheet));
         overrides.push_str(&format!(

@@ -12,14 +12,15 @@ import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "@plutos/app";
 import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, splitChunks } from "../docs/upload";
-import { OnlyOfficeButton } from "../office/OnlyOffice";
+import { BarIcon, type BarItem, BarKey, BarLine, BarPick, EditorBar } from "../office/EditorBar";
+import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens, useSettle } from "@plutos/app/frame/pap";
 import { word } from "../office/words";
 import { Editor } from "./Editor";
 import { Present } from "./Present";
 import { Presenter } from "./Presenter";
 import "./slides.css";
-import { blankSlide, type Deck, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
+import { blankSlide, type Deck, type Layout, LAYOUT_LABEL, LAYOUTS, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
 
 const MAX_UNDO = 100;
 const TOO_BIG = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
@@ -550,20 +551,32 @@ function Slides({ app }: { app: AppApi }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const onlyOffice = useOnlyOffice({
+    run: (step) => appCall({ call: "slides_edit_in_only_office", args: { step } }),
+    beforeOpen: async () => {
+      // The copy is made from the saved file, so save first.
+      if (!cur.current.hasFile || cur.current.dirty) return save();
+      return true;
+    },
+    disabled: busy || !deck,
+    onNotice: (text, bad) => setNotice({ text, bad }),
+    words,
+  });
+
   // Nothing to show yet, or what was opened couldn't be.
   if (!deck && !notice) return <div class="slides" aria-busy="true" />;
+  const files: BarItem[] = [
+    { label: "New", run: () => void newDeck() },
+    { label: "Open", run: () => void openDeck() },
+  ];
+  const exports: BarItem[] = [
+    { label: word("exportPowerPoint"), papKey: "export", run: () => void doExport("pptx") },
+    { label: word("exportPdf"), papKey: "export.pdf", run: () => void doExport("pdf") },
+  ];
   if (!deck) {
     return (
       <div class="slides">
-        <div class="slides-toolbar" role="toolbar" aria-label="Deck">
-          <span class="name">{name}</span>
-          <button type="button" class="slides-key" onClick={() => void newDeck()}>
-            New
-          </button>
-          <button type="button" class="slides-key" onClick={() => void openDeck()}>
-            Open
-          </button>
-        </div>
+        <EditorBar label="Deck" name={name} exports={exports} more={files} onSave={() => undefined} off onLeave={() => undefined} />
         <div class="notice" role="alert" data-bad="true">
           {notice?.text} Open a deck, or make a new one.
         </div>
@@ -579,73 +592,67 @@ function Slides({ app }: { app: AppApi }) {
     );
   }
 
+  const slide = deck.slides[index];
+  const editSlide = (patch: Partial<Slide>) => change({ ...deck, slides: deck.slides.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
+  const status = opening ? "Opening…" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New deck";
+
   return (
     <div class="slides">
-      <div class="slides-toolbar" role="toolbar" aria-label="Deck">
-        <span class="name">
-          {opening ? "Opening…" : `${name}${dirty ? " (not saved)" : ""}`}
-        </span>
-        <button type="button" class="slides-key" onClick={() => void newDeck()}>
-          New
-        </button>
-        <button type="button" class="slides-key" onClick={() => void openDeck()}>
-          Open
-        </button>
-        <button type="button" class="slides-go" data-pap-key="save" onClick={() => void save()} disabled={busy}>
-          {word("save")}
-        </button>
-        <label>
-          <span class="visually-hidden">Theme</span>
-          <select
-            aria-label="Theme"
-            value={deck.theme}
-            disabled={opening}
-            onChange={(e) => change({ ...deck, theme: e.currentTarget.value as Theme })}
-          >
-            {THEMES.map((t) => (
-              <option key={t} value={t}>
-                {THEME_LABEL[t]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" class="slides-key" onClick={() => void fromDocument()} disabled={make !== null}>
-          From a document
-        </button>
-        <button type="button" class="slides-key" data-pap-key="export" onClick={() => void doExport("pptx")} disabled={busy}>
-          {word("exportPowerPoint")}
-        </button>
-        <button type="button" class="slides-key" data-pap-key="export.pdf" onClick={() => void doExport("pdf")} disabled={busy}>
-          {word("exportPdf")}
-        </button>
-        <OnlyOfficeButton
-          run={(step) => appCall({ call: "slides_edit_in_only_office", args: { step } })}
-          beforeOpen={async () => {
-            // The copy is made from the saved file, so save first.
-            if (!cur.current.hasFile || cur.current.dirty) {
-              if (!(await save())) return false;
-            }
-            return true;
-          }}
-          buttonClass="slides-key"
-          disabled={busy}
-          onNotice={(text, bad) => setNotice({ text, bad })}
-          words={words}
+      <EditorBar
+        label="Deck"
+        name={name}
+        exports={exports}
+        more={[
+          ...files,
+          ...(make === null ? [{ label: "From a document", run: () => void fromDocument() }] : []),
+          ...onlyOffice.items,
+          { label: "Present from here", separatorBefore: true, run: () => void present(index) },
+        ]}
+        onSave={() => void save()}
+        off={busy}
+        onLeave={() => document.querySelector<HTMLElement>('.sorter-item[aria-current="true"]')?.focus()}
+      >
+        <BarKey label={word("undo")} papKey="undo" off={opening || undo.current.length === 0} onPress={() => stepHistory(undo.current, redo.current)}>
+          <BarIcon name="undo" />
+        </BarKey>
+        <BarKey label={word("redo")} papKey="redo" off={opening || redo.current.length === 0} onPress={() => stepHistory(redo.current, undo.current)}>
+          <BarIcon name="redo" />
+        </BarKey>
+        <BarLine />
+        {/* Only this layout has a place for a picture. */}
+        {slide?.layout === "Picture" && (
+          <BarKey label={slide.image ? "Change picture" : "Add a picture"} off={opening} onPress={() => void addPicture()}>
+            <BarIcon name="picture" />
+          </BarKey>
+        )}
+        <BarPick
+          label="Layout"
+          value={slide?.layout ?? "Title"}
+          options={LAYOUTS.map((l) => ({ value: l, label: LAYOUT_LABEL[l] }))}
+          disabled={opening || !slide}
+          onPick={(v) => editSlide({ layout: v as Layout })}
         />
-        <button type="button" class="slides-key" onClick={() => void present(index)}>
-          Present from here
-        </button>
-        <button type="button" class="slides-key" onClick={() => void present(0)}>
+        <BarPick
+          label="Theme"
+          value={deck.theme}
+          options={THEMES.map((t) => ({ value: t, label: THEME_LABEL[t] }))}
+          disabled={opening}
+          onPick={(v) => change({ ...deck, theme: v as Theme })}
+        />
+        <BarLine />
+        <BarKey label="Present" words onPress={() => void present(0)}>
+          <BarIcon name="play" />
           Present
-        </button>
-      </div>
+        </BarKey>
+      </EditorBar>
+      {onlyOffice.question}
       {make && (
         <div class="notice" role="status">
           {make}
         </div>
       )}
-      {notice && (
-        <div class="notice" role="status" data-bad={notice.bad ? "true" : "false"}>
+      {notice?.bad && (
+        <div class="notice" role="alert" data-bad="true">
           {notice.text}
           <button type="button" class="slides-key" onClick={() => setNotice(null)}>
             OK
@@ -667,7 +674,13 @@ function Slides({ app }: { app: AppApi }) {
         </div>
       )}
       <div class="editor-holder" inert={opening}>
-        <Editor deck={deck} index={index} change={change} select={setIndex} addPicture={() => void addPicture()} />
+        <Editor deck={deck} index={index} change={change} select={setIndex} />
+      </div>
+      <div class="edfoot">
+        <div class="edfoot-status" role="status" aria-live="polite">
+          <span class="state">{status}</span>
+          {notice && !notice.bad && <span>{notice.text}</span>}
+        </div>
       </div>
     </div>
   );

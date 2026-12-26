@@ -3,7 +3,7 @@ use std::sync::Arc;
 use pikko_agent::platform::Platform;
 use pikko_agent::tools::default_registry_for;
 use pikko_agent::undo::{CommandRunner, FakeRunner, FallbackUndo, SnapshotKind};
-use pikko_agent::{ActionPlan, Outcome, UndoStore};
+use pikko_agent::{ActionPlan, Outcome, Snapshot, UndoStore};
 use serde_json::json;
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -87,7 +87,115 @@ fn mac_parsers() {
 fn missing_tool_hints() {
     assert_eq!(Platform::Mac.missing_tool_hint("brightness"), Some(HINT));
     assert_eq!(Platform::Mac.missing_tool_hint("osascript"), None);
-    assert_eq!(Platform::Linux.missing_tool_hint("brightnessctl"), None);
+}
+
+const LINUX_BRIGHTNESS_HINT: &str = "I can't change brightness on this computer yet. Install the helper with: sudo apt install brightnessctl";
+const LINUX_VOLUME_HINT: &str = "I can't change the volume on this computer yet. Install the helper with: sudo apt install wireplumber";
+const LINUX_TEXT_HINT: &str = "I can't change the text size on this computer yet. Install the helper with: sudo apt install libglib2.0-bin";
+
+#[test]
+fn linux_missing_tool_hints_name_the_ubuntu_package() {
+    let p = Platform::Linux;
+    assert_eq!(
+        p.missing_tool_hint("brightnessctl"),
+        Some(LINUX_BRIGHTNESS_HINT)
+    );
+    assert_eq!(p.missing_tool_hint("wpctl"), Some(LINUX_VOLUME_HINT));
+    assert_eq!(p.missing_tool_hint("gsettings"), Some(LINUX_TEXT_HINT));
+    assert_eq!(p.missing_tool_hint("brightness"), None);
+    assert_eq!(p.missing_tool_hint("osascript"), None);
+}
+
+/// Every program the Linux platform runs has a hint, so no raw "couldn't
+/// start" error ever reaches the user.
+#[test]
+fn every_linux_helper_has_a_hint() {
+    let p = Platform::Linux;
+    let argvs = [
+        p.brightness_get(),
+        p.brightness_set(50),
+        p.text_scale_get(),
+        p.text_scale_set(1.0),
+        p.volume_get(),
+        p.volume_set(50),
+        p.mute_set(true),
+    ];
+    for argv in argvs {
+        let prog = &argv[0];
+        let hint = p.missing_tool_hint(prog);
+        assert!(hint.is_some(), "no hint for {prog}");
+        assert!(hint.unwrap().contains("sudo apt install "), "{prog}");
+    }
+}
+
+#[tokio::test]
+async fn linux_tools_without_their_helper_give_the_plain_hint() {
+    for (missing, tool, args, hint) in [
+        (
+            "brightnessctl",
+            "display.set_brightness",
+            json!({"percent": 40}),
+            LINUX_BRIGHTNESS_HINT,
+        ),
+        (
+            "brightnessctl",
+            "display.adjust_brightness",
+            json!({"delta": 10}),
+            LINUX_BRIGHTNESS_HINT,
+        ),
+        (
+            "wpctl",
+            "audio.set_volume",
+            json!({"percent": 40}),
+            LINUX_VOLUME_HINT,
+        ),
+        (
+            "wpctl",
+            "audio.adjust_volume",
+            json!({"delta": 10}),
+            LINUX_VOLUME_HINT,
+        ),
+        (
+            "wpctl",
+            "audio.mute",
+            json!({"on": true}),
+            LINUX_VOLUME_HINT,
+        ),
+    ] {
+        let runner = FakeRunner::new("").with_missing(missing);
+        let reg = default_registry_for(Platform::Linux, Arc::new(runner), "/tmp/pikko-x".into());
+        let t = reg.get(tool).unwrap();
+        let result = match t.plan(&args).await {
+            Ok(plan) => t.apply(&plan, &args).await,
+            Err(e) => Err(e),
+        };
+        let msg = result
+            .map(|o: Outcome| format!("{o:?}"))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(msg, hint, "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn linux_audio_undo_without_wpctl_gives_the_plain_hint() {
+    let runner: Arc<dyn CommandRunner> = Arc::new(FakeRunner::new("").with_missing("wpctl"));
+    let store = FallbackUndo::new("/tmp/none".into())
+        .with_platform(Platform::Linux)
+        .with_runner(runner);
+    let err = store.before(&plan("audio.volume")).await.unwrap_err();
+    assert_eq!(err.to_string(), LINUX_VOLUME_HINT);
+    let snap = Snapshot {
+        id: "1".into(),
+        label: "Before: x".into(),
+        created: std::time::SystemTime::now(),
+        kind: SnapshotKind::Setting {
+            key: "audio.volume".into(),
+            previous: "40 muted".into(),
+        },
+    };
+    let err = store.restore(&snap).await.unwrap_err();
+    assert_eq!(err.to_string(), LINUX_VOLUME_HINT);
 }
 
 #[tokio::test]

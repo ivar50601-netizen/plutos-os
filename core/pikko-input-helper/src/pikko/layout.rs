@@ -34,6 +34,40 @@ impl OutputInfo {
         }
     }
 
+    /// The layout entry from what `wl_output` and `zxdg_output_v1` said: the
+    /// current mode (in the screen's own pixel order, so turned a quarter it
+    /// is the other way round to the layout), the integer scale, the
+    /// transform and the logical place and size. Pixels per point are the
+    /// upright mode's width over the logical width. None until a size is
+    /// known.
+    pub fn from_wl(
+        name: &str,
+        pos: (i32, i32),
+        mode: Option<(i32, i32)>,
+        factor: i32,
+        transform: Transform,
+        logical_size: Option<(i32, i32)>,
+    ) -> Option<Self> {
+        let factor = factor.max(1);
+        let mode = mode.map(|(w, h)| if transform.swaps() { (h, w) } else { (w, h) });
+        let (lw, lh) = logical_size.or_else(|| mode.map(|(w, h)| (w / factor, h / factor)))?;
+        if lw <= 0 || lh <= 0 {
+            return None;
+        }
+        let scale = match mode {
+            Some((w, _)) if w > 0 => f64::from(w) / f64::from(lw),
+            _ => f64::from(factor),
+        };
+        Some(Self {
+            name: name.to_string(),
+            x: pos.0,
+            y: pos.1,
+            logical_w: lw,
+            logical_h: lh,
+            scale,
+        })
+    }
+
     pub fn rect(&self) -> Rect {
         Rect {
             x: f64::from(self.x),
@@ -50,6 +84,115 @@ pub struct RgbaFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// How a screen's copy is turned and flipped against what the person sees:
+/// `wl_output`'s transform, in its numbering (KB #75). A copy of a turned
+/// screen comes in the screen's own pixel order, not the way up the person
+/// sees it: the compositor draws layout pixels into it through the inverse
+/// of this transform, so this one, applied to the copy, gives the picture
+/// upright. Every picture the helper makes is upright, so layout points
+/// meet its pixels by the offset and the scale alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transform {
+    #[default]
+    Normal,
+    R90,
+    R180,
+    R270,
+    Flipped,
+    Flipped90,
+    Flipped180,
+    Flipped270,
+}
+
+impl Transform {
+    pub const ALL: [Transform; 8] = [
+        Transform::Normal,
+        Transform::R90,
+        Transform::R180,
+        Transform::R270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ];
+
+    /// From `wl_output.transform`'s number; one it doesn't define is
+    /// none (the copy is then not a picture the helper can place).
+    pub fn from_wl(v: u32) -> Option<Self> {
+        Self::ALL.get(v as usize).copied()
+    }
+
+    /// Whether width and height trade places (a quarter or three-quarter turn).
+    pub fn swaps(self) -> bool {
+        matches!(
+            self,
+            Transform::R90 | Transform::R270 | Transform::Flipped90 | Transform::Flipped270
+        )
+    }
+
+    /// The upright size of a `w` by `h` copy.
+    pub fn upright_size(self, w: u32, h: u32) -> (u32, u32) {
+        if self.swaps() { (h, w) } else { (w, h) }
+    }
+
+    /// Where box `(x, y, bw, bh)` of a `w` by `h` copy is in the upright
+    /// picture (wlroots' `wlr_box_transform` by this transform).
+    pub fn box_upright(
+        self,
+        (x, y, bw, bh): (u32, u32, u32, u32),
+        w: u32,
+        h: u32,
+    ) -> (u32, u32, u32, u32) {
+        let (ow, oh) = if self.swaps() { (bh, bw) } else { (bw, bh) };
+        // Saturating: a box that reaches past the copy is clipped, not wrapped.
+        let right = |n: u32, at: u32, size: u32| n.saturating_sub(at).saturating_sub(size);
+        let (nx, ny) = match self {
+            Transform::Normal => (x, y),
+            Transform::R90 => (right(h, y, bh), x),
+            Transform::R180 => (right(w, x, bw), right(h, y, bh)),
+            Transform::R270 => (y, right(w, x, bw)),
+            Transform::Flipped => (right(w, x, bw), y),
+            Transform::Flipped90 => (y, x),
+            Transform::Flipped180 => (x, right(h, y, bh)),
+            Transform::Flipped270 => (right(h, y, bh), right(w, x, bw)),
+        };
+        (nx, ny, ow, oh)
+    }
+
+    /// Where pixel `(x, y)` of a `w` by `h` copy is in the upright picture.
+    pub fn px_upright(self, x: u32, y: u32, w: u32, h: u32) -> (u32, u32) {
+        let (ux, uy, _, _) = self.box_upright((x, y, 1, 1), w, h);
+        (ux, uy)
+    }
+}
+
+/// `frame` (a copy in the screen's own pixel order) the way up the person
+/// sees it. A copy that isn't turned is given back as it is.
+pub fn upright(frame: RgbaFrame, t: Transform) -> RgbaFrame {
+    if t == Transform::Normal {
+        return frame;
+    }
+    let (w, h) = (frame.width, frame.height);
+    let (uw, uh) = t.upright_size(w, h);
+    let mut rgba = vec![0u8; frame.rgba.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let (ux, uy) = t.px_upright(x, y, w, h);
+            let from = (y as usize * w as usize + x as usize) * 4;
+            let to = (uy as usize * uw as usize + ux as usize) * 4;
+            rgba[to..to + 4].copy_from_slice(&frame.rgba[from..from + 4]);
+        }
+    }
+    let mut old = frame.rgba;
+    // The copy's pixels in their first order are wiped, as the copy's bytes are.
+    zeroize::Zeroize::zeroize(&mut old);
+    RgbaFrame {
+        width: uw,
+        height: uh,
+        rgba,
+    }
 }
 
 /// Every screen as a rectangle in logical points, in the order given.
@@ -505,6 +648,223 @@ mod tests {
             f.rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]),
             "a popup over the allowed window too"
         );
+    }
+
+    /// wlroots' `wlr_box_transform`, as the compositor draws layout pixels
+    /// into a screen's copy (through the inverse of the screen's
+    /// transform, `wlr_output_transform_invert`). Written out again here,
+    /// apart from [`Transform::box_upright`], to check that one against it.
+    fn wlr_box_transform(
+        t: Transform,
+        (x, y, bw, bh): (i32, i32, i32, i32),
+        w: i32,
+        h: i32,
+    ) -> (i32, i32) {
+        match t {
+            Transform::Normal => (x, y),
+            Transform::R90 => (h - y - bh, x),
+            Transform::R180 => (w - x - bw, h - y - bh),
+            Transform::R270 => (y, w - x - bw),
+            Transform::Flipped => (w - x - bw, y),
+            Transform::Flipped90 => (y, x),
+            Transform::Flipped180 => (x, h - y - bh),
+            Transform::Flipped270 => (h - y - bh, w - x - bw),
+        }
+    }
+
+    fn wlr_invert(t: Transform) -> Transform {
+        match t {
+            Transform::R90 => Transform::R270,
+            Transform::R270 => Transform::R90,
+            other => other,
+        }
+    }
+
+    /// A copy of `logical` (an upright picture) as the compositor makes it
+    /// on a screen turned by `t`.
+    fn as_copied(logical: &RgbaFrame, t: Transform) -> RgbaFrame {
+        let (lw, lh) = (logical.width, logical.height);
+        let (bw, bh) = t.upright_size(lw, lh);
+        let mut buf = solid(bw, bh, [0, 0, 0, 0]);
+        for y in 0..lh {
+            for x in 0..lw {
+                let (bx, by) = wlr_box_transform(
+                    wlr_invert(t),
+                    (x as i32, y as i32, 1, 1),
+                    lw as i32,
+                    lh as i32,
+                );
+                let i = ((y * lw + x) * 4) as usize;
+                let px = [
+                    logical.rgba[i],
+                    logical.rgba[i + 1],
+                    logical.rgba[i + 2],
+                    logical.rgba[i + 3],
+                ];
+                put(&mut buf, bx as u32, by as u32, px);
+            }
+        }
+        buf
+    }
+
+    /// A picture whose every pixel is different.
+    fn numbered(w: u32, h: u32) -> RgbaFrame {
+        let mut f = solid(w, h, [0, 0, 0, 255]);
+        for y in 0..h {
+            for x in 0..w {
+                put(&mut f, x, y, [x as u8, y as u8, 7, 255]);
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn transforms_have_the_wl_output_numbers() {
+        for (n, t) in Transform::ALL.iter().enumerate() {
+            assert_eq!(Transform::from_wl(n as u32), Some(*t));
+        }
+        assert_eq!(Transform::from_wl(8), None);
+        let swapping: Vec<bool> = Transform::ALL.iter().map(|t| t.swaps()).collect();
+        assert_eq!(
+            swapping,
+            [false, true, false, true, false, true, false, true]
+        );
+    }
+
+    /// KB #75: for each of the eight transforms, a copy of a turned screen
+    /// comes back the way up the person sees it.
+    #[test]
+    fn every_transform_turns_the_copy_upright() {
+        let logical = numbered(5, 3);
+        for t in Transform::ALL {
+            let copy = as_copied(&logical, t);
+            assert_eq!((copy.width, copy.height), t.upright_size(5, 3), "{t:?}");
+            assert_eq!(upright(copy, t), logical, "{t:?}");
+        }
+    }
+
+    #[test]
+    fn a_box_of_the_copy_lands_where_its_pixels_do() {
+        let (w, h) = (7, 4);
+        let b = (1, 2, 3, 2);
+        for t in Transform::ALL {
+            let (ux, uy, uw, uh) = t.box_upright(b, w, h);
+            assert_eq!(uw * uh, 6, "{t:?}");
+            let (pw, ph) = t.upright_size(w, h);
+            assert!(ux + uw <= pw && uy + uh <= ph, "{t:?} inside the picture");
+            for y in b.1..b.1 + b.3 {
+                for x in b.0..b.0 + b.2 {
+                    let (px, py) = t.px_upright(x, y, w, h);
+                    assert!(
+                        (ux..ux + uw).contains(&px) && (uy..uy + uh).contains(&py),
+                        "{t:?}: pixel {x},{y} went to {px},{py}, not into {ux},{uy} {uw}x{uh}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_turned_screens_scale_is_its_upright_width_over_its_points() {
+        // 2000x1400 pixels turned a quarter at scale 2: 700x1000 points.
+        for t in Transform::ALL {
+            let o =
+                OutputInfo::from_wl("HEADLESS-1", (0, 0), Some((2000, 1400)), 2, t, None).unwrap();
+            let want = if t.swaps() { (700, 1000) } else { (1000, 700) };
+            assert_eq!((o.logical_w, o.logical_h), want, "{t:?}, from the mode");
+            assert_eq!(o.scale, 2.0, "{t:?}");
+            let o = OutputInfo::from_wl("HEADLESS-1", (0, 0), Some((2000, 1400)), 1, t, Some(want))
+                .unwrap();
+            assert_eq!(o.scale, 2.0, "{t:?}, from xdg-output's size");
+        }
+        let flat = OutputInfo::from_wl(
+            "X",
+            (1440, 0),
+            Some((2160, 1350)),
+            1,
+            Transform::Normal,
+            Some((1440, 900)),
+        );
+        assert_eq!(flat.map(|o| (o.x, o.scale)), Some((1440, 1.5)));
+        assert!(OutputInfo::from_wl("X", (0, 0), None, 1, Transform::R90, None).is_none());
+    }
+
+    /// KB #75: on a turned screen at scale 2, the black-out keeps an
+    /// allowed window's pixels and nothing else, a point of a window is
+    /// that window's pixel, and a crop is that window, for each transform.
+    #[test]
+    fn a_turned_screen_at_scale_2_lines_up_with_the_layout() {
+        let (lw, lh) = (70u32, 100u32);
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        let grey = [90, 90, 90, 255];
+        let allowed = rect(10.0, 10.0, 30.0, 20.0);
+        let refused = rect(20.0, 50.0, 40.0, 30.0);
+        // What the person sees, in pixels at scale 2.
+        let mut seen = solid(lw * 2, lh * 2, grey);
+        for (r, c) in [(allowed, red), (refused, green)] {
+            for y in (r.y as u32 * 2)..((r.y + r.height) as u32 * 2) {
+                for x in (r.x as u32 * 2)..((r.x + r.width) as u32 * 2) {
+                    put(&mut seen, x, y, c);
+                }
+            }
+        }
+        for t in Transform::ALL {
+            let copy = as_copied(&seen, t);
+            let o = OutputInfo::from_wl(
+                "HEADLESS-1",
+                (0, 0),
+                Some((copy.width as i32, copy.height as i32)),
+                2,
+                t,
+                Some((lw as i32, lh as i32)),
+            )
+            .unwrap();
+            assert_eq!(o.scale, 2.0, "{t:?}");
+            let mut f = upright(copy, t);
+            assert_eq!(f, seen, "{t:?}");
+            let at = |f: &RgbaFrame, x: f64, y: f64| {
+                let (px, py) = ((x * o.scale) as u32, (y * o.scale) as u32);
+                let i = ((py * f.width + px) * 4) as usize;
+                [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2], f.rgba[i + 3]]
+            };
+            assert_eq!(
+                at(&f, 25.0, 20.0),
+                red,
+                "{t:?}: a point of the allowed window"
+            );
+            assert_eq!(
+                at(&f, 40.0, 65.0),
+                green,
+                "{t:?}: a point of the refused one"
+            );
+            let crop = crop_window(&f, &o, allowed).unwrap();
+            assert_eq!((crop.width, crop.height), (60, 40), "{t:?}");
+            assert!(
+                crop.rgba.chunks_exact(4).all(|p| p == red),
+                "{t:?}: the crop is the window"
+            );
+            let windows = [
+                Shown {
+                    rect: allowed,
+                    stacking: 1,
+                    allowed: true,
+                },
+                Shown {
+                    rect: refused,
+                    stacking: 0,
+                    allowed: false,
+                },
+            ];
+            keep_only(&mut f, &o, &windows, false);
+            let count = |c: [u8; 4]| f.rgba.chunks_exact(4).filter(|p| *p == c).count();
+            assert_eq!(
+                count(red),
+                60 * 40,
+                "{t:?}: all of the allowed window stays"
+            );
+            assert_eq!(count(green) + count(grey), 0, "{t:?}: nothing else does");
+        }
     }
 
     #[test]

@@ -199,7 +199,7 @@ fn only_built_in_apps_may_send_pap() {
         if no_tree {
             assert_eq!(decode(a, &raw), Err(AppError::NotAllowed(AppNs::Pap)));
             assert_eq!(
-                decode(a, &bare("pap_open")),
+                decode(a, &envelope("pap_open", json!({"token": "a1"}))),
                 Err(AppError::NotAllowed(AppNs::Pap))
             );
         } else {
@@ -290,11 +290,14 @@ fn pap_result_decodes_and_is_bounded() {
             "{r}"
         );
     }
-    // Open and close take nothing.
+    // Open takes the page's token, and close nothing.
     assert_eq!(
-        decode(AppId::Notes, &bare("pap_open")).unwrap().body,
-        AppCall::PapOpen
+        decode(AppId::Notes, &envelope("pap_open", json!({"token": "a1"})))
+            .unwrap()
+            .body,
+        AppCall::PapOpen { token: "a1".into() }
     );
+    assert!(malformed(AppId::Notes, &bare("pap_open")));
     assert_eq!(
         decode(AppId::Office, &bare("pap_close"))
             .unwrap()

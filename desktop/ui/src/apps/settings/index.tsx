@@ -9,8 +9,8 @@
 // frame draws from it (a fragment change is a same-document move, which the
 // pikko: scheme and the page's CSP allow: no request is made).
 //
-// The sidebar is a listbox of options in groups. Up and Down move through the
-// rows (Home and End go to the ends); in a wide window the page follows the
+// The sidebar is a listbox of options in groups, in words alone, as drawn
+// (PvSettings). Up and Down move through the rows (Home and End go to the ends); in a wide window the page follows the
 // focus, in a narrow one Enter opens it. Ctrl+F is the search field. Under
 // 720px the sidebar and the page take turns, with a back button on the page.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -123,14 +123,6 @@ const matches = (p: PageInfo, q: string): boolean => {
     .filter(Boolean)
     .every((w) => hay.includes(w));
 };
-
-function Glyph({ d }: { d: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
 
 function SettingsApp({ launch }: { launch: unknown }) {
   const asked = asPage((launch as { page?: unknown } | null)?.page);
@@ -281,9 +273,6 @@ function SettingsApp({ launch }: { launch: unknown }) {
                       onFocus={() => setTab(p.id)}
                       onClick={() => open(p.id)}
                     >
-                      <span class="settings-tile" style={{ "--tile": `var(--tile-${p.tone})` }} aria-hidden="true">
-                        <Glyph d={p.icon} />
-                      </span>
                       {p.label}
                     </div>
                   ))}

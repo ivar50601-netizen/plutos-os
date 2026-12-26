@@ -49,6 +49,25 @@
 #   the_lock_holds_a_shell_scenes_place
 #   the_shells_mistakes_are_inert_scenes
 #   shell_scenes_leak_nothing
+#   Plutos Browser's sites (version 2, Task 45h):
+#   admin_is_version_3 (the provider stays at 2)
+#   sites_event_reaches_only_that_apps_scenes (and an app with no list set
+#     gets nothing)
+#   version_1_scene_gets_no_sites
+#   late_scene_gets_the_current_sites
+#   an_empty_list_replaces_the_list
+#   a_long_list_comes_in_chunks_that_fit
+#   bad_chunks_are_ignored (a chunk with no list being built, one over
+#     3072 bytes, which drops the list being built; the last whole list stays)
+#   The looking dot (version 3): the admin hears which apps are read:
+#   reading_is_told_at_bind (nobody at first; a late admin hears the list
+#     now, one bound at version 2 hears nothing)
+#   reading_lists_every_subscribed_app
+#   a_fresh_snapshot_changes_nothing (unsubscribe and subscribe together)
+#   an_app_is_listed_once (a second window of the same app)
+#   a_minimised_window_is_listed
+#   unsubscribe_empties_the_list
+#   a_consumer_that_goes_ends_its_reads
 # Session 2, the shipped build (the .deb's labwc):
 #   pap_conformance_binds_consumer_only_with_test_hooks (release half)
 #   release_build_passes_no_ring_without_identity
@@ -123,8 +142,8 @@ PY
 
 # A session: the trusted socket in WAYLAND_DISPLAY and an apps' socket (a
 # security-context socket, what every app gets) at $APPS.
-start_session() { # TAG
-  rig_up --trusted
+start_session() { # TAG [RIG_UP ARG…]
+  rig_up --trusted "${@:2}"
   APPS="$RIG_RUNTIME/wayland-apps"
   local ready="$TMP/$1-apps.out"
   rig_spawn "$PROBE" sandbox-socket "$APPS" >"$ready" 2>>"$TMP/$1-probe.err"
@@ -226,8 +245,18 @@ binds() {
   grep -q '"bound":true' "$TMP/binds.out" || fail "$* did not bind: $(cat "$TMP/binds.err")"
 }
 
-# ---- session 1: the test-hook build
-start_session hooks
+# ---- session 1: the test-hook build, with a key that minimises the window in
+# front (a_minimised_window_is_listed)
+mkdir -p "$TMP/cfg"
+cat >"$TMP/cfg/rc.xml" <<'XML'
+<?xml version="1.0"?>
+<labwc_config>
+  <keyboard>
+    <keybind key="W-i"><action name="Iconify"/></keybind>
+  </keyboard>
+</labwc_config>
+XML
+start_session hooks --labwc-config "$TMP/cfg"
 rig_wait '[ -S "$PIKKO_LABWC_TEST_SOCK" ]' 10 || fail "no test-hook socket: build labwc with --test-hooks"
 
 WAYLAND_DISPLAY="$APPS" "$PROBE" globals >"$TMP/apps.globals"
@@ -638,6 +667,177 @@ for mode in again early-again; do
 done
 kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
 echo "ok: never_readable_scene_cannot_be_asked_for_twice"
+
+# ---- Plutos Browser's sites (version 2, Task 45h): the admin's set_sites
+# reaches that app's version-2 scenes as it was sent, and the compositor
+# reads none of it. Identities need no rights for it.
+SITES_A=org.pikkoos.PapSitesA
+SITES_B=org.pikkoos.PapSitesB
+# sites_provider NAME SCOPE [VAR=VALUE…]: a provider in SCOPE, its output in
+# $TMP/NAME.out.
+sites_provider() {
+  local name="$1" scope="$2"
+  shift 2
+  (as_app "$scope" env WAYLAND_DISPLAY="$APPS" "$@" "$PROBE" pap-provider org.example.NotMyName good) \
+    </dev/null >"$TMP/$name.out" 2>"$TMP/$name.err" &
+  RIG_PIDS+=("$!")
+  wait_n "$TMP/$name.out" 'select(.mapped)' 1 "the $name provider's window did not map"
+}
+chunks_of() { count "$TMP/$1.out" 'select(.sites)'; }
+# Each whole list NAME got (first chunk to last), one JSON array a line.
+whole_lists() {
+  jq -s -c '[.[] | select(.sites) | .sites]
+    | reduce .[] as $c ({cur: null, out: []};
+        (if ($c.flags % 2) == 1 then .cur = $c.sites else .cur = ((.cur // []) + $c.sites) end)
+        | if (($c.flags / 2) | floor) % 2 == 1 then .out += [.cur] | .cur = null else . end)
+    | .out[]' "$TMP/$1.out"
+}
+last_list() { whole_lists "$1" | tail -n 1; }
+lists_of() { whole_lists "$1" | grep -c . || true; }
+set_sites() { cmd 5 "$ADM" "sites $1 $2" 'select(.done == "sites")'; }
+raw_chunk() { cmd 5 "$ADM" "sites-chunk $1 $2 $3" 'select(.done == "sites-chunk")'; }
+
+# admin_is_version_3 (sites since 2, reading since 3)
+rig_assert_eq "$(jq -r 'select(.bound) | .version' "$ADM" | head -n 1)" 3 "the admin is bound at version 3"
+echo "ok: admin_is_version_3"
+
+# sites_event_reaches_only_that_apps_scenes
+sites_provider sites-a1 "app-flatpak-$SITES_A-31.scope"
+sites_provider sites-b1 "app-flatpak-$SITES_B-32.scope"
+sites_provider sites-v1 "app-flatpak-$SITES_A-33.scope" PROBE_PAP_VERSION=1
+sleep 1
+rig_assert_eq "$(chunks_of sites-a1)" 0 "an app with no list set gets nothing"
+set_sites "$SITES_A" https://mail.example,https://news.example
+rig_wait '[ "$(lists_of sites-a1)" -ge 1 ]' 15 || fail "the app's scene never got its sites"
+rig_assert_eq "$(last_list sites-a1)" '["https://mail.example","https://news.example"]' "the list as the admin set it"
+sleep 1
+rig_assert_eq "$(chunks_of sites-b1)" 0 "another app's scene gets nothing"
+echo "ok: sites_event_reaches_only_that_apps_scenes"
+
+# version_1_scene_gets_no_sites
+rig_assert_eq "$(chunks_of sites-v1)" 0 "a provider bound at version 1 never gets sites"
+echo "ok: version_1_scene_gets_no_sites"
+
+# late_scene_gets_the_current_sites
+sites_provider sites-a2 "app-flatpak-$SITES_A-34.scope"
+rig_wait '[ "$(lists_of sites-a2)" -ge 1 ]' 15 || fail "a scene made later never got the app's sites"
+rig_assert_eq "$(last_list sites-a2)" '["https://mail.example","https://news.example"]' "a scene made later gets the list now"
+echo "ok: late_scene_gets_the_current_sites"
+
+# an_empty_list_replaces_the_list
+set_sites "$SITES_A" -
+for p in sites-a1 sites-a2; do
+  rig_wait '[ "$(lists_of '"$p"')" -ge 2 ]' 15 || fail "$p never got the empty list"
+  rig_assert_eq "$(last_list "$p")" '[]' "$p: the list is empty now"
+done
+echo "ok: an_empty_list_replaces_the_list"
+
+# a_long_list_comes_in_chunks_that_fit
+LONG="$(seq -f 'https://site-%03g.example' 1 300 | paste -sd, -)"
+set_sites "$SITES_A" "$LONG"
+rig_wait '[ "$(lists_of sites-a1)" -ge 3 ]' 15 || fail "the long list never came whole"
+rig_assert_eq "$(last_list sites-a1 | jq -r 'join(",")')" "$LONG" "the chunks make the same list"
+n="$(jq -s -c '[.[] | select(.sites) | .sites] | .[-3:] | map(.flags)' "$TMP/sites-a1.out")"
+rig_assert_eq "$n" "[1,0,2]" "three chunks: first, one between, last"
+rig_assert_eq "$(jq -s '[.[] | select(.sites) | .sites.bytes] | max <= 3072' "$TMP/sites-a1.out")" true "no chunk over 3072 bytes"
+echo "ok: a_long_list_comes_in_chunks_that_fit"
+
+# bad_chunks_are_ignored
+before="$(chunks_of sites-a1)"
+raw_chunk "$SITES_A" 2 https://lonely.example
+raw_chunk "$SITES_A" 1 https://started.example
+raw_chunk "$SITES_A" 0 big
+raw_chunk "$SITES_A" 2 https://after.example
+sleep 1
+rig_assert_eq "$(chunks_of sites-a1)" "$before" "no bad chunk reached the app"
+kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
+sites_provider sites-a3 "app-flatpak-$SITES_A-35.scope"
+rig_wait '[ "$(lists_of sites-a3)" -ge 1 ]' 15 || fail "a scene made after the bad chunks got no list"
+rig_assert_eq "$(last_list sites-a3 | jq -r 'join(",")')" "$LONG" "the last whole list stays"
+echo "ok: bad_chunks_are_ignored"
+
+# ---- the looking dot (version 3): the compositor tells the admin which apps
+# a consumer reads (has a scene subscribed), wherever their windows are.
+# Nothing is subscribed here: consumer A unsubscribed after the lock, and B's
+# subscriptions went with the scenes the never_readable flag took.
+READING='select(.reading) | .reading'
+last_reading() { jq -c "$READING | .apps | sort" "${1:-$ADM}" | tail -n 1; }
+readings() { count "$ADM" "$READING"; }
+reads_app() { last_reading | jq -e --arg a "$1" 'index($a) != null' >/dev/null; }
+
+# reading_is_told_at_bind
+rig_assert_eq "$(jq -c "$READING" "$ADM" | head -n 1)" '{"apps":[],"more":false}' "the admin heard the list, nobody, as it bound"
+rig_wait '[ "$(last_reading)" = "[]" ]' 15 || fail "an app is read before anyone subscribes: $(last_reading)"
+
+# reading_lists_every_subscribed_app: every app whose scene A holds (those
+# with see), each by its identity, never an xdg app_id.
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+WANT="$(jq -nc --arg id "$ID" '[$id, "org.pikkoos.PapFlat", "papsnap", "org.pikkoos.PapDockApp", "org.pikkoos.PapLong"] | sort')"
+rig_wait '[ "$(last_reading)" = "$WANT" ]' 15 || fail "the admin wasn't told the apps read: $(last_reading), want $WANT"
+rig_assert_eq "$(jq -c "$READING | .more" "$ADM" | tail -n 1)" false "the whole list fits"
+echo "ok: reading_lists_every_subscribed_app"
+
+# reading_is_told_at_bind: a late admin hears the list as it is now; one
+# bound at version 2 hears nothing.
+timeout 4 "$BIN/pikko-shell" pap-admin </dev/null >"$TMP/admin-late.out" 2>"$TMP/admin-late.err" || true
+rig_assert_eq "$(jq -c "$READING | .apps | sort" "$TMP/admin-late.out" | head -n 1)" "$WANT" "a late admin hears the list at once"
+rig_assert_eq "$(count "$TMP/admin-late.out" "$READING")" 1 "and once"
+PROBE_PAP_ADMIN_VERSION=2 timeout 4 "$BIN/pikko-shell" pap-admin </dev/null >"$TMP/admin-v2.out" 2>"$TMP/admin-v2.err" || true
+rig_assert_eq "$(jq -r 'select(.bound) | .version' "$TMP/admin-v2.out")" 2 "bound at version 2"
+rig_assert_eq "$(count "$TMP/admin-v2.out" "$READING")" 0 "an admin at version 2 is told nothing"
+echo "ok: reading_is_told_at_bind"
+
+# a_fresh_snapshot_changes_nothing: the helper's way to ask for a snapshot
+# (unsubscribe and subscribe in one flush) leaves the list as it was.
+n="$(readings)"
+o="$(count "$PROV" 'select(.observed)')"
+cmd 7 "$CONS" resubscribe 'select(.done == "resubscribe")'
+wait_n "$PROV" 'select(.observed)' "$((o + 2))" "the app wasn't told off and on"
+sleep 1
+rig_assert_eq "$(readings)" "$n" "no reading event for a fresh snapshot"
+echo "ok: a_fresh_snapshot_changes_nothing"
+
+# an_app_is_listed_once: a second window of a listed app, read too.
+(as_app app-flatpak-org.pikkoos.PapFlat-78.scope env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider org.example.NotMyName good) \
+  </dev/null >"$TMP/flat2-provider.out" 2>"$TMP/flat2-provider.err" &
+RIG_PIDS+=("$!")
+wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapFlat")' 2 "the second PapFlat window reached no consumer"
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+wait_n "$TMP/flat2-provider.out" 'select(.observed.on == 1)' 1 "the second window isn't read"
+sleep 1
+rig_assert_eq "$(last_reading)" "$WANT" "each app once"
+rig_assert_eq "$(readings)" "$n" "a second window of an app read changes nothing"
+echo "ok: an_app_is_listed_once"
+
+# a_minimised_window_is_listed: read while minimised (no longer on screen).
+grant org.pikkoos.PapMin 1
+(as_app app-flatpak-org.pikkoos.PapMin-79.scope env WAYLAND_DISPLAY="$APPS" "$PROBE" pap-provider org.example.PapMinWin good) \
+  </dev/null >"$TMP/min-provider.out" 2>"$TMP/min-provider.err" &
+RIG_PIDS+=("$!")
+wait_n "$CONS" 'select(.scene_added.app_id == "org.pikkoos.PapMin")' 1 "the window to minimise reached no consumer"
+MINIMISED='select(.app_id == "org.example.PapMinWin" and ((.state / 2 | floor) % 2) == 1)'
+rig_wait 'jq -e "select(.app_id == \"org.example.PapMinWin\" and (.state % 2) == 1)" "$TMP/hooks-toplevels.out" >/dev/null' 15 \
+  || fail "the new window never had the focus"
+rig_key super+i
+wait_n "$TMP/hooks-toplevels.out" "$MINIMISED" 1 "the window was not minimised"
+cmd 7 "$CONS" subscribe 'select(.done == "subscribe")'
+rig_wait 'reads_app org.pikkoos.PapMin' 15 || fail "a minimised window's app isn't listed: $(last_reading)"
+echo "ok: a_minimised_window_is_listed"
+
+# unsubscribe_empties_the_list
+cmd 7 "$CONS" unsubscribe 'select(.done == "unsubscribe")'
+rig_wait '[ "$(last_reading)" = "[]" ]' 15 || fail "the list outlived the reads: $(last_reading)"
+echo "ok: unsubscribe_empties_the_list"
+
+# a_consumer_that_goes_ends_its_reads: a consumer that subscribes and then
+# ends (as the helper's connection does after a dump).
+n="$(readings)"
+{ echo subscribe; sleep 2; } | timeout 4 "$BIN/pap-conformance" pap-consumer >"$TMP/brief.out" 2>"$TMP/brief.err" || true
+grep -q '"done":"subscribe"' "$TMP/brief.out" || fail "the brief consumer didn't subscribe: $(cat "$TMP/brief.out" "$TMP/brief.err")"
+rig_wait '[ "$(last_reading)" = "[]" ]' 15 || fail "the reads outlived their consumer: $(last_reading)"
+rig_assert_eq "$(jq -c "$READING | .apps | length" "$ADM" | tail -n "+$((n + 1))" | sort -n | tail -n 1)" "$(($(jq length <<<"$WANT") + 1))" "while it read, every app was listed (PapMin too)"
+kill -0 "$RIG_LABWC_PID" 2>/dev/null || fail "labwc died"
+echo "ok: a_consumer_that_goes_ends_its_reads"
 
 # ---- the shell's own surfaces: its dock, menu bar, app grid and home are
 # scenes by name, with their place on the screen and fixed rights.

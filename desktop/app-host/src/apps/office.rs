@@ -13,19 +13,22 @@
 //! of `pikko-app office`, or of the `docs`, `sheets`, `slides` aliases, reaches
 //! the first), and the rules for what a tab may call.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{AppCall, AppNs};
 use pikko_apps_common::dialogs::{GtkChooser, open_token};
 use pikko_apps_common::tokens::{issue_existing, resolve_path};
+use pikko_office::preview::{self, Why};
 use pikko_web_host::scheme::Dynamic;
 use serde_json::{Value, json};
+use tokio::runtime::Runtime;
 
 use crate::apps::docs::DocsApp;
 use crate::apps::sheets::SheetsApp;
@@ -265,7 +268,7 @@ pub fn scan_recent(home: &Path, max: usize) -> Vec<Recent> {
     let start = Instant::now();
     let mut seen = 0usize;
     let mut out: Vec<Recent> = Vec::new();
-    let mut queue = std::collections::VecDeque::from([(home.to_path_buf(), 0usize)]);
+    let mut queue = VecDeque::from([(home.to_path_buf(), 0usize)]);
     while let Some((dir, depth)) = queue.pop_front() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -322,6 +325,51 @@ fn pikko_kind_of(path: &Path) -> Option<Kind> {
     }
 }
 
+// ---- the recent files' pictures ---------------------------------------------
+
+/// How long one picture may take; a file that needs longer has none.
+const PREVIEW_TIME: Duration = Duration::from_secs(3);
+/// Pictures made at once.
+const PREVIEW_THREADS: usize = 2;
+/// Pictures kept, in memory only: they are shapes, but of a person's files.
+const PREVIEWS_KEPT: usize = 64;
+
+/// A file as it was when its picture was made: another time or size is
+/// another picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Seen {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// The pictures made so far, the oldest first.
+#[derive(Default)]
+struct Previews(VecDeque<(Seen, Value)>);
+
+impl Previews {
+    fn get(&self, seen: &Seen) -> Option<Value> {
+        let (_, picture) = self.0.iter().find(|(s, _)| s == seen)?;
+        Some(picture.clone())
+    }
+
+    fn put(&mut self, seen: Seen, picture: Value) {
+        self.0.retain(|(s, _)| s.path != seen.path);
+        self.0.push_back((seen, picture));
+        while self.0.len() > PREVIEWS_KEPT {
+            self.0.pop_front();
+        }
+    }
+}
+
+fn file_kind(kind: Kind) -> preview::FileKind {
+    match kind {
+        Kind::Doc => preview::FileKind::Doc,
+        Kind::Sheet => preview::FileKind::Sheet,
+        Kind::Slides => preview::FileKind::Deck,
+    }
+}
+
 // ---- the backend ------------------------------------------------------------
 
 /// A hosted editor's backend, or why it could not start.
@@ -331,6 +379,9 @@ pub struct OfficeApp {
     docs: Editor,
     sheets: Editor,
     slides: Editor,
+    previews: RefCell<Previews>,
+    /// Pictures are made here; started for the first one.
+    runtime: OnceCell<Runtime>,
 }
 
 fn editor<T: AppBackend + 'static>(made: Result<T, String>) -> Editor {
@@ -349,6 +400,8 @@ impl OfficeApp {
             docs: editor(DocsApp::new()),
             sheets: editor(SheetsApp::new()),
             slides: editor(SlidesApp::new()),
+            previews: RefCell::default(),
+            runtime: OnceCell::new(),
         }
     }
 
@@ -383,9 +436,13 @@ impl OfficeApp {
         }
     }
 
-    fn recent(&self, ctx: &AppCtx) -> Value {
+    async fn recent(&self, ctx: &AppCtx) -> Value {
         let home = ctx.roots.home.clone();
-        let files: Vec<Value> = scan_recent(&home, RECENT_MAX)
+        // A slow drive holds up the list, never the window.
+        let found = gio::spawn_blocking(move || scan_recent(&home, RECENT_MAX))
+            .await
+            .unwrap_or_default();
+        let files: Vec<Value> = found
             .into_iter()
             .filter_map(|r| {
                 let token = issue_existing(ctx, &r.path).ok()?;
@@ -399,6 +456,62 @@ impl OfficeApp {
             .collect();
         json!({ "files": files })
     }
+
+    fn rt(&self) -> Option<&Runtime> {
+        if self.runtime.get().is_none() {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .max_blocking_threads(PREVIEW_THREADS)
+                .thread_name("pikko-previews")
+                .enable_time()
+                .build()
+                .ok()?;
+            let _ = self.runtime.set(rt);
+        }
+        self.runtime.get()
+    }
+
+    /// The picture of a recent file, made off the main thread; the one made
+    /// before while the file is as it was. It never fails: a file without a
+    /// picture has a reason.
+    async fn preview(&self, ctx: &AppCtx, token: &str) -> Value {
+        let Ok(path) = resolve_path(ctx, token) else {
+            return Why::Gone.reply();
+        };
+        let Some(kind) = pikko_kind_of(&path) else {
+            return Why::Broken.reply();
+        };
+        let Ok(md) = std::fs::metadata(&path) else {
+            return Why::Gone.reply();
+        };
+        let seen = Seen {
+            path: path.clone(),
+            modified: md.modified().ok(),
+            len: md.len(),
+        };
+        if let Some(kept) = self.previews.borrow().get(&seen) {
+            return kept;
+        }
+        let Some(rt) = self.rt() else {
+            return Why::Broken.reply();
+        };
+        let made = rt
+            .spawn(async move {
+                let work =
+                    tokio::task::spawn_blocking(move || preview::reply(&path, file_kind(kind)));
+                tokio::time::timeout(PREVIEW_TIME, work).await
+            })
+            .await;
+        let picture = match made {
+            Ok(Ok(Ok(picture))) => picture,
+            // It took too long: another look may not.
+            Ok(Err(_)) => return Why::Big.reply(),
+            // The file broke what read it.
+            _ => Why::Broken.reply(),
+        };
+        self.previews.borrow_mut().put(seen, picture.clone());
+        picture
+    }
 }
 
 #[async_trait(?Send)]
@@ -406,8 +519,9 @@ impl AppBackend for OfficeApp {
     async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<Value, String> {
         match call.namespace() {
             AppNs::Office => match call {
-                AppCall::OfficeRecent => Ok(self.recent(ctx)),
+                AppCall::OfficeRecent => Ok(self.recent(ctx).await),
                 AppCall::OfficePickOpen => self.pick_open(ctx).await,
+                AppCall::OfficePreview { token } => Ok(self.preview(ctx, &token).await),
                 // The window sees to these itself (it must know before the
                 // backend is asked); nothing is left to do here.
                 AppCall::OfficeDirty { .. } | AppCall::OfficeTabClosed { .. } => Ok(Value::Null),
@@ -583,6 +697,8 @@ mod tests {
                     docs: editor(Ok(DocsApp::test(&home))),
                     sheets: editor(Ok(SheetsApp::test(&home))),
                     slides: editor(SlidesApp::new()),
+                    previews: RefCell::default(),
+                    runtime: OnceCell::new(),
                 },
                 ctx: AppCtx::test(&home),
                 tabs: Default::default(),
@@ -761,6 +877,61 @@ mod tests {
         assert_eq!(r, json!({ "found": false }));
         let drafts = fs::read_dir(page.home.join("state/drafts/docs")).unwrap();
         assert_eq!(drafts.count(), 0);
+    }
+
+    /// Home asks for a recent file's picture.
+    fn preview_of(page: &Page, token: &str) -> Value {
+        let call = AppCall::OfficePreview {
+            token: token.to_owned(),
+        };
+        page.main
+            .block_on(page.app.handle(call, &page.ctx))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_recent_file_has_a_picture_until_it_is_gone() {
+        let page = Page::new();
+        let token = page.file(Kind::Sheet, "a.pikkosheet");
+        // The file's one cell holds its name; the picture only says it is words.
+        let shown = preview_of(&page, &token);
+        assert_eq!(
+            shown,
+            json!({ "state": "shown", "picture": { "shape": "grid", "rows": ["t..."] } })
+        );
+        assert!(!shown.to_string().contains("pikkosheet"));
+        assert_eq!(page.app.previews.borrow().0.len(), 1);
+        // Asked again, it is the kept one; written over, it is a new one.
+        assert_eq!(preview_of(&page, &token), shown);
+        fs::write(page.home.join("a.pikkosheet"), b"not a workbook now").unwrap();
+        let broken = json!({ "state": "none", "why": "broken" });
+        assert_eq!(preview_of(&page, &token), broken);
+        assert_eq!(page.app.previews.borrow().0.len(), 1);
+        fs::remove_file(page.home.join("a.pikkosheet")).unwrap();
+        let gone = json!({ "state": "none", "why": "gone" });
+        assert_eq!(preview_of(&page, &token), gone);
+        assert_eq!(preview_of(&page, "made up"), gone);
+        // A tab has no business with it.
+        let call = AppCall::OfficePreview { token };
+        assert!(tab_allows(Some(0), AppNs::Office, None, &call).is_err());
+    }
+
+    #[test]
+    fn only_so_many_pictures_are_kept() {
+        let mut kept = Previews::default();
+        let seen = |n: usize| Seen {
+            path: PathBuf::from(format!("/home/u/{n}.pikkodoc")),
+            modified: None,
+            len: 1,
+        };
+        for n in 0..PREVIEWS_KEPT + 3 {
+            kept.put(seen(n), json!(n));
+        }
+        assert_eq!(kept.0.len(), PREVIEWS_KEPT);
+        assert_eq!(kept.get(&seen(0)), None);
+        assert_eq!(kept.get(&seen(3)), Some(json!(3)));
+        // The same file at another size is not the one kept.
+        assert_eq!(kept.get(&Seen { len: 2, ..seen(3) }), None);
     }
 
     #[test]

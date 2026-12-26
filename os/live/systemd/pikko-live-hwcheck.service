@@ -2,7 +2,7 @@
 # is Task 21's). A user unit, live boot only. The marker lives in the live user's state
 # directory (the live system's memory), so logging out and in again does not reopen it.
 [Unit]
-Description=Pikko live session: hardware check on the first login
+Description=Plutos OS live session: hardware check on the first login
 ConditionKernelCommandLine=boot=casper
 ConditionPathExists=!%S/pikko-live/hwcheck-shown
 PartOf=graphical-session.target

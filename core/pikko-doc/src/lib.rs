@@ -8,10 +8,13 @@ pub mod editing;
 pub mod sheet;
 pub mod validate;
 
-pub use container::{Body, Container, Kind, load, save};
+pub use container::{Body, Container, Kind, load, load_body, save};
 pub use deck::{Deck, Layout, Slide, Theme};
 pub use doc::{Align, AssetId, Block, Document, Font, Page, Rgb, Run};
-pub use sheet::{CellEntry, Chart, ChartKind, NumFmt, Series, Sheet, Workbook};
+pub use sheet::{
+    CellEntry, Chart, ChartKind, ChartSpot, NumFmt, Series, Sheet, Workbook, free_chart_spot,
+    settle_charts,
+};
 pub use validate::{ALLOWED_FUNCTIONS, normalize_formula, validate, validate_cell_input};
 
 use std::fmt;

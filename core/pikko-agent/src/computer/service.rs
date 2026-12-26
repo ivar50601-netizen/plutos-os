@@ -26,13 +26,14 @@ use super::pap::rights::{
 use super::pap::undo::{AppUndo, ScreenChanges, ScreenToken};
 use super::pap::{
     APP_REFUSED, CANT_READ_TREES, CHANGED, Mark, PapConfig, PapFiles, PapFilesQuery, PapInvoke,
-    PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings, PapUpdate,
+    PapInvokeOutcome, PapRead, PapRights, PapScope, PapSettings, PapUpdate, hidden_elements,
 };
 use super::redact::{redact, redact_image, to_snapshot_jpeg};
 use super::remote::{ChildLauncher, RemoteHelper, trusted_launcher};
 use super::rules::{NeverShow, node_risk, path_to, tab_key, undo_verb};
 use super::session::{
-    CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, outline, start_preview,
+    CANT_HIDE, Clock, Session, SessionDeps, SessionState, StepLog, blackout_elements, outline,
+    start_preview,
 };
 use super::session::{CANT_READ_ON_DEVICE, CANT_READ_SCREEN, look_mirror};
 use super::{ComputerAction, Element, Point, Rect};
@@ -1333,7 +1334,11 @@ impl ComputerService {
         // The "looking" dot shows while the picture is taken, unless a session
         // is running (its own bar is up, and must not be hidden here).
         let session = self.session_active();
-        let result = self.snapshot_with(&*helper, !session).await;
+        let mut told = false;
+        let result = self.snapshot_with(&*helper, !session, &mut told).await;
+        if told {
+            self.trees_done(&*helper).await;
+        }
         if !session {
             let _ = helper.bar(BarState::Hidden).await;
         }
@@ -1343,11 +1348,20 @@ impl ComputerService {
         result
     }
 
-    async fn snapshot_with(&self, helper: &dyn InputHelper, dot: bool) -> Response {
+    async fn snapshot_with(
+        &self,
+        helper: &dyn InputHelper,
+        dot: bool,
+        told: &mut bool,
+    ) -> Response {
         use base64::Engine as _;
         if dot && let Err(e) = helper.bar(BarState::Looking).await {
             return helper_failure(e);
         }
+        let rights = match self.picture_rights(helper, told).await {
+            Ok(r) => r,
+            Err(refusal) => return refusal,
+        };
         let capture = match helper.capture(None).await {
             Ok(c) => c,
             Err(e) => return helper_failure(e),
@@ -1356,7 +1370,8 @@ impl ComputerService {
             Ok(e) => e,
             Err(e) => return helper_failure(e),
         };
-        let img = redact_image(&capture, &elements, &self.never_show);
+        let (_, hide) = rights.apply(elements);
+        let img = redact_image(&capture, &hide, &rights.never_show);
         drop(capture);
         let Some((jpeg, width, height)) = img.as_ref().and_then(to_snapshot_jpeg) else {
             return Self::refused(CANT_HIDE);
@@ -1434,6 +1449,91 @@ impl ComputerService {
         }
     }
 
+    /// The rights a picture or a read outside a session's own steps goes
+    /// by: a running session's (a copy, so nothing it asks or reads
+    /// changes), else the saved ones, read now. True when no session runs,
+    /// so the helper is told this read's rights itself.
+    fn picture_gate(&self) -> (PapRights, bool) {
+        let running = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.rights.clone());
+        match running {
+            Some(r) => (r.lock().unwrap_or_else(|e| e.into_inner()).clone(), false),
+            None => (self.session_rights(), true),
+        }
+    }
+
+    /// What a look or the phone's snapshot blacks out besides password
+    /// boxes and the never-show list: what the apps' and sites' rights don't
+    /// let be seen, as a session's screenshot step does (Tasks 24 and 44a).
+    /// The tree is read and gated first; with no session running the helper
+    /// is told the sites' and apps' rights before the picture (`told`: it
+    /// is told the read is over after). A tree that can't be read: only the
+    /// apps whose rights let them be seen show, as after a session's failed
+    /// read (fail closed).
+    async fn picture_rights(
+        &self,
+        helper: &dyn InputHelper,
+        told: &mut bool,
+    ) -> Result<PictureRights, Response> {
+        let (mut rights, own) = self.picture_gate();
+        let mut out = PictureRights {
+            hide: Vec::new(),
+            blackout: Vec::new(),
+            never_show: self.never_show.clone(),
+            unread: None,
+        };
+        if rights.is_open() {
+            return Ok(out);
+        }
+        if own {
+            *told = true;
+            helper
+                .pap_sites(rights.helper_sites())
+                .await
+                .map_err(helper_failure)?;
+        }
+        let read = PapRead {
+            keep: false,
+            since: None,
+            scope: PapScope::All,
+            shape: self.session_pap().shape(),
+        };
+        let tree = match helper.pap_read(read).await {
+            Ok(u) => look_mirror(&u),
+            Err(HelperError::Failed(_)) => None,
+            Err(e) => return Err(helper_failure(e)),
+        };
+        let Some(m) = tree else {
+            if own {
+                helper
+                    .pap_rights(std::collections::BTreeMap::new())
+                    .await
+                    .map_err(helper_failure)?;
+            }
+            out.unread = Some(rights);
+            return Ok(out);
+        };
+        let gated = rights.gate_for(&m, true);
+        if gated.cant_hide {
+            return Err(Self::refused(CANT_HIDE));
+        }
+        if own {
+            helper
+                .pap_rights(gated.decided.clone())
+                .await
+                .map_err(helper_failure)?;
+        }
+        out.hide = hidden_elements(&gated.tree);
+        out.hide.extend(blackout_elements(&gated.blackout));
+        out.never_show = rights.never_show_with(&self.never_show, &gated.hidden);
+        out.blackout = gated.blackout;
+        Ok(out)
+    }
+
     async fn do_look(&self, window: Option<String>, route: VisionRoute) -> Response {
         let _one = self.busy.lock().await;
         let helper = match self.helper() {
@@ -1441,7 +1541,16 @@ impl ComputerService {
             Err(words) => return Self::refused(words),
         };
         let result = match route.used {
-            Used::Cloud => self.look_with(&*helper, window.as_deref(), &route).await,
+            Used::Cloud => {
+                let mut told = false;
+                let r = self
+                    .look_with(&*helper, window.as_deref(), &route, &mut told)
+                    .await;
+                if told {
+                    self.trees_done(&*helper).await;
+                }
+                r
+            }
             Used::Local => {
                 let r = self
                     .look_on_device(&*helper, window.as_deref(), &route)
@@ -1471,6 +1580,15 @@ impl ComputerService {
             return helper_failure(e);
         }
         let shape = self.session_pap().shape();
+        // The apps' and sites' rights, as a session on the device reads by
+        // them (Tasks 24 and 44a).
+        let (mut rights, own) = self.picture_gate();
+        if own
+            && !rights.is_open()
+            && let Err(e) = helper.pap_sites(rights.helper_sites()).await
+        {
+            return helper_failure(e);
+        }
         let read = PapRead {
             keep: false,
             since: None,
@@ -1487,6 +1605,7 @@ impl ComputerService {
         let Some(m) = look_mirror(&update) else {
             return Self::refused(CANT_READ_SCREEN);
         };
+        let m = rights.gate_for(&m, false).tree;
         let m = match window {
             Some(title) => only_window(&m, title),
             None => m,
@@ -1508,10 +1627,15 @@ impl ComputerService {
         helper: &dyn InputHelper,
         window: Option<&str>,
         route: &VisionRoute,
+        told: &mut bool,
     ) -> Response {
         if let Err(e) = helper.bar(BarState::Looking).await {
             return helper_failure(e);
         }
+        let rights = match self.picture_rights(helper, told).await {
+            Ok(r) => r,
+            Err(refusal) => return refusal,
+        };
         let capture = match helper.capture(window).await {
             Ok(c) => c,
             Err(e) => return helper_failure(e),
@@ -1520,12 +1644,13 @@ impl ComputerService {
             Ok(e) => e,
             Err(e) => return helper_failure(e),
         };
-        let png = redact(&capture, &elements, &self.never_show);
+        let (shown, hide) = rights.apply(elements);
+        let png = redact(&capture, &hide, &rights.never_show);
         drop(capture);
         if png.is_empty() {
             return Self::refused(CANT_HIDE);
         }
-        let outline = outline(&elements, &self.never_show);
+        let outline = outline(&shown, &rights.never_show);
         let Some(_hold) = route.budget.hold_step(png.len()) else {
             return Self::refused(SPENT_WORDS);
         };
@@ -1539,6 +1664,54 @@ impl ComputerService {
                 message: e.to_string(),
             },
         }
+    }
+}
+
+/// What a look or a snapshot blacks out by the rights (see
+/// [`ComputerService::picture_rights`]).
+struct PictureRights {
+    /// Secure stand-ins for the windows and parts to black out.
+    hide: Vec<Element>,
+    /// Those windows and parts: nothing in them is in the outline.
+    blackout: Vec<pap_tree::RectI>,
+    /// The never-show list with the apps not to be shown added.
+    never_show: NeverShow,
+    /// No tree was read: only the apps these rights let be seen show.
+    unread: Option<PapRights>,
+}
+
+impl PictureRights {
+    /// The helper's elements as `(shown, hide)`: those the outline may
+    /// list, and every one with the black-outs for the picture (those of an
+    /// app that may not be seen made secure).
+    fn apply(&self, mut all: Vec<Element>) -> (Vec<Element>, Vec<Element>) {
+        let seen = |e: &Element| {
+            self.unread
+                .as_ref()
+                .is_none_or(|r| r.may_show_unread(&e.app_bundle))
+        };
+        let inside = |e: &Element| {
+            let x = e.frame.x + e.frame.width / 2.0;
+            let y = e.frame.y + e.frame.height / 2.0;
+            self.blackout.iter().any(|b| {
+                x >= f64::from(b.x)
+                    && x < f64::from(b.x) + f64::from(b.w)
+                    && y >= f64::from(b.y)
+                    && y < f64::from(b.y) + f64::from(b.h)
+            })
+        };
+        let shown = all
+            .iter()
+            .filter(|e| seen(e) && !inside(e))
+            .cloned()
+            .collect();
+        for e in all.iter_mut() {
+            if !seen(e) {
+                e.secure = true;
+            }
+        }
+        all.extend(self.hide.iter().cloned());
+        (shown, all)
     }
 }
 

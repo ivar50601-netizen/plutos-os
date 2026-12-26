@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Session test: the safe desktop (Task 30, design 9.5.6), against the
 # session-bus systemd mock, logind's mock and labwc with the shipped menus.
-# - The units: pikko-shell.service gives up after 3 starts in 60 s and then
+# - The units: pikko-shell.service gives up after 3 starts in 300 s and then
 #   starts pikko-safe.service (OnFailure=); pikko-safe restarts itself on
 #   failure, within a limit of its own that a user pressing Try again can
 #   never reach, and starts nothing when it fails.
@@ -60,7 +60,8 @@ key() { # FILE KEY: every value of KEY
 S="$D/units/pikko-shell.service"
 F="$D/units/pikko-safe.service"
 rig_assert_eq "$(key "$S" StartLimitBurst)" 3 "the shell: 3 starts"
-rig_assert_eq "$(key "$S" StartLimitIntervalSec)" 60 "the shell: in 60 s"
+rig_assert_eq "$(key "$S" StartLimitIntervalSec)" 300 "the shell: in 300 s"
+rig_assert_eq "$(key "$S" RestartMode)" direct "the shell: no card while systemd retries"
 rig_assert_eq "$(key "$S" Restart)" on-failure "the shell restarts on failure"
 rig_assert_eq "$(key "$S" RestartSec)" 1 "the shell waits 1 s before each restart"
 rig_assert_eq "$(key "$S" OnFailure)" pikko-safe.service "the shell's failure starts the safe desktop"

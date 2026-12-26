@@ -1,10 +1,11 @@
-// The formatting toolbar. Every control is a real button or select with a
-// name, so it works with the keyboard and a screen reader: the bar is one tab
-// stop (arrow keys move along it, Home and End jump), Esc in the editor lands
-// here, and Esc in the bar goes back to the text.
+// Docs' own tools in the shared bar (office/EditorBar.tsx): undo, the
+// paragraph's style, bold, italic and underline, its alignment, a list, a
+// table and a picture. What has no place in the row is under More: a link, the
+// font, its size and colour, a numbered list and a page break. A link's
+// address and a picture's words and width are asked for in a row under the bar.
 import type { Command } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { redo, redoDepth, undo, undoDepth } from "prosemirror-history";
 import { toggleMark } from "prosemirror-commands";
 import { addColumnAfter, addRowAfter, deleteColumn, deleteRow, deleteTable, isInTable } from "prosemirror-tables";
@@ -29,6 +30,7 @@ import {
   toggleList,
 } from "./commands";
 import { ALIGNS, type Align, FONT_LABEL, FONTS, type Font, schema } from "./schema";
+import { BarIcon, type BarItem, BarKey, BarLine, BarMenu, BarPick, focusOnce, type IconName } from "../office/EditorBar";
 import { word } from "../office/words";
 
 const COLOURS: { label: string; rgb: { r: number; g: number; b: number } | null }[] = [
@@ -45,321 +47,218 @@ const WIDTHS = [25, 50, 75, 100];
 const m = schema.marks;
 const n = schema.nodes;
 
-interface Props {
-  view: EditorView | null;
-  /** Changes with every editor transaction, so the bar redraws. */
-  rev: number;
-  /** Opens the picture chooser (the host's dialog). */
-  onAddImage(): void;
-  /** Words for what went wrong in the bar. */
-  onProblem(text: string): void;
-}
+const ALIGN_ICON: Record<Align, IconName> = { Left: "left", Center: "center", Right: "right", Justify: "justify" };
 
-/** What a bar button needs: the editor and the command's name. */
-function useRun(view: EditorView | null) {
-  return (cmd: Command) => {
-    if (!view) return;
-    cmd(view.state, view.dispatch, view);
-    view.focus();
-  };
-}
+/** Runs an editor command and gives the keyboard back to the text. */
+const runner = (view: EditorView) => (cmd: Command) => {
+  cmd(view.state, view.dispatch, view);
+  view.focus();
+};
 
-/** Keeps the text's selection while a button is pressed with the mouse. */
-const keep = (e: MouseEvent) => e.preventDefault();
+/** The tools in the row. */
+export function DocTools({ view, onAddImage }: { view: EditorView; onAddImage(): void }) {
+  const run = runner(view);
+  const state = view.state;
+  const mark = (name: "strong" | "em" | "underline") => markActive(state, m[name]!);
+  const kind = blockKind(state);
+  const align: Align = currentAlign(state);
+  const headers = tableHeaderRows(state) > 0;
 
-function Btn(p: { label: string; on?: boolean; off?: boolean; onClick: () => void; children: string; papKey?: string }) {
   return (
-    <button
-      type="button"
-      class="tb"
-      data-pap-key={p.papKey}
-      aria-label={p.label}
-      title={p.label}
-      aria-pressed={p.on === undefined ? undefined : p.on}
-      aria-disabled={p.off ? "true" : undefined}
-      onMouseDown={keep}
-      onClick={() => {
-        if (!p.off) p.onClick();
-      }}
-    >
-      {p.children}
-    </button>
+    <>
+      <BarKey label={word("undo")} papKey="undo" off={undoDepth(state) === 0} onPress={() => run(undo)}>
+        <BarIcon name="undo" />
+      </BarKey>
+      <BarKey label={word("redo")} papKey="redo" off={redoDepth(state) === 0} onPress={() => run(redo)}>
+        <BarIcon name="redo" />
+      </BarKey>
+      <BarLine />
+      <BarPick
+        label="Paragraph style"
+        value={kind}
+        options={[
+          { value: "paragraph", label: "Paragraph" },
+          { value: "heading1", label: "Heading 1" },
+          { value: "heading2", label: "Heading 2" },
+          { value: "heading3", label: "Heading 3" },
+          ...(kind === "other" ? [{ value: "other", label: "Other" }] : []),
+        ]}
+        onPick={(v) => run(v === "heading1" ? setHeading(1) : v === "heading2" ? setHeading(2) : v === "heading3" ? setHeading(3) : setParagraph)}
+      />
+      <BarKey label={word("bold")} papKey="bold" on={mark("strong")} onPress={() => run(toggleMark(m.strong!))}>
+        <b>B</b>
+      </BarKey>
+      <BarKey label={word("italic")} papKey="italic" on={mark("em")} onPress={() => run(toggleMark(m.em!))}>
+        <i>I</i>
+      </BarKey>
+      <BarKey label="Underline" on={mark("underline")} onPress={() => run(toggleMark(m.underline!))}>
+        <u>U</u>
+      </BarKey>
+      <BarLine />
+      <BarMenu
+        label="Align"
+        look="key"
+        items={ALIGNS.map((a) => ({ label: `Align ${a.toLowerCase()}`, checked: a === align, run: () => run(setAlign(a)) }))}
+      >
+        <BarIcon name={ALIGN_ICON[align]} />
+      </BarMenu>
+      <BarKey label="Bulleted list" on={inList(state) === n.bullet_list} onPress={() => run(toggleList(n.bullet_list!))}>
+        <BarIcon name="list" />
+      </BarKey>
+      <BarLine />
+      {isInTable(state) ? (
+        <BarMenu
+          label="Table"
+          look="key"
+          items={[
+            { label: "Add row below", run: () => run(addRowAfter) },
+            { label: "Add column after", run: () => run(addColumnAfter) },
+            { label: headers ? "No header row" : "Header row", run: () => run(setHeaderRows(headers ? 0 : 1)) },
+            { label: "Delete row", separatorBefore: true, run: () => run(deleteRow) },
+            { label: "Delete column", run: () => run(deleteColumn) },
+            { label: "Delete table", run: () => run(deleteTable) },
+          ]}
+        >
+          <BarIcon name="table" />
+        </BarMenu>
+      ) : (
+        <BarKey label="Insert table" onPress={() => run(insertTable())}>
+          <BarIcon name="table" />
+        </BarKey>
+      )}
+      <BarKey label="Insert picture" onPress={onAddImage}>
+        <BarIcon name="picture" />
+      </BarKey>
+    </>
   );
 }
 
-export function Toolbar({ view, rev, onAddImage, onProblem }: Props) {
-  const bar = useRef<HTMLDivElement>(null);
-  const active = useRef(0);
-  const [linking, setLinking] = useState(false);
+/** What Docs has under More beside the file's own commands. */
+export function docMore(view: EditorView, onLink: () => void): BarItem[] {
+  const run = runner(view);
+  const state = view.state;
+  const font = markAttr(state, m.font!, "font") as Font | null;
+  const size = markAttr(state, m.size!, "pt") as number | null;
+  const [r, g, b] = ["r", "g", "b"].map((part) => markAttr(state, m.color!, part) as number | null);
+  const plain = r === null;
+  const colour = COLOURS.find((c) => (c.rgb === null ? plain : c.rgb.r === r && c.rgb.g === g && c.rgb.b === b));
+  return [
+    { label: "Link", separatorBefore: true, run: onLink },
+    {
+      label: "Font",
+      now: font ? FONT_LABEL[font] : "Default",
+      items: [
+        { label: "Default font", checked: font === null, run: () => run(setMark(m.font!, null)) },
+        ...FONTS.map((f) => ({ label: FONT_LABEL[f], checked: f === font, run: () => run(setMark(m.font!, { font: f })) })),
+      ],
+    },
+    {
+      label: "Text size",
+      now: size === null ? "Default" : String(size),
+      items: [
+        { label: "Default size", checked: size === null, run: () => run(setMark(m.size!, null)) },
+        ...SIZES.map((s) => ({ label: String(s), checked: s === size, run: () => run(setMark(m.size!, { pt: s })) })),
+      ],
+    },
+    {
+      label: "Text colour",
+      now: colour?.label ?? "Other",
+      items: COLOURS.map((c) => ({ label: c.label, checked: c === colour, run: () => run(setMark(m.color!, c.rgb)) })),
+    },
+    { label: "Numbered list", run: () => run(toggleList(n.ordered_list!)) },
+    { label: "Page break", run: () => run(insertPageBreak()) },
+  ];
+}
+
+/** The row under the bar: a link's address while one is made, and the words
+ * and width of the picture that is selected. */
+export function DocStrip(p: {
+  view: EditorView;
+  linking: boolean;
+  onLinked(): void;
+  /** Words for what went wrong in the row. */
+  onProblem(text: string): void;
+}) {
   const [href, setHref] = useState("");
-  const run = useRun(view);
-  const state = view?.state;
-
-  // Roving focus: one tab stop for the whole bar.
-  useEffect(() => {
-    const items = bar.current?.querySelectorAll<HTMLElement>("button, select, input");
-    items?.forEach((el, i) => {
-      el.tabIndex = i === Math.min(active.current, items.length - 1) ? 0 : -1;
-    });
-  });
-
-  const items = () => Array.from(bar.current?.querySelectorAll<HTMLElement>("button, select, input") ?? []);
-  const focusAt = (i: number) => {
-    const list = items();
-    if (list.length === 0) return;
-    const k = (i + list.length) % list.length;
-    active.current = k;
-    list.forEach((el, j) => {
-      el.tabIndex = j === k ? 0 : -1;
-    });
-    list[k]?.focus();
+  const run = runner(p.view);
+  const image = selectedImage(p.view.state);
+  const leave = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    p.onLinked();
+    p.view.focus();
   };
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    const target = e.target as HTMLElement;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (linking) setLinking(false);
-      view?.focus();
-      return;
-    }
-    if (target.tagName !== "BUTTON") return;
-    const at = items().indexOf(target);
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      focusAt(at + 1);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      focusAt(at - 1);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      focusAt(0);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      focusAt(-1);
-    }
-  };
-
-  const mark = (name: "strong" | "em" | "underline") => (state && view ? markActive(state, m[name]!) : false);
-  const inTable = state ? isInTable(state) : false;
-  const image = state ? selectedImage(state) : null;
-  const kind = state ? blockKind(state) : "paragraph";
-  const list = state ? inList(state) : null;
-  const font = state ? (markAttr(state, m.font!, "font") as Font | null) : null;
-  const size = state ? (markAttr(state, m.size!, "pt") as number | null) : null;
-  const colour = state ? (markAttr(state, m.color!, "r") as number | null) : null;
-  const align: Align = state ? currentAlign(state) : "Left";
 
   const applyLink = () => {
     const target = linkFrom(href);
     if (target === null) {
-      onProblem("A link must start with https:// or mailto:.");
+      p.onProblem("A link must start with https:// or mailto:.");
       return;
     }
     run(setLink(target));
-    setLinking(false);
+    p.onLinked();
     setHref("");
   };
 
+  if (p.linking) {
+    return (
+      <div class="edstrip" role="group" aria-label="Link" onKeyDown={leave}>
+        <input
+          ref={focusOnce}
+          aria-label="Link address"
+          placeholder="https://… or mailto:…"
+          maxLength={2000}
+          value={href}
+          onInput={(e) => setHref(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              applyLink();
+            }
+          }}
+        />
+        <button type="button" onClick={applyLink}>
+          Link
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            run(setLink(null));
+            p.onLinked();
+          }}
+        >
+          Remove link
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            p.onLinked();
+            p.view.focus();
+          }}
+        >
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  if (!image) return null;
+  const width = Number(image.node.attrs.widthPct);
   return (
-    <div class="toolbar" role="toolbar" aria-label="Formatting" data-rev={rev} ref={bar} onKeyDown={onKeyDown}>
-      <div class="tb-group" role="group" aria-label="History">
-        <Btn label={word("undo")} papKey="undo" off={!state || undoDepth(state) === 0} onClick={() => run(undo)}>
-          ↶
-        </Btn>
-        <Btn label={word("redo")} papKey="redo" off={!state || redoDepth(state) === 0} onClick={() => run(redo)}>
-          ↷
-        </Btn>
-      </div>
-      <div class="tb-group" role="group" aria-label="Text style">
-        <select
-          class="tb-select"
-          aria-label="Paragraph style"
-          value={kind}
-          onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            run(v === "heading1" ? setHeading(1) : v === "heading2" ? setHeading(2) : v === "heading3" ? setHeading(3) : setParagraph);
-          }}
-        >
-          <option value="paragraph">Paragraph</option>
-          <option value="heading1">Heading 1</option>
-          <option value="heading2">Heading 2</option>
-          <option value="heading3">Heading 3</option>
-          {kind === "other" && <option value="other">Other</option>}
-        </select>
-        <select
-          class="tb-select"
-          aria-label="Font"
-          value={font ?? ""}
-          onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            run(setMark(m.font!, v === "" ? null : { font: v }));
-          }}
-        >
-          <option value="">Default font</option>
-          {FONTS.map((f) => (
-            <option key={f} value={f}>
-              {FONT_LABEL[f]}
-            </option>
-          ))}
-        </select>
-        <select
-          class="tb-select narrow"
-          aria-label="Text size"
-          value={size === null ? "" : String(size)}
-          onChange={(e) => {
-            const v = (e.target as HTMLSelectElement).value;
-            run(setMark(m.size!, v === "" ? null : { pt: Number(v) }));
-          }}
-        >
-          <option value="">Size</option>
-          {SIZES.map((s) => (
-            <option key={s} value={String(s)}>
-              {s}
-            </option>
-          ))}
-        </select>
-        <select
-          class="tb-select"
-          aria-label="Text colour"
-          value={colour === null ? "" : (COLOURS.find((c) => c.rgb?.r === colour)?.label ?? "")}
-          onChange={(e) => {
-            const label = (e.target as HTMLSelectElement).value;
-            const c = COLOURS.find((x) => x.label === label)?.rgb ?? null;
-            run(setMark(m.color!, c));
-          }}
-        >
-          <option value="">Colour</option>
-          {COLOURS.map((c) => (
-            <option key={c.label} value={c.label}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div class="tb-group" role="group" aria-label="Character">
-        <Btn label={word("bold")} papKey="bold" on={mark("strong")} onClick={() => run(toggleMark(m.strong!))}>
-          B
-        </Btn>
-        <Btn label={word("italic")} papKey="italic" on={mark("em")} onClick={() => run(toggleMark(m.em!))}>
-          I
-        </Btn>
-        <Btn label="Underline" on={mark("underline")} onClick={() => run(toggleMark(m.underline!))}>
-          U
-        </Btn>
-        <Btn label="Link" on={linking || (state ? markActive(state, m.link!) : false)} onClick={() => setLinking(!linking)}>
-          ⛓
-        </Btn>
-      </div>
-      <div class="tb-group" role="group" aria-label="Paragraph">
-        {ALIGNS.map((a) => (
-          <Btn key={a} label={`Align ${a.toLowerCase()}`} on={align === a} onClick={() => run(setAlign(a))}>
-            {a === "Left" ? "⇤" : a === "Center" ? "↔" : a === "Right" ? "⇥" : "☰"}
-          </Btn>
+    <div class="edstrip" role="group" aria-label="Picture" onKeyDown={leave}>
+      <input
+        aria-label="Picture description"
+        placeholder="Describe the picture"
+        maxLength={300}
+        value={String(image.node.attrs.alt)}
+        onChange={(e) => run(setImage({ alt: e.currentTarget.value }))}
+      />
+      <select aria-label="Picture width" value={String(width)} onChange={(e) => run(setImage({ widthPct: Number(e.currentTarget.value) }))}>
+        {[...WIDTHS, ...(WIDTHS.includes(width) ? [] : [width])].map((w) => (
+          <option key={w} value={String(w)}>
+            {w}%
+          </option>
         ))}
-        <Btn label="Bulleted list" on={list === n.bullet_list} onClick={() => run(toggleList(n.bullet_list!))}>
-          •
-        </Btn>
-        <Btn label="Numbered list" on={list === n.ordered_list} onClick={() => run(toggleList(n.ordered_list!))}>
-          1.
-        </Btn>
-      </div>
-      <div class="tb-group" role="group" aria-label="Insert">
-        <Btn label="Insert table" off={inTable} onClick={() => run(insertTable())}>
-          ▦
-        </Btn>
-        <Btn label="Insert picture" onClick={onAddImage}>
-          ▣
-        </Btn>
-        <Btn label="Insert page break" onClick={() => run(insertPageBreak())}>
-          ⏎
-        </Btn>
-      </div>
-      {inTable && (
-        <div class="tb-group" role="group" aria-label="Table">
-          <Btn label="Add row below" onClick={() => run(addRowAfter)}>
-            +row
-          </Btn>
-          <Btn label="Add column after" onClick={() => run(addColumnAfter)}>
-            +col
-          </Btn>
-          <Btn label="Delete row" onClick={() => run(deleteRow)}>
-            −row
-          </Btn>
-          <Btn label="Delete column" onClick={() => run(deleteColumn)}>
-            −col
-          </Btn>
-          <Btn
-            label="Header row"
-            on={state ? tableHeaderRows(state) > 0 : false}
-            onClick={() => run(setHeaderRows(state && tableHeaderRows(state) > 0 ? 0 : 1))}
-          >
-            H
-          </Btn>
-          <Btn label="Delete table" onClick={() => run(deleteTable)}>
-            ✕
-          </Btn>
-        </div>
-      )}
-      {image && (
-        <div class="tb-group" role="group" aria-label="Picture">
-          <input
-            class="tb-input"
-            aria-label="Picture description"
-            placeholder="Describe the picture"
-            maxLength={300}
-            value={String(image.node.attrs.alt)}
-            onChange={(e) => run(setImage({ alt: (e.target as HTMLInputElement).value }))}
-          />
-          <select
-            class="tb-select narrow"
-            aria-label="Picture width"
-            value={String(image.node.attrs.widthPct)}
-            onChange={(e) => run(setImage({ widthPct: Number((e.target as HTMLSelectElement).value) }))}
-          >
-            {WIDTHS.map((w) => (
-              <option key={w} value={String(w)}>
-                {w}%
-              </option>
-            ))}
-            {!WIDTHS.includes(Number(image.node.attrs.widthPct)) && (
-              <option value={String(image.node.attrs.widthPct)}>{Number(image.node.attrs.widthPct)}%</option>
-            )}
-          </select>
-        </div>
-      )}
-      {linking && (
-        <div class="tb-group" role="group" aria-label="Link">
-          <input
-            class="tb-input"
-            aria-label="Link address"
-            placeholder="https://… or mailto:…"
-            maxLength={2000}
-            value={href}
-            onInput={(e) => setHref((e.target as HTMLInputElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                applyLink();
-              }
-            }}
-          />
-          <button type="button" class="tb wide" onMouseDown={keep} onClick={applyLink}>
-            Link
-          </button>
-          <button
-            type="button"
-            class="tb wide"
-            onMouseDown={keep}
-            onClick={() => {
-              run(setLink(null));
-              setLinking(false);
-            }}
-          >
-            Remove link
-          </button>
-        </div>
-      )}
+      </select>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 // Docs (board: "Docs: write and rewrite with AI"). A ProseMirror editor whose
-// schema maps one-to-one onto Pikko's document format (schema.ts), a toolbar
-// that works from the keyboard alone (Toolbar.tsx), and an assistant panel
-// (AskPanel.tsx).
+// schema maps one-to-one onto Pikko's document format (schema.ts), the toolbar
+// the three editors share (office/EditorBar.tsx) with Docs' own tools in it
+// (Toolbar.tsx), and an assistant panel (AskPanel.tsx).
 //
 // The page holds the text and nothing else. Files are host tokens: the open
 // dialog, Save As and the launch arguments hand the page a token or a name,
@@ -19,15 +19,15 @@ import { Fragment, Slice } from "prosemirror-model";
 import { EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import "prosemirror-view/style/prosemirror.css";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Where } from "../../gen/Where";
 import { appCall, onHostEvent } from "@plutos/app/appbridge";
-import { Menu } from "@plutos/app/components/Menu";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "@plutos/app";
 import { focusWhenHere } from "@plutos/app/frame/keyboard";
-import { OnlyOfficeButton } from "../office/OnlyOffice";
+import { EditorBar, focusBar } from "../office/EditorBar";
+import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, Loads, refused, startPap, useSettle } from "@plutos/app/frame/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult, type MakeState, type Range, type Source } from "./AskPanel";
@@ -35,7 +35,7 @@ import { plugins } from "./commands";
 import "./docs.css";
 import { DocVerbs, STYLES, type Style } from "./pap";
 import { type Document, fromInternal, knownAssets, schema, toInternal } from "./schema";
-import { Toolbar } from "./Toolbar";
+import { docMore, DocStrip, DocTools } from "./Toolbar";
 import { byteLength, CHOOSE_FIRST, MAX_DRAFT_BYTES, uploadText } from "./upload";
 
 /** How often a changed document is kept in the draft slot. */
@@ -112,7 +112,8 @@ const clock = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`
 function Docs({ app }: { app: AppApi }) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const [rev, setRev] = useState(0);
+  /** Drawn again with every editor transaction: the tools show what is at the cursor. */
+  const [, setRev] = useState(0);
   const [name, setName] = useState("Untitled");
   const [dirty, setDirty] = useState(false);
   const [hasFile, setHasFile] = useState(false);
@@ -167,11 +168,7 @@ function Docs({ app }: { app: AppApi }) {
   const freshState = (doc: ReturnType<typeof fromInternal>): EditorState => {
     // The editor always has a line to type in, even for a document with no blocks.
     const withLine = doc.childCount > 0 ? doc : schema.nodes.doc!.create(doc.attrs, [schema.nodes.paragraph!.create()]);
-    return EditorState.create({ doc: withLine, plugins: plugins(focusToolbar) });
-  };
-
-  const focusToolbar = () => {
-    document.querySelector<HTMLElement>(".toolbar button, .toolbar select")?.focus();
+    return EditorState.create({ doc: withLine, plugins: plugins(focusBar) });
   };
 
   useEffect(() => {
@@ -827,127 +824,57 @@ function Docs({ app }: { app: AppApi }) {
     // The handlers read the latest state through refs.
   }, []);
 
-  // ---- the bar's two menus ------------------------------------------------------------
-  const [menu, setMenu] = useState<"export" | "more" | null>(null);
-  const exportBtn = useRef<HTMLButtonElement>(null);
-  const moreBtn = useRef<HTMLButtonElement>(null);
-  /** Closes the open menu, then does what was chosen. */
-  const closeMenu = (then: () => void): void => {
-    setMenu(null);
-    then();
-  };
-  // A click anywhere else closes an open menu.
-  useEffect(() => {
-    if (menu === null) return;
-    const away = (e: PointerEvent): void => {
-      if (!(e.target instanceof Element) || e.target.closest(".menu-wrap") === null) setMenu(null);
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [menu]);
+  // ---- the bar --------------------------------------------------------------------------
+  /** A link's address is being asked for, in the row under the bar. */
+  const [linking, setLinking] = useState(false);
+  const onlyOffice = useOnlyOffice({
+    run: (step) => appCall({ call: "docs_edit_in_only_office", args: { step } }),
+    beforeOpen: async () => {
+      // The copy is made from the saved file, so save first.
+      if (cur.current.dirty || !cur.current.hasFile) return save(false);
+      return true;
+    },
+    disabled: busy || none !== null,
+    onNotice: (text, bad) => setNotice({ text, bad }),
+    words,
+  });
 
   // ---- drawing --------------------------------------------------------------------------
 
   const state = viewRef.current?.state;
   const selected = state && !state.selection.empty ? state.doc.textBetween(state.selection.from, state.selection.to, "\n").length : 0;
-  const off = busy || none !== null ? "true" : undefined;
+  const off = busy || none !== null;
+  const view = none === null ? viewRef.current : null;
+  const shownDoc = view?.state.doc;
+  const count = useMemo(() => shownDoc?.textBetween(0, shownDoc.content.size, " ", " ").match(/\S+/g)?.length ?? 0, [shownDoc]);
   const status = opening ? "Opening…" : none !== null ? "No document is open" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New document";
 
   return (
     <div class="docs">
-      <div class="filebar" role="toolbar" aria-label="Document">
-        <h1 class="doc-name" title={name}>
-          {name}
-        </h1>
-        <span class="spacer" />
-        <OnlyOfficeButton
-          run={(step) => appCall({ call: "docs_edit_in_only_office", args: { step } })}
-          beforeOpen={async () => {
-            // The copy is made from the saved file, so save first.
-            if (cur.current.dirty || !cur.current.hasFile) {
-              if (!(await save(false))) return false;
-            }
-            return true;
-          }}
-          buttonClass="quiet"
-          disabled={busy || none !== null}
-          onNotice={(text, bad) => setNotice({ text, bad })}
-          words={words}
-        />
-        {/* As drawn (PvOffice): Export, a quiet button; Ask Plutos in blue
-            words; Save, the one blue button. New, Open, Save as and Close are
-            under More, so nothing is lost. */}
-        <div class="menu-wrap">
-          <button
-            type="button"
-            class="quiet"
-            ref={exportBtn}
-            data-pap-key="export.menu"
-            aria-haspopup="menu"
-            aria-expanded={menu === "export" ? "true" : "false"}
-            aria-controls={menu === "export" ? "docs-export-menu" : undefined}
-            aria-disabled={off}
-            onClick={() => off === undefined && setMenu(menu === "export" ? null : "export")}
-          >
-            {word("export")}
-          </button>
-          {menu === "export" && (
-            <Menu
-              id="docs-export-menu"
-              label={word("export")}
-              start="first"
-              items={[
-                { label: word("exportWord"), papKey: "export", onSelect: () => closeMenu(() => void exportAs("docx")) },
-                { label: word("exportPdf"), papKey: "export.pdf", onSelect: () => closeMenu(() => void exportAs("pdf")) },
-              ]}
-              onClose={() => closeMenu(() => exportBtn.current?.focus())}
-            />
-          )}
-        </div>
-        <button type="button" class="quiet ask-button" aria-pressed={panel} onClick={() => setPanel(!panel)}>
-          Ask Plutos
-        </button>
-        <button type="button" class="primary" data-pap-key="save" aria-disabled={off} onClick={() => void save(false)}>
-          {word("save")}
-        </button>
-        <div class="menu-wrap">
-          <button
-            type="button"
-            class="quiet more"
-            ref={moreBtn}
-            data-pap-key="more"
-            aria-label="More"
-            aria-haspopup="menu"
-            aria-expanded={menu === "more" ? "true" : "false"}
-            aria-controls={menu === "more" ? "docs-more-menu" : undefined}
-            onClick={() => setMenu(menu === "more" ? null : "more")}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-              <circle cx="5" cy="12" r="1.8" />
-              <circle cx="12" cy="12" r="1.8" />
-              <circle cx="19" cy="12" r="1.8" />
-            </svg>
-          </button>
-          {menu === "more" && (
-            <Menu
-              id="docs-more-menu"
-              label="More"
-              start="first"
-              items={[
-                { label: "New", onSelect: () => closeMenu(() => void newDoc()) },
-                { label: "Open", onSelect: () => closeMenu(() => void openDialog()) },
-                ...(off === undefined ? [{ label: "Save as", onSelect: () => closeMenu(() => void save(true)) }] : []),
-                { label: "Close", separatorBefore: true, onSelect: () => closeMenu(() => void closeWindow()) },
-              ]}
-              onClose={() => closeMenu(() => moreBtn.current?.focus())}
-            />
-          )}
-        </div>
-      </div>
-
-      {none === null && (
-        <Toolbar view={viewRef.current} rev={rev} onAddImage={() => void addImage()} onProblem={(text) => setNotice({ text, bad: true })} />
-      )}
+      <EditorBar
+        label="Document"
+        name={name}
+        exports={[
+          { label: word("exportWord"), papKey: "export", run: () => void exportAs("docx") },
+          { label: word("exportPdf"), papKey: "export.pdf", run: () => void exportAs("pdf") },
+        ]}
+        ask={{ on: panel, toggle: () => setPanel(!panel) }}
+        more={[
+          { label: "New", run: () => void newDoc() },
+          { label: "Open", run: () => void openDialog() },
+          ...(off ? [] : [{ label: "Save as", run: () => void save(true) }]),
+          ...onlyOffice.items,
+          ...(view ? docMore(view, () => setLinking(true)) : []),
+          { label: "Close", separatorBefore: true, run: () => void closeWindow() },
+        ]}
+        onSave={() => void save(false)}
+        off={off}
+        onLeave={() => viewRef.current?.focus()}
+      >
+        {view && <DocTools view={view} onAddImage={() => void addImage()} />}
+      </EditorBar>
+      {onlyOffice.question}
+      {view && <DocStrip view={view} linking={linking} onLinked={() => setLinking(false)} onProblem={(text) => setNotice({ text, bad: true })} />}
 
       {recover && (!ownKept || none !== null) && (
         <div class="banner" role="status">
@@ -1028,11 +955,15 @@ function Docs({ app }: { app: AppApi }) {
         )}
       </div>
 
-      <div class="footer" role="status" aria-live="polite">
-        <span class="state">{status}</span>
-        {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
-        {autosaveOff && <span class="autosave-off">{AUTOSAVE_OFF}</span>}
-        {notice && !notice.bad && none === null && <span>{notice.text}</span>}
+      <div class="edfoot">
+        <div class="edfoot-status" role="status" aria-live="polite">
+          <span class="state">{status}</span>
+          {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
+          {autosaveOff && <span class="autosave-off">{AUTOSAVE_OFF}</span>}
+          {notice && !notice.bad && none === null && <span>{notice.text}</span>}
+        </div>
+        {/* Not in the status: a screen reader would say it at every word. */}
+        {view && <span class="word-count">{count === 1 ? "1 word" : `${count.toLocaleString("en")} words`}</span>}
       </div>
 
       {confirm && (

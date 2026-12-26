@@ -1,7 +1,7 @@
 //! The safe desktop (design 9.5.6), the parts that need no GTK.
 //!
 //! systemd restarts `pikko-shell.service` on failure; after three starts
-//! in 60 s it stops trying and starts `pikko-safe.service`
+//! in 5 minutes it stops trying and starts `pikko-safe.service`
 //! (`OnFailure=`). That runs `pikko-safe`, a native GTK card (no WebKit,
 //! nothing from the shell) with [`COPY`] and three buttons ([`Choice`]):
 //!

@@ -9,6 +9,7 @@
 // For the agent, each cell that shows is keyed `sheet.cell.<A1>`; the cells
 // drawn just past the edges (to fill a partly scrolled row or column) are
 // not, so a key always names a cell one can see.
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type CellData, cellRef, colName, COL_W, HEAD_H, HEAD_W, keyOf, ROW_H } from "./types";
 
@@ -39,7 +40,10 @@ interface Props {
   onEdit(): void;
   onView(view: View): void;
   onUndo(): void;
+  onRedo(): void;
   gridRef: { current: HTMLDivElement | null };
+  /** What lies over the cells (the charts): told how far they are scrolled and how much room they have. */
+  over(view: { top: number; left: number; w: number; h: number }): ComponentChildren;
 }
 
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n));
@@ -105,9 +109,13 @@ export function Grid(p: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      if (e.key.toLowerCase() === "z" && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
         e.preventDefault();
         p.onUndo();
+      } else if (k === "y" || k === "z") {
+        e.preventDefault();
+        p.onRedo();
       }
       return;
     }
@@ -210,30 +218,33 @@ export function Grid(p: Props) {
   }
 
   return (
-    <div
-      ref={(el) => {
-        p.gridRef.current = el;
-      }}
-      class="grid"
-      role="grid"
-      tabIndex={0}
-      aria-label="Spreadsheet"
-      aria-rowcount={p.totalRows + 1}
-      aria-colcount={p.totalCols + 1}
-      onScroll={onScroll}
-      onKeyDown={onKeyDown}
-    >
-      <div class="sizer" role="presentation" style={{ width: `${HEAD_W + p.totalCols * COL_W}px`, height: `${HEAD_H + p.totalRows * ROW_H}px` }}>
-        <div class="viewport" role="presentation" style={{ width: `${size.w}px`, height: `${size.h}px` }}>
-          <div role="row" aria-rowindex={1} class="head-row" style={{ height: `${HEAD_H}px` }}>
-            <div class="corner" style={{ width: `${HEAD_W}px` }} role="columnheader" aria-colindex={1} aria-label="Row numbers" />
-            <div class="head-cells" role="presentation" style={{ left: `${HEAD_W}px` }}>
-              {heads}
+    <div class="grid-wrap">
+      <div
+        ref={(el) => {
+          p.gridRef.current = el;
+        }}
+        class="grid"
+        role="grid"
+        tabIndex={0}
+        aria-label="Spreadsheet"
+        aria-rowcount={p.totalRows + 1}
+        aria-colcount={p.totalCols + 1}
+        onScroll={onScroll}
+        onKeyDown={onKeyDown}
+      >
+        <div class="sizer" role="presentation" style={{ width: `${HEAD_W + p.totalCols * COL_W}px`, height: `${HEAD_H + p.totalRows * ROW_H}px` }}>
+          <div class="viewport" role="presentation" style={{ width: `${size.w}px`, height: `${size.h}px` }}>
+            <div role="row" aria-rowindex={1} class="head-row" style={{ height: `${HEAD_H}px` }}>
+              <div class="corner" style={{ width: `${HEAD_W}px` }} role="columnheader" aria-colindex={1} aria-label="Row numbers" />
+              <div class="head-cells" role="presentation" style={{ left: `${HEAD_W}px` }}>
+                {heads}
+              </div>
             </div>
+            {rows}
           </div>
-          {rows}
         </div>
       </div>
+      {p.over({ top: scroll.top, left: scroll.left, w: bodyW, h: bodyH })}
     </div>
   );
 }

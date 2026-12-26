@@ -1,11 +1,13 @@
-// Photos (board: "Photos: library, viewer, edits on device"). The library is
+// Photos (board: PvPhotos): the photos under the month they are from, with the
+// groups beside them. The library is
 // the Pictures folder, looked through in the background by the host; this page
 // asks for groups and 200 photos at a time and draws them. Everything happens
 // on this device: there is no face recognition and no cloud. Names and places
 // are drawn as text, and the page holds photo numbers, never paths.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { appCall } from "@plutos/app/appbridge";
+import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
+import { followContrast } from "../../lib/a11y";
 import { Library, type Pages } from "./Library";
 import "./photos.css";
 import { type Group, type GroupsReply, type ScanState, words } from "./types";
@@ -115,24 +117,6 @@ function Photos({ app }: { app: AppApi }) {
   const place = by === "place";
   return (
     <div class="photos">
-      <div class="ph-bar" hidden={viewing !== null}>
-        <span class="ph-title">Photos</span>
-        <div class="ph-by" role="radiogroup" aria-label="Group photos by">
-          {(["month", "place"] as const).map((b) => (
-            <button
-              key={b}
-              type="button"
-              role="radio"
-              class="ph-key"
-              aria-checked={by === b}
-              onClick={() => setBy(b)}
-            >
-              {b === "month" ? "By month" : "By place"}
-            </button>
-          ))}
-        </div>
-        <span class="ph-device">Edits happen on this device</span>
-      </div>
       {notice && viewing === null ? (
         <p class="ph-notice" data-bad={notice.bad ? "true" : "false"} role={notice.bad ? "alert" : "status"}>
           <span dir="auto">{notice.text}</span>
@@ -160,6 +144,13 @@ function Photos({ app }: { app: AppApi }) {
       ) : null}
       <div class="ph-body" hidden={viewing !== null}>
         <nav class="ph-groups" aria-label="Groups">
+          <div class="ph-by" role="radiogroup" aria-label="Group photos by">
+            {(["month", "place"] as const).map((b) => (
+              <button key={b} type="button" role="radio" class="ph-key" aria-checked={by === b} onClick={() => setBy(b)}>
+                {b === "month" ? "By month" : "By place"}
+              </button>
+            ))}
+          </div>
           <button type="button" class="ph-group" aria-current={group === "all"} onClick={() => setGroup("all")}>
             <span>All photos</span>
           </button>
@@ -183,10 +174,12 @@ function Photos({ app }: { app: AppApi }) {
               <span class="ph-n">{g.count.toLocaleString()}</span>
             </button>
           ))}
+          <p class="ph-device">Edits happen on this device</p>
         </nav>
         <div class="ph-main">
           <Library
             group={group}
+            heading={group !== "all" ? (groups.find((g) => g.key === group)?.title ?? "") : place ? "All photos" : null}
             generation={generation}
             focusIndex={focus}
             onOpen={setViewing}
@@ -217,4 +210,11 @@ function Photos({ app }: { app: AppApi }) {
   );
 }
 
+// High contrast (hc.css) when the system asks for it, or when the host says
+// {"event":"contrast","data":{"high":true}}, as Files does.
+const contrast = followContrast();
+onHostEvent((e) => {
+  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
+  if (event?.event === "contrast") contrast(event.data?.high === true);
+});
 startApp((app) => <Photos app={app} />, { look: "light" });

@@ -11,7 +11,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_v1::{self, ZxdgOutputV1};
 
-use super::layout::OutputInfo;
+use super::layout::{OutputInfo, Transform};
 use super::wl::State;
 
 /// One `wl_output` and what it has told us so far.
@@ -24,6 +24,7 @@ pub struct OutputEntry {
     geo_pos: Option<(i32, i32)>,
     mode: Option<(i32, i32)>,
     factor: i32,
+    transform: Transform,
     logical_pos: Option<(i32, i32)>,
     logical_size: Option<(i32, i32)>,
 }
@@ -38,6 +39,7 @@ impl OutputEntry {
             geo_pos: None,
             mode: None,
             factor: 1,
+            transform: Transform::Normal,
             logical_pos: None,
             logical_size: None,
         }
@@ -45,27 +47,21 @@ impl OutputEntry {
 
     /// The layout entry, once the name and a size are known.
     pub fn info(&self) -> Option<OutputInfo> {
-        let name = self.name.clone()?;
-        let factor = self.factor.max(1);
-        let (lw, lh) = self
-            .logical_size
-            .or_else(|| self.mode.map(|(w, h)| (w / factor, h / factor)))?;
-        if lw <= 0 || lh <= 0 {
-            return None;
-        }
-        let (x, y) = self.logical_pos.or(self.geo_pos).unwrap_or((0, 0));
-        let scale = match self.mode {
-            Some((w, _)) => f64::from(w) / f64::from(lw),
-            None => f64::from(factor),
-        };
-        Some(OutputInfo {
+        let name = self.name.as_deref()?;
+        let pos = self.logical_pos.or(self.geo_pos).unwrap_or((0, 0));
+        OutputInfo::from_wl(
             name,
-            x,
-            y,
-            logical_w: lw,
-            logical_h: lh,
-            scale,
-        })
+            pos,
+            self.mode,
+            self.factor,
+            self.transform,
+            self.logical_size,
+        )
+    }
+
+    /// How a copy of this screen is turned against the layout (KB #75).
+    pub fn transform(&self) -> Transform {
+        self.transform
     }
 
     /// Gives the objects back to the compositor.
@@ -139,7 +135,17 @@ impl Dispatch<WlOutput, u32> for State {
             return;
         };
         match event {
-            wl_output::Event::Geometry { x, y, .. } => o.geo_pos = Some((x, y)),
+            wl_output::Event::Geometry {
+                x, y, transform, ..
+            } => {
+                o.geo_pos = Some((x, y));
+                // A transform it doesn't define leaves the last one.
+                if let WEnum::Value(t) = transform
+                    && let Some(t) = Transform::from_wl(u32::from(t))
+                {
+                    o.transform = t;
+                }
+            }
             wl_output::Event::Mode {
                 flags,
                 width,

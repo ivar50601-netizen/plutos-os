@@ -1,6 +1,7 @@
 /* The system monitor, a white window (startApp's look "light"): two totals on
-   --soft-fill cards, then the apps as a table, numbers right-aligned in
-   tabular figures. All type is in rem so the text scale applies. */
+   --soft-fill cards, their numbers big and at 600, then the apps as a table,
+   numbers right-aligned in tabular figures, and "Force quit…" a quiet word.
+   An error is ink beside a --needs-you dot. All type is in rem so the text scale applies. */
 
 .monitor {
   flex: 1;
@@ -43,14 +44,28 @@ h2 {
   padding: 14px 16px;
 }
 
+.total h2 {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-footnote);
+}
+
 .big {
-  margin: 4px 0 8px;
-  font-size: var(--fs-title);
+  margin: 2px 0 8px;
+  font-family: var(--font-heading);
+  font-size: var(--fs-large-title);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-large-title);
+  letter-spacing: var(--ls-large-title);
   font-variant-numeric: tabular-nums;
 }
 
 .of {
+  font-family: var(--font-ui);
   font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  letter-spacing: var(--ls-body);
   color: var(--quiet);
 }
 
@@ -73,18 +88,21 @@ h2 {
 
 button {
   font: inherit;
-  color: var(--ink);
-  background: var(--page);
-  border: 1px solid var(--hairline);
+  color: var(--quiet);
+  background: transparent;
+  border: 1px solid transparent;
   border-radius: 8px;
-  padding: 6px 12px;
+  padding: 3px 10px;
+  min-height: 2rem;
   cursor: pointer;
 }
 button:hover {
   background: var(--soft-fill);
+  color: var(--ink);
 }
-.quit {
-  padding: 3px 10px;
+[data-hc] button {
+  border-color: var(--ink);
+  color: var(--ink);
 }
 button:focus-visible {
   outline: var(--focus-ring);
@@ -112,7 +130,8 @@ th:first-child {
 }
 
 thead th {
-  font-weight: var(--fw-medium);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-regular);
   color: var(--quiet);
 }
 
@@ -132,8 +151,17 @@ tbody th {
   flex: none;
 }
 
-.icon.bg {
+/* An app with no drawn icon: its first letter on a tile. */
+.icon:not(.art) {
+  display: grid;
+  place-items: center;
   border-radius: 7px;
+  background: var(--chosen-fill);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-semibold);
+}
+
+.icon.bg.bg {
   background: var(--hairline);
 }
 
@@ -157,7 +185,17 @@ p.note {
 
 .error {
   margin: 0;
-  color: var(--needs-you);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.error::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
 }
 
 .waiting {

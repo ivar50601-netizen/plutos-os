@@ -658,6 +658,34 @@ test("looking_dot_names_the_site_a_browser_shows", async ({ page }) => {
   expect(await calls(page)).toEqual([{ call: "shell_stop_reading", args: { app_id: "firefox" } }]);
 });
 
+test("looking_dot_says_who_reads_and_that_more_apps_are_read", async ({ page }) => {
+  // The compositor says which apps are read, a local dump's too: outside a
+  // job the card says "right now", and "And other apps" when it names fewer
+  // than are read.
+  const dump: Event = {
+    event: "pap_reading",
+    data: { apps: [{ app_id: "org.example.Notes", name: "Field Notes" }], more: true },
+  };
+  await open(page);
+  await emit(page, dump);
+  const dot = page.getByRole("button", { name: "Plutos is reading Field Notes and other apps" });
+  await expect(dot).toBeVisible();
+  await dot.click();
+  const card = page.getByRole("dialog", { name: "Plutos is reading" });
+  await expect(card.locator(".privacy-by").first()).toHaveText("These apps, right now");
+  await expect(card.getByText("And other apps")).toBeVisible();
+  await expect(card.getByRole("button", { name: /^Stop reading/ })).toHaveText(["Stop reading Field Notes"]);
+  // A job reads the same app, and nothing more.
+  await emit(page, { event: "pap_reading", data: { apps: [{ app_id: "org.example.Notes", name: "Field Notes" }], job: true } });
+  await expect(card.locator(".privacy-by").first()).toHaveText("This app, for this job");
+  await expect(card.getByText("And other apps")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Plutos is reading Field Notes" })).toBeVisible();
+  // The read ends: the card and the dot go.
+  await emit(page, reading());
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('[data-part="looking"]')).toHaveCount(0);
+});
+
 test("looking_dot_says_the_hosts_refusal", async ({ page }) => {
   await mount(page, "menubar", [BAR, indicator("device"), reading(["org.example.Mail", "Mail"])], {
     replies: { shell_stop_reading: { err: "Plutos isn't reading that app now." } },

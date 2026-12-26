@@ -624,7 +624,8 @@ async function marks(page: Page, extra: Record<string, unknown> = {}, look?: "as
 }
 const unsaved = (page: Page) => page.getByRole("tab", { name: /^Marks.*\(not saved\)$/ });
 const at = (page: Page, cell: string) => sheets(page).locator(`[data-cell="${cell}"]`);
-const pressIn = (page: Page, name: string) => sheets(page).getByRole("button", { name, exact: true }).click();
+const pressIn = (page: Page, name: string) =>
+  ["Open", "New"].includes(name) ? fileCommand(sheets(page), name) : sheets(page).getByRole("button", { name, exact: true }).click();
 const formula = (page: Page) => sheets(page).getByLabel("Formula", { exact: true });
 
 for (const o of [
@@ -728,7 +729,7 @@ const SUGGESTED = { sheets_ask: { edits: [{ row: 0, col: 0, input: "9", before: 
 
 /** Presses Apply on a suggestion of "9" for A1; the answer is held once the host has done it. */
 async function applyHeld(page: Page) {
-  await pressIn(page, "Ask the assistant");
+  await pressIn(page, "Ask Plutos");
   await sheets(page).getByRole("complementary", { name: "Ask the assistant" }).getByRole("textbox").fill("Make it nine");
   await sheets(page).getByRole("complementary", { name: "Ask the assistant" }).getByRole("button", { name: "Ask", exact: true }).click();
   await hold(page, "sheets_apply");

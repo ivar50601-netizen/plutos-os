@@ -5,10 +5,15 @@
 //! search <query> [--limit N]      query at most 100 characters, N from 1 to 30
 //! plan | install | uninstall <source> <id>
 //! installed
+//! today                           what to show first: picks and featured apps
+//! category <word>                 one of Flathub's main categories
+//! details | pictures <source> <id>
 //! ```
 //! Anything else is a usage error: exit 2 and nothing on stdout. An id is parsed by
 //! `AppRef::parse` before any backend is touched. Exit 0 ok, 1 error, 2 usage.
 
+use crate::shelf::Shelf;
+use pikko_appsrc::details::CATEGORIES;
 use pikko_appsrc::{AppRef, InstallPlan, Level, Progress, Source, SourceBackend, SourceError};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -28,6 +33,10 @@ enum Cmd {
     Install(AppRef),
     Uninstall(AppRef),
     Installed,
+    Today,
+    Category(String),
+    Details(AppRef),
+    Pictures(AppRef),
 }
 
 fn source_of(word: &str) -> Option<Source> {
@@ -55,15 +64,23 @@ fn parse(args: &[String]) -> Option<Cmd> {
             }
             search_cmd(q, n)
         }
-        [verb @ ("plan" | "install" | "uninstall"), s, id] => {
+        [
+            verb @ ("plan" | "install" | "uninstall" | "details" | "pictures"),
+            s,
+            id,
+        ] => {
             let app = AppRef::parse(source_of(s)?, id).ok()?;
             Some(match *verb {
                 "plan" => Cmd::Plan(app),
                 "install" => Cmd::Install(app),
+                "details" => Cmd::Details(app),
+                "pictures" => Cmd::Pictures(app),
                 _ => Cmd::Uninstall(app),
             })
         }
         ["installed"] => Some(Cmd::Installed),
+        ["today"] => Some(Cmd::Today),
+        ["category", w] if CATEGORIES.contains(w) => Some(Cmd::Category(w.to_string())),
         _ => None,
     }
 }
@@ -89,6 +106,16 @@ fn emit_error(out: &mut dyn Write, e: &SourceError) -> i32 {
         json!({"error": {"kind": e.kind(), "message": e.to_string()}}),
     );
     EXIT_ERROR
+}
+
+fn emit_result(out: &mut dyn Write, r: Result<Value, SourceError>) -> i32 {
+    match r {
+        Ok(v) => {
+            emit(out, json!({"ok": v}));
+            EXIT_OK
+        }
+        Err(e) => emit_error(out, &e),
+    }
 }
 
 fn level_word(l: Level) -> &'static str {
@@ -136,7 +163,12 @@ fn source_word(s: Source) -> &'static str {
 }
 
 /// Runs one command and returns the exit code. All output goes to `out`.
-pub fn run(args: &[String], backends: &[Box<dyn SourceBackend>], out: &mut dyn Write) -> i32 {
+pub fn run(
+    args: &[String],
+    backends: &[Box<dyn SourceBackend>],
+    shelf: &Shelf,
+    out: &mut dyn Write,
+) -> i32 {
     let Some(cmd) = parse(args) else {
         return EXIT_USAGE;
     };
@@ -193,6 +225,21 @@ pub fn run(args: &[String], backends: &[Box<dyn SourceBackend>], out: &mut dyn W
                 Err(e) => emit_error(out, &e),
             }
         }
+        Cmd::Today => {
+            let shown = shelf.today(backends).map(|s| {
+                for (source, e) in &s.failed {
+                    emit(
+                        out,
+                        json!({"source_error": {"source": source_word(*source), "kind": e.kind()}}),
+                    );
+                }
+                s.value
+            });
+            emit_result(out, shown)
+        }
+        Cmd::Category(word) => emit_result(out, shelf.category(backends, &word)),
+        Cmd::Details(app) => emit_result(out, shelf.details(backends, &app)),
+        Cmd::Pictures(app) => emit_result(out, shelf.pictures(backends, &app)),
         Cmd::Installed => {
             let mut all = Vec::new();
             let mut first_err = None;

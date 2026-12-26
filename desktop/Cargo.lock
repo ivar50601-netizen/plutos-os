@@ -590,6 +590,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "create-plutos-app"
+version = "0.1.0"
+dependencies = [
+ "pikko-app-bridge",
+ "pikko-apps-gen",
+ "pikko-ipc",
+ "plutos-app",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2420,6 +2432,7 @@ dependencies = [
  "pikko-bridge",
  "pikko-ipc",
  "pikko-syscore",
+ "plutos-app",
  "serde",
  "serde_json",
  "ts-rs",
@@ -2541,6 +2554,8 @@ name = "pikko-apps-registry"
 version = "0.1.0"
 dependencies = [
  "pikko-monitor",
+ "pikko-podcasts",
+ "pikko-recorder",
  "plutos-app",
 ]
 
@@ -2896,6 +2911,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pikko-podcasts"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "gstreamer",
+ "gtk4",
+ "pikko-apps-core",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "soup3",
+ "tempfile",
+ "ts-rs",
+ "uuid",
+]
+
+[[package]]
 name = "pikko-polkit"
 version = "0.1.0"
 dependencies = [
@@ -2910,6 +2942,20 @@ dependencies = [
  "tracing-subscriber",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "pikko-recorder"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "gstreamer",
+ "lofty",
+ "plutos-app",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ts-rs",
 ]
 
 [[package]]

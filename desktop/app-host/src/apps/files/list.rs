@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gtk4::gio::{self, prelude::*};
 use gtk4::glib;
@@ -32,6 +32,9 @@ pub const PAGE: u32 = 500;
 const MAX_MATCHES: usize = 500;
 /// How many matches are gathered before sorting and cutting to [`MAX_MATCHES`].
 const GATHER: usize = 4_000;
+/// How long counting what the folders of one page hold may take. A folder
+/// that isn't reached in time has no count.
+const COUNT_TIME: Duration = Duration::from_millis(150);
 
 const ATTRS: &str = "standard::name,standard::type,standard::size,standard::is-symlink,\
 standard::is-hidden,standard::fast-content-type,time::modified";
@@ -300,6 +303,19 @@ pub async fn list(
         .map_err(|e| read_words(&e))?;
     let full = infos.len() as u32 >= PAGE;
     let mut rows: Vec<(EntryMeta, Entry)> = infos.iter().map(|i| row(ctx, &dir, i)).collect();
+    // Only in home: a drive or a server may be slow to answer.
+    if dir.starts_with(&ctx.roots.home) {
+        let folders: Vec<Option<PathBuf>> = infos
+            .iter()
+            .map(|i| {
+                (i.file_type() == gio::FileType::Directory && !i.is_symlink())
+                    .then(|| dir.join(i.name()))
+            })
+            .collect();
+        for (row, n) in rows.iter_mut().zip(counts(folders).await) {
+            row.1.items = n;
+        }
+    }
     sort_by_meta(
         &mut rows,
         SortSpec {
@@ -321,6 +337,40 @@ pub async fn list(
         entries: rows.into_iter().map(|r| r.1).collect(),
         next_offset: full.then_some(next),
     })
+}
+
+/// How many things each folder holds, counted on a worker thread. The list
+/// waits [`COUNT_TIME`] at the most, also when a folder never answers.
+async fn counts(folders: Vec<Option<PathBuf>>) -> Vec<Option<u32>> {
+    let deadline = Instant::now() + COUNT_TIME;
+    let work = gio::spawn_blocking(move || {
+        folders
+            .iter()
+            .map(|f| f.as_deref().and_then(|f| count_items(f, deadline)))
+            .collect::<Vec<_>>()
+    });
+    match glib::future_with_timeout(COUNT_TIME * 2, work).await {
+        Ok(Ok(n)) => n,
+        _ => Vec::new(),
+    }
+}
+
+/// How many things `dir` holds, hidden ones not counted. None when it can't
+/// be read, or not by `deadline`.
+fn count_items(dir: &Path, deadline: Instant) -> Option<u32> {
+    if Instant::now() > deadline {
+        return None;
+    }
+    let mut n = 0u32;
+    for (i, entry) in std::fs::read_dir(dir).ok()?.enumerate() {
+        if i % 64 == 63 && Instant::now() > deadline {
+            return None;
+        }
+        if !entry.ok()?.file_name().as_encoded_bytes().starts_with(b".") {
+            n += 1;
+        }
+    }
+    Some(n)
 }
 
 /// One folder entry as the page sees it, with its token.
@@ -367,6 +417,7 @@ fn row(ctx: &AppCtx, dir: &Path, info: &gio::FileInfo) -> (EntryMeta, Entry) {
             is_dir,
             hidden,
             link_outside,
+            items: None,
         },
     )
 }
@@ -480,6 +531,7 @@ fn listing_of(
             is_dir: m.is_dir,
             hidden: false,
             link_outside: false,
+            items: None,
         })
         .collect();
     Listing {
@@ -546,4 +598,27 @@ pub async fn smart(ctx: &AppCtx, which: SmartFolder) -> Result<Listing, String> 
         _ => Vec::new(),
     };
     Ok(listing_of(ctx, crumbs, found, key, descending))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_counts_what_it_shows() {
+        let dir = std::env::temp_dir().join(format!("pikko-count-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a folder")).unwrap();
+        let soon = Instant::now() + Duration::from_secs(60);
+        assert_eq!(count_items(&dir.join("a folder"), soon), Some(0));
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        std::fs::write(dir.join(".hidden"), "h").unwrap();
+        assert_eq!(count_items(&dir, soon), Some(2));
+        // What can't be read, or not in time, has no count.
+        assert_eq!(count_items(&dir.join("gone"), soon), None);
+        let past = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(count_items(&dir, past), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

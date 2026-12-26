@@ -92,7 +92,8 @@
 //!                            event (scene_added opens the ring with
 //!                            pap-schema's RingConsumer and prints its first
 //!                            frame), and stdin commands `features LIST`,
-//!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
+//!                            `subscribe`, `unsubscribe`, `resubscribe` (both
+//!                            in one flush), `invoke HEX` (the
 //!                            bytes to every scene it holds), `invoke-n N
 //!                            HEX` (N of them at once), `invoke-sync-n N` (N
 //!                            at once, each its own number as 4 bytes and
@@ -102,10 +103,17 @@
 //!                            {"done":"<command>"}; scene_rights and
 //!                            invoke_refused are printed too
 //!   probe pap-admin          a plutos_agent_v1 admin (the shell's side):
-//!                            prints {"bound":true}, then takes stdin
-//!                            commands `set APP_ID RIGHTS FLAGS` and
-//!                            `clear APP_ID`, each answered by
-//!                            {"done":"<command>"}
+//!                            prints {"bound":true,"version":N}, then takes
+//!                            stdin commands `set APP_ID RIGHTS FLAGS`,
+//!                            `clear APP_ID`, `sites APP_ID LIST` (version
+//!                            2: LIST is comma-separated origins, `-` for
+//!                            none, sent in chunks of at most 3072 bytes)
+//!                            and `sites-chunk APP_ID FLAGS TEXT` (one chunk
+//!                            as it is: TEXT's commas become NULs, `-` is
+//!                            empty, `big` is 3073 bytes), each answered by
+//!                            {"done":"<command>"}; at version 3 (less with
+//!                            PROBE_PAP_ADMIN_VERSION) it prints reading as
+//!                            {"reading":{"apps":[...],"more":false}}
 //!   probe pap-layer NAMESPACE [again|early-again]  a layer-shell surface in
 //!                            that namespace with a scene (made after the
 //!                            role; with early-again, before it) and a good
@@ -1061,7 +1069,32 @@ mod linux {
         delegate_noop!(Pap: XdgPositioner);
         delegate_noop!(Pap: ignore PlutosAgentProviderV1);
         delegate_noop!(Pap: ignore PlutosAgentSceneHandleV1);
-        delegate_noop!(Pap: PlutosAgentAdminV1);
+
+        impl Dispatch<PlutosAgentAdminV1, ()> for Pap {
+            fn event(
+                _: &mut Self,
+                _: &PlutosAgentAdminV1,
+                event: <PlutosAgentAdminV1 as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::Event as E;
+                // Version 3: the apps read now, NUL-terminated identities.
+                if let E::Reading { apps, flags } = event {
+                    let apps: Vec<String> = apps
+                        .split(|b| *b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| esc(&String::from_utf8_lossy(s)))
+                        .collect();
+                    emit(&format!(
+                        "{{\"reading\":{{\"apps\":[{}],\"more\":{}}}}}",
+                        apps.join(","),
+                        flags & 1 == 1
+                    ));
+                }
+            }
+        }
         delegate_noop!(Pap: ignore WlOutput);
         delegate_noop!(Pap: ZwlrLayerShellV1);
         delegate_noop!(Pap: ExtSessionLockManagerV1);
@@ -1202,9 +1235,54 @@ mod linux {
                         "{{\"teach_anchor\":{{\"request\":{request},\"node\":{}}}}}",
                         join(node_hi, node_lo)
                     )),
+                    // Version 2: one chunk of the app's site list, its
+                    // NUL-separated origins as a list.
+                    E::Sites { chunk, flags } => {
+                        let sites: Vec<String> = chunk
+                            .split(|b| *b == 0)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| esc(&String::from_utf8_lossy(s)))
+                            .collect();
+                        emit(&format!(
+                            "{{\"sites\":{{\"flags\":{flags},\"bytes\":{},\"sites\":[{}]}}}}",
+                            chunk.len(),
+                            sites.join(",")
+                        ));
+                    }
                     _ => {}
                 }
             }
+        }
+
+        /// The longest chunk of a site list (`set_sites`).
+        const SITES_CHUNK_MAX: usize = 3072;
+
+        /// `sites` in chunks of at most [`SITES_CHUNK_MAX`] bytes, NUL
+        /// between origins, flags first (1) and last (2): what the shell
+        /// sends (pikko-shell-core's `pap_rights::chunks`).
+        fn site_chunks(sites: &[&str]) -> Vec<(Vec<u8>, u32)> {
+            let mut out: Vec<Vec<u8>> = vec![Vec::new()];
+            for s in sites {
+                let last = out.last_mut().expect("one chunk");
+                let more = if last.is_empty() {
+                    s.len()
+                } else {
+                    s.len() + 1
+                };
+                if !last.is_empty() && last.len() + more > SITES_CHUNK_MAX {
+                    out.push(Vec::new());
+                }
+                let last = out.last_mut().expect("one chunk");
+                if !last.is_empty() {
+                    last.push(0);
+                }
+                last.extend_from_slice(s.as_bytes());
+            }
+            let n = out.len();
+            out.into_iter()
+                .enumerate()
+                .map(|(i, c)| (c, u32::from(i == 0) | if i + 1 == n { 2 } else { 0 }))
+                .collect()
         }
 
         impl Dispatch<PlutosAgentConsumerV1, ()> for Pap {
@@ -1918,13 +1996,21 @@ mod linux {
                 registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
             let qh = queue.handle();
             let mut state = Pap::default();
-            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+            // Version 3 (reading) unless PROBE_PAP_ADMIN_VERSION says less.
+            let most = std::env::var("PROBE_PAP_ADMIN_VERSION")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3);
+            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=most, ()).map_err(|_| {
                 "this compositor does not offer plutos_agent_admin_v1 (the shell only)".to_string()
             })?;
             if !roundtrip(&mut queue, &mut state)? {
                 return Ok(());
             }
-            emit("{\"bound\":true}");
+            emit(&format!(
+                "{{\"bound\":true,\"version\":{}}}",
+                admin.version()
+            ));
             let rx = commands();
             loop {
                 while let Ok(cmd) = rx.try_recv() {
@@ -1940,6 +2026,26 @@ mod linux {
                         ["clear", app] => {
                             admin.clear(app.to_string());
                             "clear"
+                        }
+                        ["sites", app, list] => {
+                            let sites: Vec<&str> = match *list {
+                                "-" => Vec::new(),
+                                l => l.split(',').filter(|s| !s.is_empty()).collect(),
+                            };
+                            for (chunk, flags) in site_chunks(&sites) {
+                                admin.set_sites(app.to_string(), chunk, flags);
+                            }
+                            "sites"
+                        }
+                        ["sites-chunk", app, flags, text] => {
+                            let flags = flags.parse().map_err(|_| format!("bad flags {flags}"))?;
+                            let chunk = match *text {
+                                "-" => Vec::new(),
+                                "big" => vec![b'a'; SITES_CHUNK_MAX + 1],
+                                t => t.replace(',', "\0").into_bytes(),
+                            };
+                            admin.set_sites(app.to_string(), chunk, flags);
+                            "sites-chunk"
                         }
                         _ => {
                             emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
@@ -1978,9 +2084,16 @@ mod linux {
             let wm: XdgWmBase = globals
                 .bind(&qh, 1..=1, ())
                 .map_err(|_| "no xdg_wm_base".to_string())?;
-            let provider: PlutosAgentProviderV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
-                "this compositor does not offer plutos_agent_provider_v1".to_string()
-            })?;
+            // Version 2 (sites) unless PROBE_PAP_VERSION says 1.
+            let most = if std::env::var("PROBE_PAP_VERSION").as_deref() == Ok("1") {
+                1
+            } else {
+                2
+            };
+            let provider: PlutosAgentProviderV1 =
+                globals.bind(&qh, 1..=most, ()).map_err(|_| {
+                    "this compositor does not offer plutos_agent_provider_v1".to_string()
+                })?;
 
             let surface = compositor.create_surface(&qh, ());
             let xdg = wm.get_xdg_surface(&surface, &qh, ());
@@ -3225,6 +3338,12 @@ mod linux {
                         "follow" => state.follow = Some(rest.to_string()),
                         "subscribe" => state.handles.iter().for_each(|h| consumer.subscribe(h)),
                         "unsubscribe" => state.handles.iter().for_each(|h| consumer.unsubscribe(h)),
+                        // Both in one flush, as the helper asks for a fresh
+                        // snapshot.
+                        "resubscribe" => state.handles.iter().for_each(|h| {
+                            consumer.unsubscribe(h);
+                            consumer.subscribe(h);
+                        }),
                         "invoke" => {
                             let bytes = unhex(rest)?;
                             state

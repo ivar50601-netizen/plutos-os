@@ -267,14 +267,7 @@ button:disabled {
 .tool:hover:not(:disabled) {
   background: var(--press);
 }
-/* The layout that is chosen: blue on the chosen fill. */
-.tool[aria-pressed="true"] {
-  background: var(--chosen-fill);
-  color: var(--brand);
-  font-weight: var(--fw-semibold);
-}
 [data-hc] .tool,
-[data-hc] .chip,
 [data-hc] .btn {
   border-color: var(--ink);
 }
@@ -282,67 +275,8 @@ button:disabled {
   display: flex;
   gap: 2px;
 }
-.menu-wrap {
-  position: relative;
-}
-.menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 5;
-  width: 240px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--page);
-  border: 1px solid var(--hairline);
-  box-shadow: var(--lift);
-}
-.menu-item {
-  display: block;
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  font-weight: var(--fw-regular);
-  text-align: start;
-}
-.menu-item:hover,
-.menu-item:focus-visible {
-  background: var(--soft-fill);
-}
-
-.smart {
-  display: flex;
-  gap: 8px;
-  padding: 0 20px 8px;
-}
-.chip {
-  min-height: 32px;
-  padding: 4px 14px;
-  border: 1px solid var(--hairline);
-  border-radius: 99px;
-  background: transparent;
-  color: var(--quiet);
-}
-.chip:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-.chip[aria-pressed="true"] {
-  background: var(--chosen-fill);
-  border-color: var(--chosen-fill);
-  color: var(--brand);
-  font-weight: var(--fw-semibold);
-}
-[data-hc] .chip[aria-pressed="true"] {
-  border-color: var(--brand);
-}
 /* High contrast wants 7:1: --brand on the chosen fill is 6.1:1, so words
    that are blue at rest turn ink there. */
-[data-hc] .tool[aria-pressed="true"],
-[data-hc] .chip[aria-pressed="true"],
 [data-hc] .tool.next {
   color: var(--ink);
 }
@@ -374,7 +308,9 @@ button:disabled {
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
   gap: 8px;
 }
-.list.list {
+/* The grid is `list grid` and the list `list rows`: `.list.list` would match
+   both. */
+.list.rows {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -429,41 +365,46 @@ button:disabled {
   border-radius: 10px;
   text-align: center;
 }
-/* A row: 38 px, 8 px corners, the icon at 18 px; size, kind and date in
-   their own columns, quiet at 13 px; what the Bin says under the name. */
-.list.list .item {
+/* A row: 38 px, 8 px corners, the icon at 18 px; size (how many things, for
+   a folder) and date in their own columns, quiet at 13 px, with the kind
+   between them while the list is sorted by it; what the Bin says under the
+   name. */
+.list.rows .item {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 72px 104px 96px;
+  grid-template-columns: 18px minmax(0, 1fr) 5rem 6rem;
   align-items: center;
   column-gap: 12px;
   row-gap: 0;
   padding: 4px 12px;
   min-height: 38px;
 }
-.list.list .glyph {
+.list.rows.kinds .item {
+  grid-template-columns: 18px minmax(0, 1fr) 5rem 6.5rem 6rem;
+}
+.list.rows .glyph {
   width: 18px;
   height: 18px;
   grid-row: 1;
   stroke-width: 1.8;
 }
-.list.list .item > .name,
-.list.list .item > .rename {
+.list.rows .item > .name,
+.list.rows .item > .rename {
   grid-row: 1;
   grid-column: 2;
 }
-.list.list .item > .col {
+.list.rows .item > .col {
   grid-row: 1;
 }
-.list.list .item > .size {
+.list.rows .item > .size {
   grid-column: 3;
 }
-.list.list .item > .kind {
+.list.rows .item > .kind {
   grid-column: 4;
 }
-.list.list .item > .date {
-  grid-column: 5;
+.list.rows .item > .date {
+  grid-column: -2;
 }
-.list.list .item > .sub {
+.list.rows .item > .sub {
   grid-row: 2;
 }
 /* Folders blue, files quiet. */
@@ -494,7 +435,7 @@ button:disabled {
   letter-spacing: var(--ls-footnote);
   line-height: 1.3;
 }
-.list.list .name {
+.list.rows .name {
   -webkit-line-clamp: 2;
   font-size: var(--fs-body);
   line-height: var(--lh-body);

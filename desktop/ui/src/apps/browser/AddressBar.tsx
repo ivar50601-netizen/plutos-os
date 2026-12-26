@@ -16,6 +16,7 @@ import { SUGGESTIONS_ID, Suggestions, inputOf, optionId, useSuggestions } from "
 
 const LOCK = "M6.5 9V7a3.5 3.5 0 0 1 7 0v2M5.5 9h9v7h-9z";
 const WARN = "M10 3.5 17 16H3zM10 8.5v3.5M10 14v.01";
+const FIND = "M9 4a5 5 0 1 0 0 10A5 5 0 0 0 9 4zM12.7 12.7 16.5 16.5";
 const KEY = "M12.5 8.5a3 3 0 1 0-2.9 3H11l1 1h1.5v1.5H15V16h1.5v-2.2l-3.1-3.1a3 3 0 0 0-.9-2.2z";
 
 const SECURITY: Record<Security, { label: string; text: string | null; d: string }> = {
@@ -111,7 +112,13 @@ export function AddressBar({
   return (
     <div class="br-address">
       <div class="br-field" data-problem={problem ? "" : undefined}>
-        {url !== "" && tab ? <SecurityBadge security={tab.security} /> : null}
+        {url !== "" && tab ? (
+          <SecurityBadge security={tab.security} />
+        ) : (
+          <svg class="br-icon br-find" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d={FIND} />
+          </svg>
+        )}
         <input
           ref={input}
           type="text"
@@ -119,6 +126,7 @@ export function AddressBar({
           class="br-input"
           role="combobox"
           aria-label="Address"
+          data-pap-key="browser.address"
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={open ? SUGGESTIONS_ID : undefined}

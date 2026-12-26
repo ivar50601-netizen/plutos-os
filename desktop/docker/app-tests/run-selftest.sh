@@ -2,7 +2,8 @@
 # Native self-test of run.sh (no Docker, no display): the runner must not hang
 # on a test that leaves a background process holding its output, must kill
 # a test that overruns its deadline, finds an app's own tests in its folder
-# by name, and refuses two tests of one name.
+# by name, runs them with no names given (the form CI uses), and refuses
+# two tests of one name.
 #   desktop/docker/app-tests/run-selftest.sh
 set -euo pipefail
 
@@ -71,6 +72,15 @@ assert_has "$out" "TIMED OUT after 2s"
 out="$(run demo ok)" || { echo "$out" >&2; exit 1; }
 assert_has "$out" "PASS demo"
 assert_has "$out" "PASS ok"
+
+# No names, the form CI uses: every test runs, the apps' own ones too.
+mkdir -p "$dir/only/apps/demo/tests"
+cp "$dir/t_ok.sh" "$dir/only/t_ok.sh"
+cp "$dir/apps/demo/tests/t_demo.sh" "$dir/only/apps/demo/tests/t_demo.sh"
+out="$(PIKKO_APP_TESTS_DIR="$dir/only" PIKKO_APP_TESTS_APPS="$dir/only/apps" "$HERE/run.sh" 2>&1)" || { echo "$out" >&2; exit 1; }
+assert_has "$out" "PASS ok"
+assert_has "$out" "PASS demo"
+assert_has "$out" "ALL APP TESTS PASSED"
 
 # Two tests of one name: the runner refuses to pick one.
 mkdir -p "$dir/apps/other/tests"

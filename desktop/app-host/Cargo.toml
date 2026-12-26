@@ -90,21 +90,24 @@ license-file = ["../../core/packaging/copyright", "0"]
 changelog = "../packaging/changelog-apps"
 extended-description = """\
 Plutos's built-in apps: Calculator, Clock, Notes, Files, Viewer, Settings, Terminal, App Store, \
-Docs, Sheets, Slides, Photos, Music, Video player, Camera and made apps. They \
+Docs, Sheets, Slides, Photos, Music, Video player, Camera, Plutos Browser and made apps. They \
 run as one small process each and release their web view when hidden."""
 section = "x11"
 priority = "optional"
 maintainer-scripts = "debian/"
-depends = "$auto, pikko-desktop, libwebkitgtk-6.0-4, libgtk4-layer-shell0, gvfs-backends, gvfs-fuse, udisks2, fonts-inter, fonts-sora, fonts-ibm-plex, libvte-2.91-gtk4-0, pikko (>= 0.1.0), flatpak, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gtk4, libheif1, libheif-plugin-libde265, libheif-plugin-aomdec, libsqlite3-0, fonts-liberation, fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-noto-core, fonts-lohit-taml, pipewire-bin, tzdata, wireplumber, xdg-desktop-portal"
+# bubblewrap and xdg-dbus-proxy: Plutos Browser's page sandbox, named here so it
+# never rests on what WebKit's own package happens to pull in (Task 45l).
+depends = "$auto, pikko-desktop, libwebkitgtk-6.0-4, libgtk4-layer-shell0, gvfs-backends, gvfs-fuse, udisks2, fonts-inter, fonts-sora, fonts-ibm-plex, libvte-2.91-gtk4-0, pikko (>= 0.1.0), flatpak, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-gtk4, libheif1, libheif-plugin-libde265, libheif-plugin-aomdec, libsqlite3-0, bubblewrap, xdg-dbus-proxy, fonts-liberation, fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-noto-core, fonts-lohit-taml, pipewire-bin, tzdata, wireplumber, xdg-desktop-portal"
 assets = [
   ["../../core/packaging/THIRD-PARTY-NOTICES.txt", "usr/share/doc/pikko-apps/THIRD-PARTY-NOTICES.txt", "644"],
   ["target/release/pikko-app", "usr/bin/", "755"],
   ["target/release/pikko-terminal", "usr/bin/", "755"],
   # The Camera is its own native window (GTK preview + web controls), not a pikko-app page.
   ["target/release/pikko-camera", "usr/bin/", "755"],
-  # Plutos Browser (Task 45a): no desktop entry of its own yet (45l installs
-  # it); the ready-made web apps below open it. The pikko-browser .deb is the Firefox
-  # add-on's package, so the browser ships here.
+  # Plutos Browser (Task 45a): its app-list entry and icon (Task 45l) are with the
+  # other apps' below; the ready-made web apps open it too. The pikko-browser .deb is
+  # the Firefox add-on's package, so the browser ships here. Its entry names no MIME
+  # type: Firefox stays the default browser until the 50-site count (45k) says otherwise.
   ["target/release/pikko-browser", "usr/bin/", "755"],
   # Its AppArmor profile: userns for /usr/bin/pikko-browser only, so WebKit's
   # sandbox works under Ubuntu's user-namespace limit. A conffile (cargo-deb
@@ -131,6 +134,7 @@ assets = [
   ["../ringer/data/pikko-ringer.service", "usr/lib/systemd/user/", "644"],
   ["../ringer/data/org.pikkoos.Ringer1.service", "usr/share/dbus-1/services/", "644"],
   ["../session/data/units/pikko-session.target.d/pikko-ringer.conf", "usr/lib/systemd/user/pikko-session.target.d/", "644"],
+  ["../apps/data/org.pikkoos.Browser.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Camera.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Calculator.desktop", "usr/share/applications/", "644"],
   ["../apps/data/org.pikkoos.Clock.desktop", "usr/share/applications/", "644"],
@@ -173,6 +177,7 @@ assets = [
   # The built-in apps' icons, the same drawings the dock and the Apps grid show
   # (desktop/ui/src/lib/appicons); each .desktop entry names its own.
   ["../ui/src/lib/appicons/org.pikkoos.AppStore.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+  ["../ui/src/lib/appicons/org.pikkoos.Browser.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Calculator.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Camera.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
   ["../ui/src/lib/appicons/org.pikkoos.Clock.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
@@ -196,6 +201,10 @@ assets = [
   # apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit)
   ["../apps/data/org.pikkoos.Monitor.desktop", "usr/share/applications/", "644"],
   ["../apps/monitor/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Monitor.svg", "644"],
+  ["../apps/data/org.pikkoos.Podcasts.desktop", "usr/share/applications/", "644"],
+  ["../apps/podcasts/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Podcasts.svg", "644"],
+  ["../apps/data/org.pikkoos.Recorder.desktop", "usr/share/applications/", "644"],
+  ["../apps/recorder/icon.svg", "usr/share/icons/hicolor/scalable/apps/org.pikkoos.Recorder.svg", "644"],
   # apps-gen: end
   ["../apps/data/pikko-apps.lintian-overrides", "usr/share/lintian/overrides/pikko-apps", "644"],
   ["../apps/data/terminal/bashrc", "usr/share/pikko/terminal/", "644"],
