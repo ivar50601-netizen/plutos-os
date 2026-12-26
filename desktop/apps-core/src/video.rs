@@ -570,18 +570,12 @@ pub enum Trouble {
     NoPlayer,
 }
 
-/// What to say about it, and whether another player would help.
+/// What to say about it. No other player is offered (it would name an outside
+/// app and send people elsewhere to install it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Words {
     pub title: String,
     pub detail: String,
-    pub get_player: bool,
-}
-
-/// Another player, which knows every format that has a name here.
-fn vlc(format: Option<&str>) -> String {
-    let can = if format.is_some() { "can" } else { "may" };
-    format!("VLC, a free player, {can} play it.")
 }
 
 pub fn words(trouble: &Trouble) -> Words {
@@ -621,16 +615,14 @@ pub fn words(trouble: &Trouble) -> Words {
         ),
         Trouble::Format(format) => {
             return Words {
-                title: "This video can't play here yet".to_owned(),
-                detail: format!("{} {}", which(format), vlc(format.name)),
-                get_player: true,
+                title: "This video can't play here".to_owned(),
+                detail: which(format),
             };
         }
     };
     Words {
         title: title.to_owned(),
         detail: detail.to_owned(),
-        get_player: false,
     }
 }
 
@@ -642,8 +634,7 @@ pub fn no_sound(name: Option<&str>) -> Words {
     };
     Words {
         title: "There is no sound".to_owned(),
-        detail: format!("{why} {}", vlc(name)),
-        get_player: true,
+        detail: why,
     }
 }
 

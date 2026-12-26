@@ -21,7 +21,7 @@ const FILM: VideoView = {
   words: null,
 };
 const NONE: Partial<VideoView> = { name: "", at: 0, length: null, can_seek: false, subtitles: [], track: null };
-const NO_SOUND = { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that.", get_player: true };
+const NO_SOUND = { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that." };
 
 async function show(page: Page, view: Partial<VideoView> = {}) {
   await mountApp(page, "video", { replies: { video_state: { ...FILM, ...view } } });
@@ -332,8 +332,8 @@ test("a film without its sound says so until it is put away", async ({ page }) =
   await expect(said(page)).toContainText("There is no sound.");
   await page.clock.runFor(10_000);
   await expect(page.getByRole("main")).toHaveAttribute("data-shown", "true");
-  await button(page, "Get VLC").click();
-  await expect.poll(() => asked(page, "video_get_player")).toHaveLength(1);
+  // Said plainly: no other player is offered.
+  await expect(button(page, "Get VLC")).toHaveCount(0);
   await button(page, "OK").click();
   await emitApp(page, { event: "video", data: { ...FILM, words: NO_SOUND, volume: 40 } });
   await expect(page.getByRole("slider", { name: "Volume" })).toHaveValue("40");
@@ -347,19 +347,17 @@ test("a film without its sound says so until it is put away", async ({ page }) =
 });
 
 test("a film that can't play says why and what to do", async ({ page }) => {
-  const words = { title: "This video can't play here yet", detail: "Its picture is in H.264. VLC, a free player, can play it.", get_player: true };
+  const words = { title: "This video can't play here", detail: "Its picture is in H.264. Plutos doesn't come with it." };
   await show(page, { ...NONE, status: "failed", name: "<i>Goa</i>.mp4", words, full_screen: true });
   await expect(page.getByRole("alert")).toHaveText(`${words.title}${words.detail}`);
   await expect(page.getByRole("main")).toContainText("<i>Goa</i>.mp4");
-  await setReply(page, "video_get_player", { err: "I couldn't open the App store. Open it yourself and look for VLC." });
-  await button(page, "Get VLC").click();
-  await expect(page.getByRole("alert").last()).toContainText("I couldn't open the App store.");
+  await expect(button(page, "Get VLC")).toHaveCount(0);
   await button(page, "Open another video…").click();
   await expect.poll(() => asked(page, "video_open")).toHaveLength(1);
   await page.keyboard.press("Escape");
   await expect.poll(() => asked(page, "video_full_screen")).toEqual([{ on: false }]);
-  await emitApp(page, { event: "video", data: { ...FILM, ...NONE, status: "failed", words: { title: "This video is damaged", detail: "Get it again.", get_player: false } } });
-  await expect(button(page, "Get VLC")).toHaveCount(0);
+  await emitApp(page, { event: "video", data: { ...FILM, ...NONE, status: "failed", words: { title: "This video is damaged", detail: "Get it again." } } });
+  await expect(page.getByRole("alert")).toContainText("This video is damaged");
 });
 
 test("subtitles that can't be read leave the film as it was", async ({ page }) => {

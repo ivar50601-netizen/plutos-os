@@ -167,7 +167,6 @@ fn view_of(w: Words) -> VideoWords {
     VideoWords {
         title: w.title,
         detail: w.detail,
-        get_player: w.get_player,
     }
 }
 
@@ -477,7 +476,6 @@ impl<E: Engine> VideoCore<E> {
             self.view.words = Some(VideoWords {
                 title: NOT_KEPT.to_owned(),
                 detail: "There may be no space left. Free some space in Settings, then pause the video to save your place.".to_owned(),
-                get_player: false,
             });
         }
     }
@@ -737,10 +735,7 @@ mod tests {
         assert_eq!(d.core.view().words, None, "the disk hasn't answered");
         d.write();
         let words = d.core.view().words.expect("said");
-        assert!(
-            words.title.contains("remember") && !words.get_player,
-            "{words:?}"
-        );
+        assert!(words.title.contains("remember"), "{words:?}");
         fs::remove_file(state).expect("gone");
         d.core.save();
         d.again();
@@ -796,7 +791,7 @@ mod tests {
         );
         let words = v.words.expect("said");
         assert!(
-            words.detail.contains("H.264") && words.get_player,
+            words.detail.contains("H.264") && !words.detail.contains("VLC"),
             "{words:?}"
         );
         assert_eq!(d.fake.did(), ["unload"], "no sound on its own");

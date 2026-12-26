@@ -525,8 +525,8 @@ fn no_call_takes_a_path_or_command() {
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, the
         // new tab page 1. (The System monitor's 2 went with it to its own
         // folder.) The App store's front page, categories and app pages: 4.
-        // Office's `office_preview`. The Video player's 11.
-        346,
+        // Office's `office_preview`. The Video player's 10.
+        345,
         "{call_inline}"
     );
 
@@ -1183,7 +1183,6 @@ fn the_video_calls_belong_to_the_video_player_alone() {
         call("video_subtitles", r#"{"track":2}"#),
         call("video_subtitles", r#"{"track":null}"#),
         call("video_controls", r#"{"covers":0}"#),
-        call("video_get_player", "null"),
     ] {
         let raw = raw.replace(r#","args":null"#, "");
         let env = decode(AppId::Video, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));

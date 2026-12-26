@@ -372,27 +372,22 @@ fn a_missing_format_is_named_with_what_to_do() {
         ),
     ] {
         let w = words(&Trouble::Format(format_of(stream(caps)).unwrap()));
-        assert_eq!(w.detail, format!("{says} VLC, a free player, can play it."));
-        assert_eq!(w.title, "This video can't play here yet");
-        assert!(w.get_player);
+        // Said plainly: no other player is offered.
+        assert_eq!(w.detail, says);
+        assert_eq!(w.title, "This video can't play here");
     }
     assert_eq!(
         no_sound(Some("AAC")).detail,
-        "It is in AAC, and Plutos doesn't come with that. VLC, a free player, can play it."
+        "It is in AAC, and Plutos doesn't come with that."
     );
-    // Nobody can promise that of a format without a name.
     let new = Trouble::Format(format_of(stream("video/x-new")).unwrap());
     for w in [words(&new), no_sound(None)] {
-        assert_eq!(
-            w.detail,
-            "It is in a format Plutos doesn't know. VLC, a free player, may play it."
-        );
-        assert!(w.get_player);
+        assert_eq!(w.detail, "It is in a format Plutos doesn't know.");
     }
 }
 
 #[test]
-fn other_troubles_say_what_to_do_and_need_no_player() {
+fn other_troubles_say_what_to_do() {
     for t in [
         Trouble::Gone,
         Trouble::NotAFile,
@@ -405,7 +400,6 @@ fn other_troubles_say_what_to_do_and_need_no_player() {
         Trouble::NoPlayer,
     ] {
         let w = words(&t);
-        assert!(!w.get_player, "{t:?}");
         assert!(!w.title.ends_with('.') && w.detail.ends_with('.'), "{w:?}");
     }
 }

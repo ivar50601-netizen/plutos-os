@@ -66,8 +66,6 @@ pub struct VideoView {
 pub struct VideoWords {
     pub title: String,
     pub detail: String,
-    /// Another player would help: `VideoGetPlayer` opens the App store on one.
-    pub get_player: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

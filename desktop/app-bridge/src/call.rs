@@ -1677,8 +1677,6 @@ pub enum AppCall {
     VideoControls {
         covers: u8,
     },
-    /// Opens the App store on a player for what this one can't play.
-    VideoGetPlayer,
     /// Viewer: the file this window was opened on (a [`ViewerInfoReply`]).
     /// There is no argument: the file came only as a launch argument, and the
     /// host holds it. The page can never name a path, and no call takes one.
@@ -2660,8 +2658,7 @@ impl AppCall {
             | AppCall::VideoSpeed { .. }
             | AppCall::VideoFullScreen { .. }
             | AppCall::VideoSubtitles { .. }
-            | AppCall::VideoControls { .. }
-            | AppCall::VideoGetPlayer => AppNs::Video,
+            | AppCall::VideoControls { .. } => AppNs::Video,
             AppCall::ViewerInfo | AppCall::ViewerText { .. } | AppCall::ViewerPdfInfo => {
                 AppNs::Viewer
             }

@@ -1,7 +1,6 @@
 //! The Video player: the film plays in this process, and the page over it is only the controls.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -34,15 +33,7 @@ use stage::Stage;
 const TICK: Duration = Duration::from_millis(500);
 /// Every so many ticks the place is saved: a computer can lose its power.
 const TICKS_A_SAVE: u32 = 120;
-/// Opens the App store on a player for what this one can't play.
-const STORE: [&str; 4] = [
-    "/usr/bin/pikko-app",
-    "store",
-    "--detail",
-    "flatpak:org.videolan.VLC",
-];
 const NOT_MINE: &str = "That isn't something the Video player does.";
-const NO_STORE: &str = "I couldn't open the App store. Open it yourself and look for VLC.";
 
 pub struct VideoApp(Rc<Inner>);
 
@@ -366,10 +357,6 @@ impl AppBackend for VideoApp {
             AppCall::VideoFullScreen { on } => me.full_screen(on),
             AppCall::VideoSubtitles { track } => me.show_track(track).await?,
             AppCall::VideoControls { covers } => me.stage.cover(covers),
-            AppCall::VideoGetPlayer => {
-                let none = gio::SubprocessFlags::NONE;
-                gio::Subprocess::newv(&STORE.map(OsStr::new), none).map_err(|_| NO_STORE)?;
-            }
             _ => return Err(NOT_MINE.to_owned()),
         }
         Ok(Value::Null)

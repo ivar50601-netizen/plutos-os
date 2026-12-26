@@ -958,7 +958,7 @@ const FILM = {
   subtitles: ["English", "German"],
   track: 0,
   resumed: 720_000,
-  words: { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that.", get_player: true },
+  words: { title: "There is no sound", detail: "It is in AAC, and Plutos doesn't come with that." },
 };
 const NO_FILM = { ...FILM, name: "", at: 0, length: null, can_seek: false, subtitles: [], track: null, resumed: null };
 
@@ -969,7 +969,7 @@ const VIDEO_APP = {
     ...NO_FILM,
     status: "failed",
     name: "Goa trip.mp4",
-    words: { title: "This video can't play here yet", detail: "Its picture is in H.264. Plutos doesn't come with it.", get_player: true },
+    words: { title: "This video can't play here", detail: "Its picture is in H.264. Plutos doesn't come with it." },
   },
 } as const;
 

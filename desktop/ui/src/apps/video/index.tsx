@@ -396,12 +396,7 @@ function Video() {
             </>
           )}
           <div class="choices">
-            {failed?.get_player ? (
-              <Button primary onClick={() => void send({ call: "video_get_player" })}>
-                Get VLC
-              </Button>
-            ) : null}
-            <Button primary={!failed?.get_player} onClick={open}>
+            <Button primary onClick={open}>
               {failed ? "Open another video…" : "Open a video…"}
             </Button>
             {view.full_screen ? <Button onClick={() => fullScreen(false)}>Leave full screen</Button> : null}
@@ -466,11 +461,6 @@ function Video() {
             <p>
               <strong>{note.title}.</strong> {note.detail}
             </p>
-            {note.get_player ? (
-              <button type="button" class="word" onClick={() => void send({ call: "video_get_player" })}>
-                Get VLC
-              </button>
-            ) : null}
             <button type="button" class="word" onClick={() => setRead(note.title)}>
               OK
             </button>

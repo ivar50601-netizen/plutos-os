@@ -186,7 +186,7 @@ python3 desktop/docker/rig/atspi_check.py --app pikko-app --allow-webkit-input \
   --require "slider:Volume" --require "combo box:Subtitles" --require "combo box:Speed"
 
 double_click "$W/Phone.mp4"
-expect 'shows "This video can.t play here yet" && shows "^button:Get VLC$"' 20 "a film in H.264 says so"
+expect 'shows "This video can.t play here" && ! shows "^button:Get VLC$"' 20 "a film in H.264 says so, and offers no other player"
 is '"H.264" in v["words"]["detail"]' || fail "it names the format"
 rig_shot video-h264
 "$APP_BIN" video "$W/Notes.webm"
