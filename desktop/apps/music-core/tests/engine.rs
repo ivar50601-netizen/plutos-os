@@ -191,3 +191,33 @@ fn a_file_that_only_holds_an_address_is_an_error_and_asks_nobody() {
         assert!(site.accept().is_err(), "{name} went online");
     }
 }
+
+/// A file with a picture and no sound: the pipeline gets to playing with
+/// nothing for the speakers. Music must not count that as the song playing.
+#[test]
+fn a_file_with_no_sound_in_it_is_an_error() {
+    gst::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("picture.avi");
+    let desc = format!(
+        "videotestsrc num-buffers=50 ! video/x-raw,width=64,height=48,framerate=10/1 ! jpegenc ! avimux ! filesink location={}",
+        f.display()
+    );
+    let p = gst::parse::launch(&desc).unwrap();
+    p.set_state(gst::State::Playing).unwrap();
+    let msg = p
+        .bus()
+        .unwrap()
+        .timed_pop_filtered(
+            gst::ClockTime::from_seconds(20),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        )
+        .expect("the AVI is written");
+    assert!(matches!(msg.view(), gst::MessageView::Eos(_)), "{msg:?}");
+    p.set_state(gst::State::Null).unwrap();
+
+    let e = Engine::new(Sink::Fake);
+    let rx = e.events();
+    e.play(&track(5, "picture.avi"), &f);
+    assert_eq!(next(&rx, 10), EngineEvent::Error(CANT_PLAY.into()));
+}
