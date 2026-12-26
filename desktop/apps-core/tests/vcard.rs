@@ -461,11 +461,11 @@ fn a_card_with_only_a_link_title_birthday_nickname_or_photo_is_kept() {
 
 #[test]
 fn a_line_folded_many_times_is_read_in_one_pass() {
-    // A stranger's file: a line with no colon, folded 60,000 times. Joining
-    // it must not look at the whole line again for every fold.
+    // A stranger's file: a line with no colon, folded 100,000 times, each piece
+    // ending in `=`. Joining it must not look at the whole line again each time.
     let mut text = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nX-JUNK");
-    for _ in 0..60_000 {
-        text.push_str("\r\n a");
+    for _ in 0..100_000 {
+        text.push_str("\r\n a=");
     }
     text.push_str("\r\nEND:VCARD\r\n");
     let start = std::time::Instant::now();
