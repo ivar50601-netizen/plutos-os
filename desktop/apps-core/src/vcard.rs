@@ -7,6 +7,9 @@
 use crate::contacts::{Address, Contact, Extra, Labeled, Name};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 
+/// At most this many cards are read from one file; the rest are counted as skipped.
+pub const MAX_CARDS: usize = 20_000;
+
 /// What [`read`] found.
 #[derive(Debug, Default)]
 pub struct Read {

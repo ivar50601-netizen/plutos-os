@@ -167,6 +167,31 @@ fn never_show_app_cannot_be_granted() {
 }
 
 #[test]
+fn never_show_reaches_an_app_that_asks_first() {
+    // Contacts is built in but asks first: a never-show choice about it
+    // must reach the compositor, and a saved yes must not outlive it.
+    let mut saved = RightsFile::default();
+    saved.apps.insert(CONTACTS.into(), FIRST_USE_YES);
+    let list = NeverShow::from_read(Ok("bundle_ids = [\"org.pikkoos.Contacts\"]\n".into()));
+    let mut t = RightsTable::new(saved.clone(), list);
+    assert_eq!(t.wanted().get(CONTACTS), Some(&(0, NEVER_READABLE)));
+    assert_eq!(t.grant(CONTACTS, FIRST_USE_YES, GrantUntil::Session), None);
+    assert_eq!(t.set_rights(CONTACTS, FIRST_USE_YES), Err(NEVER_SHOWN));
+    let ops = t.sync();
+    assert!(ops.contains(&set(CONTACTS, 0, NEVER_READABLE)), "{ops:?}");
+    // A never-show list that can't be read: its saved yes goes too.
+    let t = RightsTable::new(saved, NeverShow::everything());
+    assert_eq!(t.wanted().get(CONTACTS), Some(&(0, NEVER_READABLE)));
+    // The built-in apps that don't ask first keep their defaults.
+    let notes = "org.pikkoos.Notes";
+    assert!(BUILTIN_APPS.contains(&notes));
+    assert_eq!(
+        t.wanted().get(notes),
+        Some(&(defaults_for(notes, true).bits(), 0))
+    );
+}
+
+#[test]
 fn session_grant_ends_with_session() {
     let mut t = table(RightsFile::default());
     t.sync();
