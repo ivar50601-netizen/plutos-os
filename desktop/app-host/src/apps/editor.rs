@@ -138,7 +138,7 @@ fn write(
     }
     let was = match (over, there) {
         (false, _) => was,
-        (true, true) => Some(stamp(&fs::read(path)?)),
+        (true, true) => Some(editor::stamp_file(path)?),
         (true, false) => None,
     };
     editor::save(path, bytes, was, keep).map_err(|e| match e {
@@ -714,7 +714,7 @@ impl EditorCore {
             return Ok(None);
         };
         if mine {
-            let now = off_thread(move || fs::read(&path).map(|b| stamp(&b)).ok()).await?;
+            let now = off_thread(move || editor::stamp_file(&path).ok()).await?;
             self.with(win, |doc| {
                 doc.stamp = now;
                 doc.clean = None;

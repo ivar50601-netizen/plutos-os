@@ -40,3 +40,21 @@ fn a_big_file_is_not_read_whole_to_save_or_check() {
     let grew = peak().saturating_sub(before);
     assert!(grew < ROOM, "a save read {grew} bytes into memory");
 }
+
+#[test]
+fn save_as_over_a_big_file_reads_it_in_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = big_file(dir.path());
+    let before = peak();
+
+    // Save as over it: its stamp, then the save, each in pieces.
+    let was = stamp_file(&path).unwrap();
+    assert!(was.is_still(&path).unwrap());
+    let saved = save(&path, b"mine", Some(was), || Ok(())).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"mine");
+    assert_eq!(saved, stamp_file(&path).unwrap());
+    assert!(!was.is_still(&path).unwrap());
+
+    let grew = peak().saturating_sub(before);
+    assert!(grew < ROOM, "a save read {grew} bytes into memory");
+}

@@ -5,7 +5,7 @@
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
 use std::path::Path;
@@ -203,10 +203,14 @@ impl Stamp {
         self.len == bytes.len() as u64 && *self == stamp(bytes)
     }
 
-    /// Whether the file at `path` still holds what was stamped.
+    /// Whether the file at `path` still holds what was stamped. Read in
+    /// pieces, and only when its size is still the same.
     pub fn is_still(&self, path: &Path) -> io::Result<bool> {
         let meta = fs::metadata(path)?;
-        Ok(meta.is_file() && meta.len() == self.len && self.is_of(&fs::read(path)?))
+        if !meta.is_file() || meta.len() != self.len {
+            return Ok(false);
+        }
+        Ok(stamp_reader(File::open(path)?)? == *self)
     }
 }
 
@@ -215,6 +219,32 @@ pub fn stamp(bytes: &[u8]) -> Stamp {
         len: bytes.len() as u64,
         crc: crc32fast::hash(bytes),
     }
+}
+
+/// The stamp of what the file at `path` holds, read in pieces: a file of
+/// any size costs a small buffer, never its size in memory.
+pub fn stamp_file(path: &Path) -> io::Result<Stamp> {
+    stamp_reader(File::open(path)?)
+}
+
+fn stamp_reader(mut from: impl Read) -> io::Result<Stamp> {
+    let mut hasher = crc32fast::Hasher::new();
+    let mut buf = vec![0; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hasher.update(&buf[..n]);
+        len += n as u64;
+    }
+    Ok(Stamp {
+        len,
+        crc: hasher.finalize(),
+    })
 }
 
 #[derive(Debug)]
@@ -235,7 +265,10 @@ impl From<io::Error> for SaveError {
 /// opened (`None` for a new file, which must not exist yet). The file is
 /// written beside the real one (through a symlink) and renamed over it, with
 /// its owner, permissions and attributes kept. Where that can't be done it is
-/// written over in place, once `keep` has the text safe somewhere else.
+/// written over in place, once `keep` has the text safe somewhere else; the
+/// old bytes are held to put back if that write fails, so a file over
+/// [`MAX_EDIT`] is never written over in place. The file on disk is compared
+/// by size first and read in pieces: it is never read whole into memory.
 pub fn save(
     path: &Path,
     bytes: &[u8],
@@ -253,12 +286,15 @@ pub fn save(
         io::ErrorKind::NotFound => SaveError::ChangedOnDisk,
         _ => SaveError::Io(e),
     })?;
-    let old = fs::read(&real)?;
-    if stamp(&old) != expected {
+    if !expected.is_still(&real)? {
         return Err(SaveError::ChangedOnDisk);
     }
     match write_beside(&real, bytes, Some(&File::open(&real)?)) {
-        Err(e) if !hopeless(&e) => {
+        Err(e) if !hopeless(&e) && expected.len <= MAX_EDIT => {
+            let old = fs::read(&real)?;
+            if !expected.is_of(&old) {
+                return Err(SaveError::ChangedOnDisk);
+            }
             keep()?;
             write_over(&real, bytes, &old)?;
         }
