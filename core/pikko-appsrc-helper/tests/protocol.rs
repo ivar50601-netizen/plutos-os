@@ -13,7 +13,8 @@ mod snap;
 mod web;
 
 use pikko_appsrc::{
-    AppEntry, AppRef, InstallPlan, InstalledApp, Progress, Source, SourceBackend, SourceError,
+    AppEntry, AppRef, AppUpdate, Block, BlockKind, Details, InstallPlan, InstalledApp, Pin,
+    Progress, Release, Source, SourceBackend, SourceError,
 };
 use std::process::Command;
 use std::sync::Arc;
@@ -290,4 +291,123 @@ fn installed_with_one_source_down_and_the_other_empty_is_an_empty_list_not_an_er
     assert_eq!(code, 0, "{lines:?}");
     assert_eq!(lines[0]["source_error"]["source"], "apt");
     assert_eq!(lines.last().unwrap()["ok"].as_array().unwrap().len(), 0);
+}
+
+fn pin_text() -> String {
+    ["a", "b", "c"].map(|c| c.repeat(64)).join("-")
+}
+
+/// Flathub with three apps that have a newer version, and a catalogue that
+/// knows about two of them.
+struct Newer;
+impl SourceBackend for Newer {
+    fn source(&self) -> Source {
+        Source::Flatpak
+    }
+    fn refresh(&self) -> Result<(), SourceError> {
+        Ok(())
+    }
+    fn search(&self, _q: &str, _l: usize) -> Result<Vec<AppEntry>, SourceError> {
+        Ok(vec![])
+    }
+    fn plan(&self, _app: &AppRef) -> Result<InstallPlan, SourceError> {
+        Err(SourceError::NotFound)
+    }
+    fn install(&self, _a: &AppRef, _p: &mut dyn FnMut(Progress)) -> Result<(), SourceError> {
+        Err(SourceError::NotFound)
+    }
+    fn uninstall(&self, _a: &AppRef) -> Result<(), SourceError> {
+        Err(SourceError::NotFound)
+    }
+    fn installed(&self) -> Result<Vec<InstalledApp>, SourceError> {
+        Ok(vec![])
+    }
+    fn updates(&self) -> Result<Vec<AppUpdate>, SourceError> {
+        Ok(["org.example.One", "org.example.Old", "org.example.None"]
+            .iter()
+            .map(|id| AppUpdate {
+                app: AppRef::parse(Source::Flatpak, id).unwrap(),
+                name: "An app".into(),
+                version: "1.0".into(),
+            })
+            .collect())
+    }
+    fn update(
+        &self,
+        _a: &AppRef,
+        pin: &Pin,
+        p: &mut dyn FnMut(Progress),
+    ) -> Result<(), SourceError> {
+        assert_eq!(pin.to_string(), pin_text());
+        p(Progress {
+            step: "Downloading".into(),
+            percent: Some(10),
+        });
+        Ok(())
+    }
+    fn details(&self, ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        assert_eq!(ids.len(), 3, "the catalogue is read once for all of them");
+        let one = |id: &str, version: &str| {
+            let app = AppRef::parse(Source::Flatpak, id).unwrap();
+            let mut d = Details::new(AppEntry::new(app, "An app", ""));
+            d.releases = vec![Release {
+                version: version.into(),
+                date_unix: None,
+                notes: vec![Block {
+                    kind: BlockKind::Text,
+                    text: "Faster".into(),
+                }],
+            }];
+            d
+        };
+        // The second is from a catalogue older than the update.
+        Ok(vec![
+            one("org.example.Old", "1.0"),
+            one("org.example.One", "1.1"),
+        ])
+    }
+}
+
+#[test]
+fn updates_name_the_new_version_only_when_it_is_known() {
+    let b: Vec<Box<dyn SourceBackend>> = vec![Box::new(Newer)];
+    let (code, lines) = run(&["updates"], &b);
+    assert_eq!(code, 0);
+    let got = &lines[0]["ok"];
+    assert_eq!(got[0]["version"], "1.1");
+    assert_eq!(got[0]["notes"][0]["text"], "Faster");
+    assert!(got[1]["version"].is_null() && got[1]["notes"].is_null());
+    assert!(got[2]["version"].is_null());
+    let (code, lines) = run(&["update", "flatpak", "org.example.One", &pin_text()], &b);
+    assert_eq!((code, lines.len()), (0, 2));
+    assert_eq!(lines[0]["progress"]["percent"], 10);
+    assert_eq!(lines[1]["ok"], true);
+    // Never "the newest": without an exact pin nothing is even tried.
+    for bad in [
+        &["update", "flatpak", "org.example.One"][..],
+        &["update", "flatpak", "org.example.One", "latest"],
+    ] {
+        let (code, lines) = run(bad, &b);
+        assert_eq!((code, lines.len()), (2, 0), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_source_that_updates_itself_has_nothing_to_update() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let b = fakes(&calls, false);
+    let (code, lines) = run(&["updates"], &b);
+    assert_eq!((code, &lines[0]["ok"]), (0, &serde_json::json!([])));
+    let pin = pin_text();
+    for args in [
+        &["plan-update", "snap", "fakesnap"][..],
+        &["update", "snap", "fakesnap", &pin],
+    ] {
+        let (code, lines) = run(args, &b);
+        assert_eq!(code, 1);
+        assert_eq!(lines[0]["error"]["kind"], "up_to_date");
+    }
+    assert_eq!(run(&["plan-update", "snap", "../x"], &b).0, 2);
+    assert_eq!(run(&["update", "snap", "../x", &pin], &b).0, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

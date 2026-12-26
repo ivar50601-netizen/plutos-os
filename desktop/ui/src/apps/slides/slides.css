@@ -80,15 +80,6 @@
   font-weight: var(--fw-semibold) !important;
 }
 
-/* Fields on the desk are white. */
-.field input,
-.field textarea {
-  background: var(--page);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0.375rem 0.5rem;
-}
-
 .notice {
   padding: 0.5rem 0.75rem;
   background: var(--soft-fill);
@@ -175,33 +166,189 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 0.75rem;
+  padding: 0 1.25rem 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  /* The desk the slide lies on. */
+  align-items: center;
+  /* The desk the slide lies on; the slide is as large as fits on it. */
+  background: var(--soft-fill);
+  container-type: size;
+}
+.slides .sorter-new {
+  flex: 1 0 100%;
+  background: var(--soft-fill);
+  color: var(--ink);
+}
+
+/* The slide being written (SlideEdit.tsx). */
+.slide-edit {
+  flex: none;
+  /* The notes and the toolbar's place take about 12.5rem of the height. */
+  width: min(100%, 52.5rem, max(20rem, calc((100cqh - 12.5rem) * 16 / 9)));
+}
+/* The small toolbar's place is always there, so the slide never moves. It
+   lies on the slide's margin a little, as drawn, and never on its words. */
+.slide-tools-place {
+  height: 3.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.slide-tools {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--page);
+  border: 1px solid transparent;
+  box-shadow: 0 6px 16px -2px rgba(18, 21, 28, 0.25);
+}
+.slide-tools .edbar-key {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+}
+.slide-tools .edbar-key:hover {
   background: var(--soft-fill);
 }
-.stage-preview {
-  width: min(100%, 34rem);
-  align-self: center;
+.slide-tools .edbar-key[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  color: var(--brand);
 }
-.stage-preview .slide {
+[data-hc] .slide-tools {
+  border-color: var(--ink);
+}
+[data-hc] .slide-tools .edbar-key[aria-pressed="true"] {
+  color: var(--ink);
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+.slide-edit .slide-frame {
+  position: relative;
   box-shadow: 0 1px 5px rgba(20, 35, 80, 0.14);
 }
-.stage-fields {
+/* It grows with its words where the show would cut them off. */
+.slide-edit .slide {
+  overflow: visible;
+}
+/* Where the slide ends: 9/16 of its width. */
+.slide-edit .slide-frame:not([data-fit="fits"])::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  aspect-ratio: 16 / 9;
+  box-sizing: border-box;
+  border-bottom: 2px dashed var(--needs-you);
+  pointer-events: none;
+}
+.slide-text {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
 }
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  color: var(--soft);
+.slide-edit .slide > .slide-text,
+.slide-edit .slide-cols > .slide-text {
+  flex: 1;
 }
-.field textarea {
+.slide-text .ProseMirror {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  outline: none;
+  cursor: text;
+  caret-color: currentColor;
+}
+/* Direction and side are the slide's, as in the show and in the copies. */
+.slide-text .ProseMirror,
+.slide-text .ProseMirror :is(p, li) {
+  unicode-bidi: normal;
+}
+.slide-text p {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+.slide-text .ProseMirror::after {
+  content: "";
+  position: absolute;
+  inset: -0.6cqw -1cqw;
+  border-radius: 0.6cqw;
+  border: 2px solid transparent;
+  pointer-events: none;
+}
+.slide-text .ProseMirror:hover::after {
+  border-color: color-mix(in srgb, var(--slide-edge) 35%, transparent);
+}
+.slide-text .ProseMirror:focus::after {
+  border-color: var(--slide-edge);
+}
+[data-hc] .slide-text .ProseMirror::after {
+  border-color: currentColor;
+}
+[data-hc] .slide-text .ProseMirror:focus::after {
+  border-width: 4px;
+}
+/* The name of a text that is still empty, faint, where the words will be. */
+.slide-text .ProseMirror[data-hint]::before {
+  content: attr(data-hint);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  opacity: 0.7;
+  pointer-events: none;
+}
+.slide-text .ProseMirror[data-hint]:has(.slide-list)::before {
+  padding-left: 3cqw;
+}
+.slide-says {
+  min-height: calc(var(--fs-body) * var(--lh-body));
+  margin: 0.5rem 0 0;
+  color: var(--ink);
+}
+/* In sight however long the slide has become. */
+.slide-says:not(:empty) {
+  position: sticky;
+  bottom: 0.5rem;
+  z-index: 1;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--page);
+}
+.stage-notes-name {
+  width: min(100%, 52.5rem, max(20rem, calc((100cqh - 12.5rem) * 16 / 9)));
+  box-sizing: border-box;
+  margin-top: 0.25rem;
+  padding: 0 0.5rem;
+  color: var(--quiet);
+}
+.stage .stage-notes {
+  flex: none;
+  width: min(100%, 52.5rem, max(20rem, calc((100cqh - 12.5rem) * 16 / 9)));
+  box-sizing: border-box;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
   resize: vertical;
+}
+.stage .stage-notes::placeholder {
+  color: var(--quiet);
+}
+.stage .stage-notes:hover {
+  border-color: var(--line);
+}
+.stage .stage-notes:focus {
+  background: var(--page);
+}
+[data-hc] .stage .stage-notes {
+  border-color: var(--ink);
 }
 
 /* One slide: a 16:9 box whose type scales with its width. */

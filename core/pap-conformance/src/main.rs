@@ -23,6 +23,7 @@
 //!
 //!   pap-conformance --web URL [--report] [--json] [--browser CMD] [--wait SECONDS]
 //!                   [--raw FILE]
+//!   pap-conformance --provider CMD --bench SPEC [--app-id ID] [--wait SECONDS]
 //!
 //! The web route (Task 44g, web.rs), in a test build only (`--features
 //! test-hooks`): it opens the browser's socket in the helper's place, starts
@@ -35,6 +36,13 @@
 //! left out. --raw writes every message from the browser to FILE, a line
 //! each.
 
+//!
+//! With --bench it checks nothing: it times the provider for the PAP
+//! benchmark (stage 3, bench.rs says what SPEC takes) and prints one JSON
+//! line per measurement. Exit code 0, or 1 when it could not start.
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod bench;
 // Off Linux, and without the test hooks, only the unit tests use them.
 #[cfg_attr(
     not(all(target_os = "linux", feature = "test-hooks")),
@@ -102,12 +110,14 @@ mod linux {
         web: Option<String>,
         report: bool,
         browser: Option<String>,
+        bench: Option<crate::bench::Spec>,
     }
 
     const USAGE: &str = "usage: pap-conformance --provider CMD [--json] [--app-id ID] [--wait SECONDS] \
                          [--dump SECONDS [--raw FILE] [--observe-after SECONDS]]\n       \
                          pap-conformance --web URL [--report] [--json] [--browser CMD] \
-                         [--wait SECONDS] [--raw FILE]";
+                         [--wait SECONDS] [--raw FILE]\n       \
+                         pap-conformance --provider CMD --bench SPEC [--app-id ID] [--wait SECONDS]";
 
     fn args() -> Result<Args, String> {
         let mut out = Args {
@@ -121,6 +131,7 @@ mod linux {
             web: None,
             report: false,
             browser: None,
+            bench: None,
         };
         let mut it = std::env::args().skip(1);
         while let Some(a) = it.next() {
@@ -141,11 +152,15 @@ mod linux {
                 "--web" => out.web = Some(it.next().ok_or(USAGE)?),
                 "--report" => out.report = true,
                 "--browser" => out.browser = Some(it.next().ok_or(USAGE)?),
+                "--bench" => {
+                    out.bench = Some(crate::bench::Spec::parse(&it.next().ok_or(USAGE)?)?);
+                }
                 _ => return Err(USAGE.to_string()),
             }
         }
         if out.web.is_some() {
-            if !out.provider.is_empty()
+            if out.bench.is_some()
+                || !out.provider.is_empty()
                 || out.dump.is_some()
                 || out.app_id.is_some()
                 || out.observe_after > 0
@@ -158,6 +173,7 @@ mod linux {
             || out.report
             || out.browser.is_some()
             || ((out.raw.is_some() || out.observe_after > 0) && out.dump.is_none())
+            || (out.bench.is_some() && (out.dump.is_some() || out.json))
         {
             return Err(USAGE.to_string());
         }
@@ -827,6 +843,34 @@ mod linux {
         };
         if a.web.is_some() {
             return web_main(&a);
+        }
+        if let Some(spec) = &a.bench {
+            return match start(&a) {
+                Ok(mut s) => {
+                    let done = crate::bench::run(&mut s, spec, &mut |line| {
+                        println!("{line}");
+                        let _ = std::io::stdout().flush();
+                    });
+                    s.consumer.destroy();
+                    let _ = s.conn.flush();
+                    stop(&mut s.child);
+                    match done {
+                        Ok(()) => 0,
+                        Err(why) => {
+                            eprintln!("pap-conformance: {why}");
+                            1
+                        }
+                    }
+                }
+                Err(CannotRun(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    2
+                }
+                Err(Provider(why)) => {
+                    eprintln!("pap-conformance: {why}");
+                    1
+                }
+            };
         }
         if let Some(secs) = a.dump {
             return match start(&a) {

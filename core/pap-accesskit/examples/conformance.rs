@@ -11,6 +11,14 @@
 //!     conformance [APP_ID]
 //!
 //! It runs until its window is closed or it is stopped.
+//!
+//! For the PAP benchmark (stage 3, `desktop/docker/rig/bench/stage3.sh`)
+//! two variables change its size and pace; the checker's target is the
+//! default:
+//! - `PAP_CONF_ROWS`: rows in its list (1 to 20,000; default 40), so its
+//!   snapshot can be small, medium or large;
+//! - `PAP_CONF_FLOOD_PER_TURN`: flood rounds a turn of its loop (1 to 64;
+//!   default 16), so a flood can be light or heavy.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
@@ -58,10 +66,23 @@ mod linux {
     const HEIGHT: i32 = 150;
     /// What the secure field holds; it must never be in a frame.
     const SECRET: &str = "conformance-secret-7f3a";
+    /// Rows in the list, unless `PAP_CONF_ROWS` says otherwise.
     const ROWS: u64 = 40;
-    /// Bytes one flood round is counted as (40 rows of about 90).
-    const FLOOD_ROUND: f64 = 3600.0;
+    const MAX_ROWS: u64 = 20_000;
+    /// Bytes one row of a flood round is counted as (about 90).
+    const FLOOD_ROW_BYTES: f64 = 90.0;
+    /// Flood rounds a turn, unless `PAP_CONF_FLOOD_PER_TURN` says otherwise.
     const FLOOD_ROUNDS_PER_TURN: u64 = 16;
+    const MAX_FLOOD_ROUNDS_PER_TURN: u64 = 64;
+
+    /// A whole number from `var` between 1 and `max`, else `default`.
+    fn knob(var: &str, default: u64, max: u64) -> u64 {
+        std::env::var(var)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|n| (1..=max).contains(n))
+            .unwrap_or(default)
+    }
     const TICK_EVERY: Duration = Duration::from_millis(200);
 
     /// The app's AccessKit node ids. The item's changes with each
@@ -78,7 +99,9 @@ mod linux {
         pub const STATUS: u64 = 10;
         pub const LONG: u64 = 11;
         pub const ROWS: u64 = 12;
-        pub const FIRST_ROW: u64 = 100;
+        /// Far above the items' ids, which count up from FIRST_ITEM, so a
+        /// list of 20,000 rows never meets them.
+        pub const FIRST_ROW: u64 = 100_000;
         pub const FIRST_ITEM: u64 = 1000;
     }
 
@@ -123,6 +146,8 @@ mod linux {
         ticking: Option<Instant>,
         status: String,
         rows: Vec<String>,
+        /// How many rows the list has (`PAP_CONF_ROWS`).
+        rows_n: u64,
         /// A flood under way: rounds left, and its token.
         flood: Option<(u64, String)>,
         round: u64,
@@ -138,6 +163,7 @@ mod linux {
 
     impl App {
         fn new() -> App {
+            let rows_n = knob("PAP_CONF_ROWS", ROWS, MAX_ROWS);
             App {
                 count: 0,
                 // Astral and other non-ASCII text, so offsets in code points,
@@ -148,7 +174,8 @@ mod linux {
                 tick: 0,
                 ticking: None,
                 status: "ready".to_string(),
-                rows: (1..=ROWS).map(|i| format!("row {i}")).collect(),
+                rows: (1..=rows_n).map(|i| format!("row {i}")).collect(),
+                rows_n,
                 flood: None,
                 round: 0,
                 long: (0..6000).map(|i| format!("{i:05} ")).collect(),
@@ -174,7 +201,9 @@ mod linux {
             let status = node(Role::Status, "conf.status", &self.status);
             let mut long = node(Role::MultilineTextInput, "conf.long", "Long");
             long.set_value(self.long.as_str());
-            let row_ids: Vec<NodeId> = (0..ROWS).map(|i| NodeId(id::FIRST_ROW + i)).collect();
+            let row_ids: Vec<NodeId> = (0..self.rows_n)
+                .map(|i| NodeId(id::FIRST_ROW + i))
+                .collect();
             let mut rows = node(Role::List, "conf.rows", "Rows");
             rows.set_children(row_ids.clone());
 
@@ -239,7 +268,8 @@ mod linux {
                     if let (Some(V::Number(b)), Some(V::Text(token))) =
                         (param("bytes"), param("token"))
                     {
-                        let rounds = (b.max(0.0) / FLOOD_ROUND).ceil().max(1.0) as u64;
+                        let round = FLOOD_ROW_BYTES * self.rows_n as f64;
+                        let rounds = (b.max(0.0) / round).ceil().max(1.0) as u64;
                         self.flood = Some((rounds, token));
                     }
                 }
@@ -272,7 +302,7 @@ mod linux {
             };
             self.round += 1;
             let round = self.round;
-            self.rows = (1..=ROWS)
+            self.rows = (1..=self.rows_n)
                 .map(|i| format!("row {i} {round:08} {}", "x".repeat(70)))
                 .collect();
             if left > 1 {
@@ -447,6 +477,11 @@ mod linux {
             let _ = turn_tx.send(());
         });
 
+        let per_turn = knob(
+            "PAP_CONF_FLOOD_PER_TURN",
+            FLOOD_ROUNDS_PER_TURN,
+            MAX_FLOOD_ROUNDS_PER_TURN,
+        );
         let mut win = Win::default();
         surface.commit();
         let serial = loop {
@@ -478,7 +513,7 @@ mod linux {
             }
             turn |= lock(&app).tick_due();
             // A flood's rounds, each an update of its own.
-            for _ in 0..FLOOD_ROUNDS_PER_TURN {
+            for _ in 0..per_turn {
                 if !lock(&app).flood_round() {
                     break;
                 }

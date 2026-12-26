@@ -795,12 +795,18 @@ impl Session {
             if self.lap.open {
                 self.bench_step(deps);
             }
+            let gone = matches!(e, HelperError::Unreachable);
             let reason = match e {
                 HelperError::PermissionMissing { which } => which.how_to_turn_on(),
                 HelperError::Unreachable => HELPER_STOPPED.into(),
                 other => other.to_string(),
             };
             self.end(SessionState::GaveUp { reason });
+            if gone {
+                // Asking to hide the bar would start a new helper just for
+                // that; the shell's watchdog hides it.
+                return self.state.clone();
+            }
         }
         // A lesson that waits for the person to resume it: their time.
         if self.show_me

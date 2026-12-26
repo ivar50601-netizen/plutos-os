@@ -59,6 +59,7 @@ pub const INVOCABLE: &[&str] = &[
     "docs.rewrite",
     "apps.install",
     "apps.uninstall",
+    "apps.update",
     "apps.remove_made",
 ];
 

@@ -5,16 +5,23 @@
 //! search <query> [--limit N]      query at most 100 characters, N from 1 to 30
 //! plan | install | uninstall <source> <id>
 //! installed
+//! updates                         installed apps with a newer version
+//! plan-update <source> <id>        what an update would do, and its pin
+//! update <source> <id> <pin>       exactly that update, or nothing
+//! picked                          popular apps like the ones installed
 //! today                           what to show first: picks and featured apps
-//! category <word>                 one of Flathub's main categories
+//! category <word>                 one of Flathub's main categories, or `popular`
 //! details | pictures <source> <id>
 //! ```
 //! Anything else is a usage error: exit 2 and nothing on stdout. An id is parsed by
 //! `AppRef::parse` before any backend is touched. Exit 0 ok, 1 error, 2 usage.
 
 use crate::shelf::Shelf;
-use pikko_appsrc::details::CATEGORIES;
-use pikko_appsrc::{AppRef, InstallPlan, Level, Progress, Source, SourceBackend, SourceError};
+use pikko_appsrc::details::is_list;
+use pikko_appsrc::{
+    AppRef, AppUpdate, Details, InstallPlan, Level, Pin, Progress, Source, SourceBackend,
+    SourceError,
+};
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -33,6 +40,10 @@ enum Cmd {
     Install(AppRef),
     Uninstall(AppRef),
     Installed,
+    Updates,
+    PlanUpdate(AppRef),
+    Update(AppRef, Pin),
+    Picked,
     Today,
     Category(String),
     Details(AppRef),
@@ -65,7 +76,7 @@ fn parse(args: &[String]) -> Option<Cmd> {
             search_cmd(q, n)
         }
         [
-            verb @ ("plan" | "install" | "uninstall" | "details" | "pictures"),
+            verb @ ("plan" | "install" | "uninstall" | "details" | "pictures" | "plan-update"),
             s,
             id,
         ] => {
@@ -75,12 +86,19 @@ fn parse(args: &[String]) -> Option<Cmd> {
                 "install" => Cmd::Install(app),
                 "details" => Cmd::Details(app),
                 "pictures" => Cmd::Pictures(app),
+                "plan-update" => Cmd::PlanUpdate(app),
                 _ => Cmd::Uninstall(app),
             })
         }
+        ["update", s, id, pin] => {
+            let app = AppRef::parse(source_of(s)?, id).ok()?;
+            Some(Cmd::Update(app, Pin::parse(pin)?))
+        }
         ["installed"] => Some(Cmd::Installed),
+        ["updates"] => Some(Cmd::Updates),
+        ["picked"] => Some(Cmd::Picked),
         ["today"] => Some(Cmd::Today),
-        ["category", w] if CATEGORIES.contains(w) => Some(Cmd::Category(w.to_string())),
+        ["category", w] if is_list(w) => Some(Cmd::Category(w.to_string())),
         _ => None,
     }
 }
@@ -162,6 +180,44 @@ fn source_word(s: Source) -> &'static str {
     }
 }
 
+/// An update as the page shows it: the new version's number and notes come
+/// from the catalogue on this computer. A catalogue older than the update
+/// still names the version that is here, so then neither is given.
+fn update_json(b: &dyn SourceBackend, u: &AppUpdate, known: &[Details]) -> Value {
+    let release = known
+        .iter()
+        .find(|d| d.entry.app == u.app)
+        .and_then(|d| d.releases.first())
+        .filter(|r| !r.version.is_empty() && r.version != u.version);
+    json!({
+        "app": u.app,
+        "name": u.name,
+        "icon": b.icon(&u.app),
+        "version": release.map(|r| &r.version),
+        "notes": release.map(|r| &r.notes),
+    })
+}
+
+/// Installs or updates, printing each step as it comes.
+fn with_progress(
+    out: &mut dyn Write,
+    backends: &[Box<dyn SourceBackend>],
+    app: &AppRef,
+    f: impl FnOnce(&dyn SourceBackend, &mut dyn FnMut(Progress)) -> Result<(), SourceError>,
+) -> i32 {
+    let b = match backend_for(backends, app.source) {
+        Ok(b) => b,
+        Err(e) => return emit_error(out, &e),
+    };
+    let done = f(b, &mut |p: Progress| {
+        emit(
+            out,
+            json!({"progress": {"step": p.step, "percent": p.percent}}),
+        );
+    });
+    emit_result(out, done.map(|()| json!(true)))
+}
+
 /// Runs one command and returns the exit code. All output goes to `out`.
 pub fn run(
     args: &[String],
@@ -197,25 +253,31 @@ pub fn run(
             }
             Err(e) => emit_error(out, &e),
         },
-        Cmd::Install(app) => {
-            let b = match backend_for(backends, app.source) {
-                Ok(b) => b,
-                Err(e) => return emit_error(out, &e),
-            };
-            let mut progress = |p: Progress| {
-                emit(
-                    out,
-                    json!({"progress": {"step": p.step, "percent": p.percent}}),
-                );
-            };
-            match b.install(&app, &mut progress) {
-                Ok(()) => {
-                    emit(out, json!({"ok": true}));
-                    EXIT_OK
-                }
-                Err(e) => emit_error(out, &e),
-            }
+        Cmd::Install(app) => with_progress(out, backends, &app, |b, p| b.install(&app, p)),
+        Cmd::Update(app, pin) => with_progress(out, backends, &app, |b, p| b.update(&app, &pin, p)),
+        Cmd::PlanUpdate(app) => {
+            let plan = backend_for(backends, app.source).and_then(|b| b.plan_update(&app));
+            let plan = plan.map(|u| {
+                let mut v = plan_json(&u.plan);
+                v["pin"] = json!(u.pin.to_string());
+                v
+            });
+            emit_result(out, plan)
         }
+        Cmd::Updates => {
+            let chosen: Vec<&dyn SourceBackend> = backends.iter().map(|b| b.as_ref()).collect();
+            fan_out_merge(out, &chosen, |b| {
+                let list = b.updates()?;
+                let ids: Vec<String> = list.iter().map(|u| u.app.id.clone()).collect();
+                let known = if ids.is_empty() {
+                    Vec::new()
+                } else {
+                    b.details(&ids).unwrap_or_default()
+                };
+                Ok(list.iter().map(|u| update_json(b, u, &known)).collect())
+            })
+        }
+        Cmd::Picked => emit_result(out, shelf.picked(backends)),
         Cmd::Uninstall(app) => {
             match backend_for(backends, app.source).and_then(|b| b.uninstall(&app)) {
                 Ok(()) => {
@@ -248,7 +310,11 @@ pub fn run(
                 match b.installed() {
                     Ok(v) => {
                         any_ok = true;
-                        all.extend(v.into_iter().map(|i| json!({"app": i.app, "name": i.name})))
+                        all.extend(
+                            v.into_iter().map(
+                                |i| json!({"app": i.app, "name": i.name, "icon": b.icon(&i.app)}),
+                            ),
+                        )
                     }
                     Err(e) => {
                         emit(

@@ -250,3 +250,95 @@ fn a_flatpak_folder_other_than_downloads_is_some_of_your_folders() {
         );
     }
 }
+
+fn gained(old: &str, new: &str) -> Vec<String> {
+    let v = pikko_appsrc::gained_in_words(old, new);
+    v.into_iter().map(|l| l.words).collect()
+}
+
+#[test]
+fn an_update_names_every_new_grant() {
+    let old = "[Application]\nname=a.b.C\n[Context]\nshared=network;\nsockets=wayland;\n";
+    assert_eq!(gained(old, old), [""; 0]);
+    let new = "[Application]\nname=a.b.C\nruntime=other\n[Context]\nshared=network;ipc;\n\
+               sockets=wayland;pulseaudio;\nfilesystems=xdg-pictures;~/Work:ro;\nfeatures=devel;\n\
+               [Session Bus Policy]\norg.example.Mail=talk\n[System Bus Policy]\norg.bluez=own\n\
+               [USB Devices]\nenumerable-devices=all\n[Environment]\nA=b\n\
+               [Extension org.example.Locale]\ndirectory=share\n";
+    let mut got = gained(old, new);
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "Can act as the service org.bluez",
+            "Can play sound and use your microphone",
+            "Can see and change the folder xdg-pictures",
+            "Can see the folder ~/Work",
+            "Can use more of this computer: enumerable-devices all",
+            "Can use more of this computer: features devel",
+            "Can use more of this computer: shared ipc",
+            "Can use the service org.example.Mail",
+        ]
+    );
+}
+
+#[test]
+fn seeing_files_and_then_changing_them_is_new_but_not_the_other_way() {
+    let see = "[Context]\nfilesystems=home:ro;\n";
+    let change = "[Context]\nfilesystems=home;\n";
+    assert_eq!(gained(see, change), ["Can see and change all your files"]);
+    assert_eq!(gained(change, see), [""; 0]);
+    let own = "[Session Bus Policy]\na.b=own\n";
+    let talk = "[Session Bus Policy]\na.b=talk\n";
+    assert_eq!(gained(own, talk), [""; 0]);
+    assert_eq!(gained(talk, own), ["Can act as the service a.b"]);
+}
+
+#[test]
+fn something_no_longer_kept_from_it_is_new() {
+    let old = "[Context]\nfilesystems=home;!~/Private;\n";
+    let new = "[Context]\nfilesystems=home;\n";
+    assert_eq!(
+        gained(old, new),
+        ["Can see and change the folder ~/Private"]
+    );
+}
+
+#[test]
+fn many_new_grants_are_counted_and_the_strongest_stay() {
+    let names: String = (0..40).map(|i| format!("a.b.C{i}=talk\n")).collect();
+    let new = format!("[Context]\nfilesystems=host;\n[Session Bus Policy]\n{names}");
+    let got = gained("", &new);
+    assert_eq!(got.len(), 21);
+    assert_eq!(got[0], "Can see and change all your files");
+    assert_eq!(got[20], "And 21 more things it couldn't do before");
+}
+
+#[test]
+fn the_same_grants_give_the_same_text() {
+    use pikko_appsrc::grants_text;
+    let a = "[Context]\nshared=network;ipc;\n[Application]\nname=x\n";
+    let b = "[Application]\nname=y\n\n[Context]\n# note\nshared=ipc;network\n";
+    assert_eq!(grants_text(a), grants_text(b));
+    assert_ne!(grants_text(a), grants_text("[Context]\nshared=ipc;\n"));
+}
+
+#[test]
+fn long_names_that_start_alike_are_not_taken_for_one() {
+    let long = "a.".repeat(60);
+    let old = format!("[Session Bus Policy]\n{long}One=talk\n");
+    let new = format!("{old}{long}Two=talk\n");
+    assert_eq!(gained(&old, &new).len(), 1);
+}
+
+#[test]
+fn a_device_no_longer_hidden_is_new_and_a_new_download_is_not() {
+    let old = "[USB Devices]\nenumerable-devices=all\nhidden-devices=vnd:1234\n\
+               [Extra Data]\nchecksum=aa\n";
+    let new = "[USB Devices]\nenumerable-devices=all\n[Extra Data]\nchecksum=bb\n";
+    assert_eq!(
+        gained(old, new),
+        ["Can use more of this computer: enumerable-devices vnd:1234"]
+    );
+    assert_eq!(gained(new, old), [""; 0]);
+}

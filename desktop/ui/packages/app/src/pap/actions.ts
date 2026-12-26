@@ -362,6 +362,9 @@ function setValue(el: Element, value: string): VerbResult {
     if ([...el.querySelectorAll("*")].some(isSecure)) {
       return { status: "refused", message: "This text holds a secure part; its value is never set." };
     }
+    // An editor that keeps its own copy of the text takes the value itself, so
+    // that its lines come out as they do when they are typed.
+    if (!el.dispatchEvent(new CustomEvent("pap-set-value", { cancelable: true, detail: value }))) return done;
     el.textContent = value;
     fire(el, value);
     return done;

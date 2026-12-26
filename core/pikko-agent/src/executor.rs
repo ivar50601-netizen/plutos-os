@@ -200,6 +200,8 @@ struct Pending {
     /// The stricter action this call raised itself to, if any.
     raised: Option<&'static str>,
     plan: ActionPlan,
+    /// What exactly the yes is for, when the plan's words can't name it.
+    pin: Option<String>,
     created: Instant,
     /// The run this call was proposed for, so the change lands in its review
     /// whenever the person answers.
@@ -528,13 +530,13 @@ impl Executor {
             _ => {}
         }
         let run = current_run();
-        let plan = match tool.plan(&call.args).await {
+        let (plan, pin) = match tool.plan_pinned(&call.args).await {
             Ok(p) => p,
             Err(e) => return Submit::Refused(e.to_string()),
         };
         // A read-only tool changes nothing: no yes, no snapshot, no change record.
         if tool.read_only() {
-            return match in_run(&run, tool.apply(&plan, &call.args)).await {
+            return match in_run(&run, tool.apply_pinned(&plan, &call.args, pin.as_deref())).await {
                 Ok(outcome) => Submit::Done {
                     outcome,
                     change_id: None,
@@ -550,6 +552,7 @@ impl Executor {
                 call,
                 raised,
                 plan,
+                pin,
                 created: self.now(),
                 run,
                 asked_by: crate::asker::current(),
@@ -577,7 +580,7 @@ impl Executor {
             } else {
                 None
             };
-            return match in_run(&run, tool.apply(&plan, &call.args)).await {
+            return match in_run(&run, tool.apply_pinned(&plan, &call.args, pin.as_deref())).await {
                 Ok(Outcome::Refused { message }) => Submit::Done {
                     outcome: Outcome::Refused { message },
                     change_id: None,
@@ -603,6 +606,7 @@ impl Executor {
                 call,
                 raised,
                 plan: plan.clone(),
+                pin,
                 created: self.now(),
                 run,
                 asked_by: crate::asker::current(),
@@ -679,9 +683,16 @@ impl Executor {
         if tool.irreversible() || tool.own_undo() {
             // No undo exists for this one; its summary already said so. Or it
             // has one of its own.
-            let outcome = in_run(&pending.run, tool.apply(&pending.plan, &pending.call.args))
-                .await
-                .map_err(|e| ExecError::Tool(e.to_string()))?;
+            let outcome = in_run(
+                &pending.run,
+                tool.apply_pinned(&pending.plan, &pending.call.args, pending.pin.as_deref()),
+            )
+            .await
+            .map_err(|e| ExecError::Tool(e.to_string()))?;
+            // Nothing was changed, so there is no change to list.
+            if matches!(outcome, Outcome::Refused { .. }) {
+                return Ok((outcome, None));
+            }
             let change_id = self.record(&pending.plan, None, &pending.run);
             self.mark_gone_snapshots();
             return Ok((outcome, change_id));
@@ -690,7 +701,12 @@ impl Executor {
             crate::undo::UndoError::PartiallyChanged(m) => ExecError::Tool(m),
             other => ExecError::UndoUnavailable(other.to_string()),
         })?;
-        match in_run(&pending.run, tool.apply(&pending.plan, &pending.call.args)).await {
+        match in_run(
+            &pending.run,
+            tool.apply_pinned(&pending.plan, &pending.call.args, pending.pin.as_deref()),
+        )
+        .await
+        {
             Ok(Outcome::Refused { message }) if matches!(snapshot.kind, SnapshotKind::System) => {
                 // A system snapshot rolls back everything since it was taken, so it
                 // is never applied on its own. Keep it for the user to decide.

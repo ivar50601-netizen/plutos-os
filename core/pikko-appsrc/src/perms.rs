@@ -1,5 +1,9 @@
 //! What an app can do, in plain words.
 
+use std::collections::BTreeSet;
+
+use crate::model::clean;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Info,
@@ -193,6 +197,173 @@ fn flatpak(block: &str) -> Vec<PermissionLine> {
     }
     if c.flatpak_talk {
         out.push(line("Can run programs outside its sandbox", Level::Strong));
+    }
+    out
+}
+
+/// The most lines about what an update adds; the rest are counted.
+const GAINED_MAX: usize = 20;
+
+/// Every grant in a Flatpak's metadata, as (group, key, item). A group that
+/// isn't known to be harmless counts, so a new kind of permission isn't missed.
+/// The runtime and extensions an app uses have no part in this: Flatpak takes
+/// only settings from them, never a permission.
+fn grants(block: &str) -> BTreeSet<(String, String, String)> {
+    let mut group = String::from("Context");
+    let mut out = BTreeSet::new();
+    for raw in block.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        if let Some(h) = l.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+            group = h.to_string();
+            continue;
+        }
+        let harmless = matches!(
+            group.as_str(),
+            "Application" | "Runtime" | "Environment" | "Build" | "ExtensionOf" | "Extra Data"
+        ) || group.starts_with("Extension ");
+        let Some((k, v)) = l.split_once('=') else {
+            continue;
+        };
+        let k = match k.trim() {
+            "filesystem" => "filesystems",
+            // The app's own files, kept or not; and settings taken away.
+            "persistent" | "unset-environment" if group == "Context" => continue,
+            k => k,
+        };
+        if harmless {
+            continue;
+        }
+        for item in v.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let item = item.strip_suffix(":rw").unwrap_or(item);
+            // A device kept from the app is a "not" on the ones it may see.
+            let (k, item) = match k {
+                "hidden-devices" => ("enumerable-devices", format!("!{item}")),
+                k => (k, item.to_string()),
+            };
+            out.insert((group.clone(), k.to_string(), item));
+        }
+    }
+    out
+}
+
+/// The same grants give the same text, whatever their order in the file.
+pub fn grants_text(block: &str) -> String {
+    grants(block)
+        .iter()
+        .map(|(g, k, i)| format!("[{g}] {k}={i}\n"))
+        .collect()
+}
+
+/// One grant in words. The names in it are the app's own, so they are cleaned.
+fn grant_line(group: &str, key: &str, item: &str) -> PermissionLine {
+    let named = |words: &str, name: &str| PermissionLine {
+        words: format!("{words}{}", clean(name, 80)),
+        level: Level::Notice,
+    };
+    match (group, key) {
+        ("Context", "filesystems") => {
+            let (place, only_see) = match item.strip_suffix(":ro") {
+                Some(p) => (p, true),
+                None => (item.strip_suffix(":create").unwrap_or(item), false),
+            };
+            let can = if only_see {
+                "Can see "
+            } else {
+                "Can see and change "
+            };
+            match place {
+                "home" | "host" => line(&format!("{can}all your files"), Level::Strong),
+                "xdg-download" => line(&format!("{can}your Downloads folder"), Level::Notice),
+                p => named(&format!("{can}the folder "), p),
+            }
+        }
+        ("Context", "shared") if item == "network" => line("Can use the internet", Level::Info),
+        ("Context", "devices") if item == "all" => line(
+            "Can use your camera, microphone and other devices",
+            Level::Notice,
+        ),
+        ("Context", "sockets") if item == "pulseaudio" => {
+            line("Can play sound and use your microphone", Level::Notice)
+        }
+        ("Context", "sockets") if matches!(item, "wayland" | "fallback-x11" | "x11") => {
+            // An x11 that lets it see other windows has its own line.
+            line("Can show windows", Level::Info)
+        }
+        ("Session Bus Policy", "org.freedesktop.Flatpak") if matches!(item, "talk" | "own") => {
+            line("Can run programs outside its sandbox", Level::Strong)
+        }
+        ("Session Bus Policy" | "System Bus Policy", name) => match item {
+            "own" => named("Can act as the service ", name),
+            "see" => named("Can see the service ", name),
+            _ => named("Can use the service ", name),
+        },
+        _ => named("Can use more of this computer: ", &format!("{key} {item}")),
+    }
+}
+
+/// True when `had` already allows this grant, as itself or within a wider one
+/// of the same kind. The real names are compared, not the shortened words, so
+/// two long names that start alike are never taken for one.
+fn already(had: &BTreeSet<(String, String, String)>, g: &str, k: &str, item: &str) -> bool {
+    let has = |i: &str| had.contains(&(g.to_owned(), k.to_owned(), i.to_owned()));
+    if has(item) {
+        return true;
+    }
+    if k == "filesystems" {
+        return match item.strip_suffix(":ro") {
+            Some(p) => has(p) || has(&format!("{p}:create")),
+            None => item.strip_suffix(":create").is_some_and(has),
+        };
+    }
+    if g.ends_with(" Bus Policy") {
+        return match item {
+            "see" => has("talk") || has("own"),
+            "talk" => has("own"),
+            _ => false,
+        };
+    }
+    false
+}
+
+/// What a newer version of a Flatpak may do and the older one may not. Unlike
+/// [`permissions_in_words`], which sums an app up, no new grant is left out:
+/// one there are no words for is named as the app names it.
+pub fn gained_in_words(old: &str, new: &str) -> Vec<PermissionLine> {
+    let (had, has) = (grants(old), grants(new));
+    let denied = |i: &str| i.starts_with('!') || i == "none";
+    let summed = flatpak(old);
+    let mut out = flatpak(new);
+    out.retain(|l| !summed.contains(l));
+    let mut add = |l: PermissionLine| {
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    };
+    for (g, k, i) in &has {
+        if !denied(i) && !already(&had, g, k, i) {
+            add(grant_line(g, k, i));
+        }
+    }
+    // Something the old version was kept from, or had only in some cases, and
+    // the new one isn't.
+    for (g, k, i) in had.difference(&has) {
+        if let Some(freed) = i.strip_prefix('!') {
+            add(grant_line(g, k, freed));
+        } else if let Some(rest) = i.strip_prefix("if:") {
+            add(grant_line(g, k, rest.split(':').next().unwrap_or(rest)));
+        }
+    }
+    out.sort_by_key(|l| std::cmp::Reverse(l.level));
+    if out.len() > GAINED_MAX {
+        let more = out.len() - GAINED_MAX;
+        out.truncate(GAINED_MAX);
+        out.push(line(
+            &format!("And {more} more things it couldn't do before"),
+            Level::Notice,
+        ));
     }
     out
 }

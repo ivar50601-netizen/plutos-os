@@ -13,6 +13,8 @@
 #     old setting says
 #   ring_size_env_override_applies (PLUTOS_PAP_RING_BYTES)
 #   sheets_tree_arrives_over_ring, through the smallest ring there is
+#   slides_text_is_what_the_slide_says: the texts written on a slide are read
+#     by their names, a line for each point
 #   the_tree_goes_with_the_window
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
@@ -224,6 +226,27 @@ sheets_read() {
 rig_wait sheets_read 40 || fail "the workbook's cells were not read: $(nodes sheets | jq -c '[.role, .name, .key, .value]' | cut -c -120 | head -n 40)"
 grep -Eq "pap read: [12] window\(s\)" "$TMP/sheets.err" || fail "Office's own tree was not read"
 echo "ok: sheets_tree_arrives_over_ring"
+
+# ---- slides_text_is_what_the_slide_says
+python3 -I - "$HOME/Documents/Talk.pikkoslides" <<'PY'
+import json, sys, zipfile
+
+run = lambda text, **on: {"text": text, **on}
+body = {"format_version": 1, "title": "Talk", "theme": "Plain",
+        "slides": [{"layout": "TitleBody", "title": [run("Volcanoes")],
+                    "body": [[run("Magma "), run("rises", bold=True)], [run("Lava cools")]],
+                    "notes": "Show the map"}]}
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.writestr("body.json", json.dumps(body))
+PY
+"$APP_BIN" office "$HOME/Documents/Talk.pikkoslides" >>"$RIG_OUT/app-office.log" 2>&1
+rig_wait 'app_title | grep -q "^Talk"' 60 || fail "the deck did not open: $(app_title)"
+value_of() { nodes "$1" | jq -r --arg n "$2" 'select(.name == $n and (.value | type) == "string") | .value'; } # OUT NAME
+slide_read() { dump slide && [ "$(value_of slide Title)" = Volcanoes ]; }
+rig_wait slide_read 40 || fail "the slide's title was not read: $(nodes slide | jq -c '[.role, .name, .key, .value]' | cut -c -120 | head -n 60)"
+rig_assert_eq "$(value_of slide Text)" $'Magma rises\nLava cools' "each point is a line"
+rig_assert_eq "$(value_of slide Notes)" "Show the map" "and the notes are under it"
+echo "ok: slides_text_is_what_the_slide_says"
 
 # ---- the_tree_goes_with_the_window
 kill "$APP_PID"

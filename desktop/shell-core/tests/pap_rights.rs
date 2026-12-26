@@ -258,6 +258,29 @@ fn only_settings_own_unit_may_set_rights() {
     }
 }
 
+#[test]
+fn only_the_app_stores_own_unit_may_open_apps() {
+    use pikko_shell_core::pap_rights::{STORE_APP, app_scope};
+    let at = |path: &str| format!("0::/user.slice/user@1000.service/app.slice/{path}\n");
+    assert!(app_scope(
+        &at("app-pikko-org.pikkoos.AppStore@1a2b3c4d.service"),
+        STORE_APP
+    ));
+    for other in [
+        // Other apps of pikko-app: a built-in one, a made one, an outside one.
+        "app-pikko-org.pikkoos.Notes@1a.service",
+        "app-pikko-org.pikkoos.Settings@1a.service",
+        "app-pikko-org.pikkoos.Made.tip@1a.service",
+        "app-pikko-org.example.AppStore@1a.service",
+        // A Flatpak, its bus proxy and a snap, whatever they call themselves.
+        "app-flatpak-org.pikkoos.AppStore-1234.scope",
+        "snap.store.org.pikkoos.AppStore-1a.scope",
+        "session-3.scope",
+    ] {
+        assert!(!app_scope(&at(other), STORE_APP), "{other}");
+    }
+}
+
 // ---- Task 25: the looking dot ----------------------------------------------
 
 #[test]
