@@ -17,6 +17,32 @@ fn key_present() -> bool {
         .is_some_and(|k| !k.trim().is_empty())
 }
 
+/// A model's price as a person would compare it. The list gives dollars for
+/// one token ("0.00000015"); this says dollars for a million of them.
+fn price_words(per_token: &str) -> String {
+    let Some(per_token) = per_token
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|p| p.is_finite() && *p >= 0.0)
+    else {
+        return "price not known".into();
+    };
+    let per_million = per_token * 1_000_000.0;
+    if !per_million.is_finite() {
+        return "price not known".into();
+    }
+    if per_million == 0.0 {
+        "free".into()
+    } else if per_million < 0.005 {
+        "under $0.01 per million tokens".into()
+    } else if (per_million - per_million.round()).abs() < 0.005 {
+        format!("${} per million tokens", per_million.round())
+    } else {
+        format!("${per_million:.2} per million tokens")
+    }
+}
+
 pub fn show() -> u8 {
     let Some(file) = default_models_file() else {
         eprintln!("I couldn't find your home folder.");
@@ -59,10 +85,10 @@ pub fn show() -> u8 {
     println!("Models that can read images:");
     for m in list {
         println!(
-            "  {}  {}  ${} per token",
+            "  {}  {}  {}",
             strip_control(&m.id, false),
             strip_control(&m.name, false),
-            strip_control(&m.prompt_price, false)
+            price_words(&m.prompt_price)
         );
     }
     0
@@ -88,6 +114,32 @@ pub fn set(key: &str, id: &str) -> u8 {
         Err(e) => {
             eprintln!("{e}");
             1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::price_words;
+
+    #[test]
+    fn prices_read_per_million_tokens() {
+        for (given, said) in [
+            ("0.00000015", "$0.15 per million tokens"),
+            ("0.000003", "$3 per million tokens"),
+            ("0.0000025", "$2.50 per million tokens"),
+            ("0.000015", "$15 per million tokens"),
+            ("0.000000001", "under $0.01 per million tokens"),
+            ("0", "free"),
+            ("0.0", "free"),
+            ("", "price not known"),
+            ("abc", "price not known"),
+            ("-1", "price not known"),
+            ("NaN", "price not known"),
+            ("inf", "price not known"),
+            ("1e303", "price not known"),
+        ] {
+            assert_eq!(price_words(given), said, "price {given:?}");
         }
     }
 }

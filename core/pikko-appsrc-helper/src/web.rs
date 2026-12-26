@@ -20,15 +20,39 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const USER_AGENT: &str =
     "plutos-os-app-store (+https://github.com/plutos-operating-system/plutos-os)";
 
-const JSON_HOSTS: &[&str] = &["flathub.org", "api.snapcraft.io"];
+const JSON_HOSTS: &[&str] = &["flathub.org", "api.snapcraft.io", "odrs.gnome.org"];
+const PICTURE: Limits = Limits {
+    max_bytes: PICTURE_MAX_BYTES,
+    timeout: TIMEOUT,
+    gzip: false,
+};
 const PICTURE_HOSTS: &[&str] = &[
     "dl.flathub.org",
     "dashboard.snapcraft.io",
     "appstream.ubuntu.com",
 ];
-const JSON_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const PICTURE_MAX_BYTES: usize = 3 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How much and how long one JSON request may take.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub max_bytes: usize,
+    pub timeout: Duration,
+    /// Ask for it compressed. The size counts unpacked too.
+    pub gzip: bool,
+}
+pub const LIST: Limits = Limits {
+    max_bytes: 2 * 1024 * 1024,
+    timeout: TIMEOUT,
+    gzip: false,
+};
+/// The star counts of every app: 2 MB in 2026, a quarter of a MB on the way.
+pub const RATINGS: Limits = Limits {
+    max_bytes: 8 * 1024 * 1024,
+    timeout: Duration::from_secs(20),
+    gzip: true,
+};
 /// A copy older than this is not shown, even offline.
 const KEEP_SECS: i64 = 30 * 86_400;
 /// Kept pictures: over the first, the ones unused longest go, down to the second.
@@ -42,6 +66,8 @@ pub struct Fetch<'a> {
     pub timeout: Duration,
     /// Send `Snap-Device-Series: 16` (the store's find endpoint wants it).
     pub store_header: bool,
+    /// Send `Accept-Encoding: gzip`, and unpack the answer.
+    pub gzip: bool,
     /// The only hosts it may ask, redirects included. `None`: any https host.
     pub hosts: Option<&'static [&'static str]>,
 }
@@ -65,6 +91,19 @@ pub fn https_host(url: &str) -> Option<&str> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
     plain.then_some(host)
+}
+
+/// Unpacks a gzip answer, up to `max` bytes; one byte more is an error.
+pub fn gunzip(packed: &[u8], max: usize) -> Result<Vec<u8>, FetchError> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(packed)
+        .take(max as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| FetchError::Other)?;
+    if out.len() > max {
+        return Err(FetchError::TooBig);
+    }
+    Ok(out)
 }
 
 /// The real client: https only (redirects included), a few redirects, a hard size cap.
@@ -103,6 +142,9 @@ pub fn http_fetch(r: &Fetch) -> Result<Vec<u8>, FetchError> {
         if r.store_header {
             req = req.header("Snap-Device-Series", "16");
         }
+        if r.gzip {
+            req = req.header("Accept-Encoding", "gzip");
+        }
         let mut resp = req.send().await.map_err(|_| FetchError::Offline)?;
         if !resp.status().is_success() {
             return Err(FetchError::Other);
@@ -113,12 +155,21 @@ pub fn http_fetch(r: &Fetch) -> Result<Vec<u8>, FetchError> {
         {
             return Err(FetchError::TooBig);
         }
+        let packed = match resp.headers().get("content-encoding") {
+            None => false,
+            Some(v) if v == "identity" => false,
+            Some(v) if v == "gzip" && r.gzip => true,
+            Some(_) => return Err(FetchError::Other),
+        };
         let mut buf: Vec<u8> = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|_| FetchError::Offline)? {
             if buf.len() + chunk.len() > r.max_bytes {
                 return Err(FetchError::TooBig);
             }
             buf.extend_from_slice(&chunk);
+        }
+        if packed {
+            return gunzip(&buf, r.max_bytes);
         }
         Ok(buf)
     })
@@ -197,6 +248,7 @@ pub struct Ask<'a> {
     /// Whether the answer has the expected shape. One that hasn't never
     /// replaces a good copy.
     pub good: &'a dyn Fn(&Value) -> bool,
+    pub limits: Limits,
 }
 
 impl Web {
@@ -211,7 +263,7 @@ impl Web {
     fn get(
         &self,
         url: &str,
-        max_bytes: usize,
+        limits: Limits,
         hosts: &'static [&'static str],
     ) -> Result<Vec<u8>, FetchError> {
         let host = https_host(url)
@@ -222,9 +274,10 @@ impl Web {
         }
         let got = (self.cfg.fetch)(&Fetch {
             url,
-            max_bytes,
-            timeout: TIMEOUT,
+            max_bytes: limits.max_bytes,
+            timeout: limits.timeout,
             store_header: host == "api.snapcraft.io",
+            gzip: limits.gzip,
             hosts: Some(hosts),
         });
         if got == Err(FetchError::Offline) {
@@ -240,7 +293,9 @@ impl Web {
             .cache
             .join("lists")
             .join(format!("{}.json", ask.key));
-        let copy = self.copy_of(&file).filter(|(v, _)| (ask.good)(v));
+        let copy = self
+            .copy_of(&file, ask.limits.max_bytes)
+            .filter(|(v, _)| (ask.good)(v));
         if let Some((value, age)) = &copy
             && (ask.fresh)(value, *age)
         {
@@ -249,7 +304,7 @@ impl Web {
                 old: false,
             });
         }
-        let why = match self.get(ask.url, JSON_MAX_BYTES, JSON_HOSTS) {
+        let why = match self.get(ask.url, ask.limits, JSON_HOSTS) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(value) if (ask.good)(&value) => {
                     let _ = write_whole(&file, &bytes);
@@ -264,14 +319,14 @@ impl Web {
             .ok_or(why)
     }
 
-    fn copy_of(&self, file: &Path) -> Option<(Value, i64)> {
+    fn copy_of(&self, file: &Path, max_bytes: usize) -> Option<(Value, i64)> {
         let written = unix(std::fs::metadata(file).ok()?.modified().ok()?);
         // A clock that went back makes a copy look new for ever: count both ways.
         let age = (now() - written).abs();
         if age > KEEP_SECS {
             return None;
         }
-        let bytes = read_limited(file, JSON_MAX_BYTES)?;
+        let bytes = read_limited(file, max_bytes)?;
         Some((serde_json::from_slice(&bytes).ok()?, age))
     }
 
@@ -286,7 +341,7 @@ impl Web {
             }
             return Ok((file, info));
         }
-        let bytes = self.get(url, PICTURE_MAX_BYTES, PICTURE_HOSTS)?;
+        let bytes = self.get(url, PICTURE, PICTURE_HOSTS)?;
         let info = picture_info(&bytes).ok_or(FetchError::Other)?;
         write_whole(&file, &bytes).ok_or(FetchError::Other)?;
         Ok((file, info))

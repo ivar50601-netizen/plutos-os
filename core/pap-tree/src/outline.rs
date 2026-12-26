@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::mirror::Mirror;
 use crate::node::{Node, NodeValue, Role, States};
@@ -937,21 +938,27 @@ fn write_line(out: &mut String, n: &Node, refname: &str, details: bool, enabled:
 }
 
 /// `s` in quotes: one line, at most `cap` characters (then `…`), with `"`
-/// and `\` escaped.
+/// and `\` escaped. The cut falls between grapheme clusters, so it never
+/// leaves half a flag or emoji family, or an accent without its letter; it
+/// may stop a little before `cap`.
 fn quoted(out: &mut String, s: &str, cap: usize) {
     out.push('"');
-    for (i, c) in s.chars().enumerate() {
-        if i == cap {
+    let mut taken = 0;
+    for cluster in s.graphemes(true) {
+        taken += cluster.chars().count();
+        if taken > cap {
             out.push('…');
             break;
         }
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            // `one_line`: control characters and the Unicode line and
-            // paragraph separators become spaces.
-            c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => out.push(' '),
-            c => out.push(c),
+        for c in cluster.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                // `one_line`: control characters and the Unicode line and
+                // paragraph separators become spaces.
+                c if c.is_control() || c == '\u{2028}' || c == '\u{2029}' => out.push(' '),
+                c => out.push(c),
+            }
         }
     }
     out.push('"');

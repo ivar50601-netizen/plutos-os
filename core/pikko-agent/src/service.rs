@@ -124,6 +124,8 @@ pub struct Service {
     /// Alarms and timers, where there is a ringer. The `clock.*` tools use
     /// the same one.
     pub clock: Option<Arc<Clock>>,
+    /// Setting Plutos up for a business (see [`crate::business`]).
+    pub business: Option<Arc<crate::business::BusinessSetup>>,
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
@@ -382,6 +384,7 @@ impl Service {
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
             clock: None,
+            business: None,
         }
     }
 
@@ -708,6 +711,9 @@ impl Service {
             }
             Request::SuggestCommand { text } => self.suggest(&text).await,
             Request::Approve { id } => {
+                if let Some(answer) = self.business_approve(id).await {
+                    return answer;
+                }
                 let how = self
                     .executor
                     .pending_call(id)
@@ -740,6 +746,14 @@ impl Service {
                     && let Some(answer) = computer.decline(id)
                 {
                     return answer;
+                }
+                if self.business_decline(id) {
+                    return Response::Done {
+                        message: "Okay, I won't read it.".into(),
+                        place: None,
+                        change_id: None,
+                        result: None,
+                    };
                 }
                 if self.executor.decline_undo(id) {
                     return Response::Done {
@@ -817,7 +831,18 @@ impl Service {
                     .collect(),
             ),
             Request::SetTier { action, tier } => match self.executor.set_tier(&action, tier) {
-                Ok(toml) => self.save_settings(&toml, "Saved."),
+                Ok(toml) => {
+                    let said = if tier != crate::tier::Tier::JustDoesIt
+                        || !crate::tier::always_asks(&action)
+                    {
+                        "Saved."
+                    } else if action.ends_with('*') {
+                        "I saved it, but actions that change or remove things always ask first, so those stay on \"asks first\"."
+                    } else {
+                        "This action always asks first, so I left it on \"asks first\"."
+                    };
+                    self.save_settings(&toml, said)
+                }
                 Err(e) => Response::Refused {
                     message: e.to_string(),
                     place: None,
@@ -1513,6 +1538,11 @@ impl Service {
     ) -> Response {
         let in_scope = |tool: &str| scope.is_none_or(|s| s.iter().any(|p| tool.starts_with(p)));
         progress(Response::Working { place: None });
+        if scope.is_none()
+            && let Some(answer) = self.business_ask(text).await
+        {
+            return answer;
+        }
         let route = self.route_for(text, false);
         if let Route::Direct(call) = route {
             if !in_scope(&call.tool) {

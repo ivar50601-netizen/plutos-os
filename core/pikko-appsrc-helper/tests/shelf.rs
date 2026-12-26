@@ -1,4 +1,7 @@
 //! What the store shows first, against saved answers: no test goes online.
+#[path = "../src/ratings.rs"]
+#[allow(dead_code)]
+mod ratings;
 #[path = "../src/shelf.rs"]
 #[allow(dead_code)]
 mod shelf;
@@ -19,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use web::{Fetch, FetchError, Web, WebConfig, http_fetch, https_host, trim_folder};
+use web::{Fetch, FetchError, Web, WebConfig, gunzip, http_fetch, https_host, trim_folder};
 
 /// 25 December 2026, 10:00 UTC.
 const NOW: i64 = 1_798_192_800;
@@ -30,6 +33,7 @@ const GAMES_URL: &str = "https://flathub.org/api/v2/collection/category/game?pag
 const GRAPHICS_URL: &str =
     "https://flathub.org/api/v2/collection/category/graphics?page=1&per_page=60";
 const POPULAR_URL: &str = "https://flathub.org/api/v2/collection/popular?page=1&per_page=60";
+const RATINGS_URL: &str = "https://odrs.gnome.org/1.0/reviews/api/ratings";
 const PICTURES: &str = "https://dl.flathub.org/media/";
 
 // ---- a temp folder ----
@@ -405,6 +409,238 @@ fn pictures_that_cannot_be_had_stop_after_a_few_and_leave_the_list() {
     assert_eq!(asked.len(), 1 + 6, "{asked:?}");
 }
 
+/// `n` ratings of this many stars, and one of one star.
+fn stars(stars: usize, n: u64) -> Value {
+    let mut v =
+        json!({"star0": 0, "star1": 1, "star2": 0, "star3": 0, "star4": 0, "star5": 0, "total": 7});
+    v[format!("star{stars}")] = json!(n);
+    v
+}
+
+/// Five apps in Flathub's lists, two of them games, and their stars.
+fn charted(r: &mut Rig) {
+    let hit = |id: &str, n: u64, kind: &str| json!({"app_id": format!("org.example.{id}"), "installs_last_month": n, "main_categories": kind});
+    r.net.json(
+        GAMES_URL,
+        json!({"hits": [
+            hit("Boat", 900, "game"), hit("Chess", 950, "game"), hit("Boat", 5, "game"),
+        ]}),
+    );
+    r.net.json(
+        POPULAR_URL,
+        json!({"hits": [
+            hit("Chess", 950, "game"), hit("Boat", 900, "game"), hit("Paint", 800, "graphics"),
+            hit("Cook", 700, "utility"), hit("Map", 700, "education"),
+            {"app_id": "org.example.NoCount", "main_categories": "utility"},
+            {"app_id": "org.example.Minus", "installs_last_month": -4},
+            {"app_id": "../../etc/passwd", "installs_last_month": 9},
+        ]}),
+    );
+    r.net.json(
+        RATINGS_URL,
+        json!({
+            "org.example.Chess": stars(5, 60),
+            "org.example.Boat": stars(4, 60),
+            // The same average as Cook's from half as many.
+            "org.example.Paint": stars(3, 29),
+            "org.example.Cook": {"star0": 9, "star1": 2, "star2": 0, "star3": 58, "star4": 0, "star5": 0, "total": 1},
+            // One rating short.
+            "org.example.Map": stars(5, 28),
+            // Alike is not the same.
+            "org.example.Map.desktop": stars(5, 900),
+            "org.example.map": stars(5, 900),
+            "Map": stars(5, 900),
+        }),
+    );
+    let ids = ["Boat", "Chess", "Paint", "Cook", "Map", "NoCount", "Minus"];
+    let apps = ids.map(|id| app(&format!("org.example.{id}"), &[]));
+    r.backends = vec![Box::new(Local(apps.to_vec()))];
+}
+
+#[test]
+fn charts_are_last_months_installs_and_the_stars_of_those_apps() {
+    let mut r = Rig::new();
+    charted(&mut r);
+    let v = r.at(NOW).charts(&r.backends, true).unwrap();
+    assert_eq!(
+        names(&v["installed"]),
+        ["org.example.Chess", "org.example.Boat"]
+    );
+    assert_eq!(v["installed"][0]["installs"], 950);
+    assert_eq!(v["installed"][1]["installs"], 900, "the first count stays");
+    assert_eq!(
+        names(&v["rated"]),
+        ["org.example.Chess", "org.example.Boat"]
+    );
+    assert_eq!(v["rated"][0]["rating"]["count"], 61, "counted here");
+    let average = v["rated"][0]["rating"]["average"].as_f64().unwrap();
+    assert!((average - 301.0 / 61.0).abs() < 1e-9);
+    assert_eq!(v["old"], false);
+    // The list the Games page asks for, and every app's stars at once.
+    assert_eq!(r.net.asked(), [GAMES_URL, RATINGS_URL]);
+
+    // Apps: no games, nothing without a count, equal installs in Flathub's
+    // order; and the stars are not asked for again.
+    let v = r.at(NOW).charts(&r.backends, false).unwrap();
+    assert_eq!(
+        names(&v["installed"]),
+        ["org.example.Paint", "org.example.Cook", "org.example.Map"]
+    );
+    assert_eq!(
+        names(&v["rated"]),
+        ["org.example.Cook", "org.example.Paint"]
+    );
+    assert_eq!(v["rated"][1]["rating"]["count"], 30);
+    assert_eq!(r.net.asked(), [POPULAR_URL]);
+    assert!(!v.to_string().contains("https:"), "{v}");
+}
+
+#[test]
+fn an_apps_stars_are_asked_for_without_naming_it() {
+    let mut r = Rig::new();
+    charted(&mut r);
+    let of = |r: &Rig, source, id: &str| {
+        let app = AppRef::parse(source, id).unwrap();
+        r.at(NOW).rating(&app).unwrap()
+    };
+    let v = of(&r, Source::Flatpak, "org.example.Boat");
+    assert_eq!(v["count"], 61);
+    assert_eq!(r.net.asked(), [RATINGS_URL]);
+    // Too few, and none under exactly this id.
+    assert_eq!(of(&r, Source::Flatpak, "org.example.Map"), Value::Null);
+    assert_eq!(of(&r, Source::Flatpak, "org.example.boat"), Value::Null);
+    assert!(r.net.asked().is_empty());
+    // Of an app that isn't from Flathub nothing is asked at all.
+    let r = Rig::new();
+    assert_eq!(of(&r, Source::Apt, "gimp"), Value::Null);
+    assert_eq!(of(&r, Source::Snap, "gimp"), Value::Null);
+    assert!(r.net.asked().is_empty());
+}
+
+#[test]
+fn without_ratings_the_installs_are_still_there() {
+    let mut r = Rig::new();
+    charted(&mut r);
+    r.net.on(RATINGS_URL, Err(FetchError::Other));
+    let v = r.at(NOW).charts(&r.backends, true).unwrap();
+    assert_eq!(v["installed"].as_array().unwrap().len(), 2);
+    assert_eq!(v["rated"], Value::Null);
+    r.net.offline();
+    let boat = AppRef::parse(Source::Flatpak, "org.example.Boat").unwrap();
+    assert_eq!(r.at(NOW).rating(&boat).err(), Some(SourceError::Offline));
+    // Nothing at all: why.
+    let r = Rig::new();
+    r.net.offline();
+    let e = r.at(NOW).charts(&r.backends, true).err();
+    assert_eq!(e, Some(SourceError::Offline));
+}
+
+#[test]
+fn a_broken_ratings_list_never_replaces_a_good_one_and_a_broken_app_is_skipped() {
+    let mut r = Rig::new();
+    charted(&mut r);
+    let first = r.at(NOW).charts(&r.backends, true).unwrap();
+    let copy = r.dir.0.join("lists/ratings.json");
+    let age = |days: u64| {
+        let f = std::fs::File::options().append(true).open(&copy).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+    };
+    r.net.asked();
+    age(2);
+    r.at(NOW).charts(&r.backends, true).unwrap();
+    assert!(r.net.asked().is_empty(), "two days old will do");
+    let mut huge = b"{\"a\":\"".to_vec();
+    huge.resize(8 * 1024 * 1024 + 1, b'a');
+    for broken in [
+        &b"<html>busy</html>"[..],
+        b"[]",
+        b"{}",
+        b"",
+        b"{\"detail\":\"no\"}",
+        b"{\"org.example.Boat\":{\"star1\":1",
+        &huge,
+    ] {
+        age(4);
+        r.net.on(RATINGS_URL, Ok(broken.to_vec()));
+        let v = r.at(NOW).charts(&r.backends, true).unwrap();
+        assert_eq!(v["old"], true);
+        assert_eq!(v["rated"], first["rated"]);
+        assert_eq!(r.net.asked(), [RATINGS_URL]);
+    }
+    // Past thirty days even the copy goes.
+    age(31);
+    let v = r.at(NOW).charts(&r.backends, true).unwrap();
+    assert_eq!(v["rated"], Value::Null);
+
+    // Wrong numbers cost only the app they are about.
+    let with = |key: &str, n: Value| {
+        let mut v = stars(5, 60);
+        v[key] = n;
+        v
+    };
+    let mut missing = stars(5, 60);
+    missing.as_object_mut().unwrap().remove("star2");
+    let id = |n: usize| format!("org.example.B{n}");
+    let bad = [
+        with("star5", json!(-60)),
+        with("star5", json!(u64::MAX)),
+        with("star5", json!(60.5)),
+        with("star5", json!("60")),
+        with("star3", Value::Null),
+        missing,
+        json!(null),
+        json!([60, 60]),
+        json!("five"),
+    ];
+    let mut list = json!({"org.example.Boat": stars(4, 60)});
+    for (n, v) in bad.iter().enumerate() {
+        list[id(n)] = v.clone();
+    }
+    r.net.json(RATINGS_URL, list);
+    for (n, wrong) in bad.iter().enumerate() {
+        let app = AppRef::parse(Source::Flatpak, &id(n)).unwrap();
+        assert_eq!(r.at(NOW).rating(&app).unwrap(), Value::Null, "{wrong}");
+    }
+    let v = r.at(NOW).charts(&r.backends, true).unwrap();
+    assert_eq!(names(&v["rated"]), ["org.example.Boat"]);
+}
+
+#[test]
+fn a_ratings_list_of_forty_thousand_apps_is_read() {
+    let mut r = Rig::new();
+    charted(&mut r);
+    let mut all = serde_json::Map::new();
+    for n in 0..40_000 {
+        all.insert(format!("org.example.Filler{n}"), stars(5, 40));
+    }
+    all.insert("org.example.Boat".into(), stars(4, 60));
+    let text = Value::Object(all).to_string();
+    assert!(text.len() > 2 * 1024 * 1024, "over the usual limit");
+    r.net.on(RATINGS_URL, Ok(text.into_bytes()));
+    let v = r.at(NOW).charts(&r.backends, true).unwrap();
+    assert_eq!(names(&v["rated"]), ["org.example.Boat"]);
+}
+
+#[test]
+fn a_packed_answer_is_unpacked_up_to_its_limit() {
+    let pack = |bytes: &[u8]| {
+        let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut e, bytes).unwrap();
+        e.finish().unwrap()
+    };
+    assert_eq!(gunzip(&pack(b"{}"), 2).unwrap(), b"{}");
+    assert_eq!(gunzip(&pack(b"{ }"), 2), Err(FetchError::TooBig));
+    // A small answer that unpacks to a great deal stops at the limit.
+    let bomb = pack(&vec![b' '; 50 * 1024 * 1024]);
+    assert!(bomb.len() < 100 * 1024);
+    assert_eq!(gunzip(&bomb, 8 * 1024 * 1024), Err(FetchError::TooBig));
+    let mut cut = pack(&[b'a'; 1000]);
+    cut.truncate(cut.len() - 6);
+    assert_eq!(gunzip(&cut, 2000), Err(FetchError::Other));
+    assert_eq!(gunzip(b"plain", 100), Err(FetchError::Other));
+}
+
 /// Flathub's catalogue, and what is installed from Flathub.
 struct Having(Local, Vec<&'static str>);
 impl SourceBackend for Having {
@@ -554,6 +790,7 @@ fn the_real_client_refuses_a_host_that_is_not_listed() {
             max_bytes: 10,
             timeout: Duration::from_millis(1),
             store_header: false,
+            gzip: false,
             hosts: Some(&["flathub.org"]),
         })
     };

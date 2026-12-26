@@ -246,6 +246,22 @@ input::placeholder {
 .chip:hover {
   background: var(--fill-hover);
 }
+/* Games or Apps, on Charts: the chosen one on the chosen fill. */
+.kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kind {
+  min-height: 32px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+}
+.kind[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
 .hint,
 .empty {
   margin: 4px 0;
@@ -390,6 +406,64 @@ input::placeholder {
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
   color: var(--quiet);
+}
+/* A chart: the number, then the row as anywhere else. */
+.rank {
+  flex: none;
+  min-width: 1.5rem;
+  text-align: center;
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+  font-variant-numeric: tabular-nums;
+}
+.star-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.star-line > :nth-child(2) {
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+/* The same five stars twice: outlines, and over them full ones cut off where
+   the average is, from the side the page starts at. */
+.stars {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 75px;
+  height: 15px;
+  color: var(--tile-orange);
+}
+.stars > svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.stars svg {
+  display: block;
+  width: 75px;
+  height: 15px;
+}
+.stars-on {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  overflow: hidden;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.rated-by {
+  margin-top: -6px;
 }
 /* Where a listed app comes from: ink at 500, so it reads before the size. */
 .row-meta .source {
@@ -885,12 +959,16 @@ input::placeholder {
   border-color: var(--brand);
 }
 [data-hc] .tab[aria-selected="true"],
-[data-hc] .source-line[aria-checked="true"] {
+[data-hc] .source-line[aria-checked="true"],
+[data-hc] .kind[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
 [data-hc] .card .card-words {
   --fade: 16px;
   background: var(--ground);
+}
+[data-hc] .stars {
+  color: var(--ink);
 }
 [data-hc] .tile {
   background: var(--ground);

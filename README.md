@@ -102,7 +102,7 @@ These figures are **calculated, not measured yet**. The benchmark that will repl
 - Passwords and private windows are removed before the model sees anything.
 - Sending, deleting and paying never fall back to a guessed click.
 
-**Where it is today.** The schema, the tree and diff engine, and support in Plutos's own apps are in `main`, switched off by default. The Wayland protocol and shared-memory transport are being built now.
+**Where it is today.** The schema, the tree and diff engine, the shared-memory transport, the Wayland adapter and support in Plutos's own apps are in `main`. The text-first loop is on by default; to turn it off, set `text_loop = false` under `[pap]` in `~/.config/pikko/config.toml`.
 
 **Make your app work with it.** Start from the [shopping list](examples/shopping-list/) or the [timer](examples/timer/), small apps the assistant can use. It works today, with any Linux app.
 

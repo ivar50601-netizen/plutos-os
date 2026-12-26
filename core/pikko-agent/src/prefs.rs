@@ -49,6 +49,10 @@ pub enum PrefError {
     BadFolder,
 }
 
+fn cap_ok(c: f64) -> bool {
+    c.is_finite() && (0.0..=1000.0).contains(&c)
+}
+
 fn model_ok(id: &str) -> bool {
     !crate::model::is_router_alias(id)
         && (1..=80).contains(&id.len())
@@ -73,13 +77,43 @@ impl Prefs {
                     if crate::model::is_router_alias(&p.cloud_model) {
                         p.cloud_model = crate::model::DEFAULT_CLOUD_MODEL.into();
                     }
-                    (p, None)
+                    let refused = p.use_only_valid_choices();
+                    let note = (!refused.is_empty()).then(|| refused_note(&refused));
+                    (p, note)
                 }
                 Err(_) => (Prefs::default(), Some(CORRUPT_NOTE.into())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Prefs::default(), None),
             Err(_) => (Prefs::default(), Some(CORRUPT_NOTE.into())),
         }
+    }
+
+    /// A hand-edited file skips the checks `apply` makes. Each choice `apply`
+    /// would refuse goes back to the usual one, and what was put back is named.
+    fn use_only_valid_choices(&mut self) -> Vec<&'static str> {
+        let usual = Prefs::default();
+        let mut refused = Vec::new();
+        if !model_ok(&self.cloud_model) {
+            self.cloud_model = usual.cloud_model;
+            refused.push("the model");
+        }
+        if !cap_ok(self.spend_cap_usd) {
+            self.spend_cap_usd = usual.spend_cap_usd;
+            refused.push("the monthly limit");
+        }
+        let name = self.assistant_name.trim();
+        if name_ok(name) {
+            self.assistant_name = name.to_string();
+        } else {
+            self.assistant_name = usual.assistant_name;
+            refused.push("the assistant's name");
+        }
+        let before = self.cloud_folders.len();
+        self.cloud_folders.retain(|f| Path::new(f).is_absolute());
+        if self.cloud_folders.len() != before {
+            refused.push("a folder the cloud may read");
+        }
+        refused
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -102,6 +136,13 @@ impl Prefs {
     }
 }
 
+fn refused_note(refused: &[&str]) -> String {
+    format!(
+        "Some of your saved choices can't be used, so I'm using the usual ones for: {}.",
+        refused.join(", ")
+    )
+}
+
 const CORRUPT_NOTE: &str =
     "I couldn't read your saved assistant choices, so I'm using the usual ones.";
 
@@ -120,7 +161,7 @@ pub fn apply(p: &mut Prefs, pref: AiPref) -> Result<(), PrefError> {
             p.cloud_model = m;
         }
         AiPref::SpendCapUsd(c) => {
-            if !c.is_finite() || !(0.0..=1000.0).contains(&c) {
+            if !cap_ok(c) {
                 return Err(PrefError::BadCap);
             }
             p.spend_cap_usd = c;

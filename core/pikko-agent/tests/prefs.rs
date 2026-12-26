@@ -185,3 +185,67 @@ fn prefs_file_corrupt_falls_back_to_defaults_and_says_so() {
     let note = note.expect("says so");
     assert!(!note.is_empty());
 }
+
+fn load_text(text: &str) -> (Prefs, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.toml");
+    std::fs::write(&path, text).unwrap();
+    Prefs::load(&path)
+}
+
+#[test]
+fn loading_puts_back_a_cap_that_apply_would_refuse() {
+    for bad in ["50000.0", "-3.0", "inf", "nan"] {
+        let (p, note) = load_text(&format!("spend_cap_usd = {bad}\ntone = \"chatty\"\n"));
+        assert_eq!(p.spend_cap_usd, 5.0, "{bad}");
+        assert_eq!(p.tone, Tone::Chatty, "the rest of the file is kept: {bad}");
+        assert!(note.unwrap().contains("the monthly limit"), "{bad}");
+    }
+}
+
+#[test]
+fn loading_puts_back_a_bad_model_id() {
+    for bad in ["bad id!", "", "semi;colon"] {
+        let (p, note) = load_text(&format!("cloud_model = \"{bad}\"\n"));
+        assert_eq!(p.cloud_model, Prefs::default().cloud_model, "{bad:?}");
+        assert!(note.unwrap().contains("the model"), "{bad:?}");
+    }
+}
+
+#[test]
+fn loading_puts_back_a_name_over_the_limit() {
+    let (p, note) = load_text(&format!("assistant_name = \"{}\"\n", "n".repeat(25)));
+    assert_eq!(p.assistant_name, "Plutos");
+    assert!(note.unwrap().contains("the assistant's name"));
+    // A name that apply would take (it trims) is taken.
+    let (p, note) = load_text("assistant_name = \" Ravi \"\n");
+    assert_eq!(p.assistant_name, "Ravi");
+    assert_eq!(note, None);
+}
+
+#[test]
+fn loading_drops_a_relative_folder_and_keeps_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().to_str().unwrap();
+    let (p, note) = load_text(&format!("cloud_folders = [\"relative/dir\", \"{good}\"]\n"));
+    assert_eq!(p.cloud_folders, vec![good.to_string()]);
+    assert!(note.unwrap().contains("a folder"));
+}
+
+#[test]
+fn loading_a_good_file_says_nothing() {
+    let (p, note) = load_text("spend_cap_usd = 20.0\ncloud_model = \"mistralai/mistral-small\"\n");
+    assert_eq!(p.spend_cap_usd, 20.0);
+    assert_eq!(p.cloud_model, "mistralai/mistral-small");
+    assert_eq!(note, None);
+}
+
+#[test]
+fn loading_names_every_choice_it_put_back() {
+    let (_, note) = load_text("spend_cap_usd = 50000.0\ncloud_model = \"bad id!\"\n");
+    let note = note.unwrap();
+    assert!(
+        note.contains("the model") && note.contains("the monthly limit"),
+        "{note}"
+    );
+}

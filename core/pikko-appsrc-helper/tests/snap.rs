@@ -4,6 +4,9 @@
 #[path = "../src/protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
+#[path = "../src/ratings.rs"]
+#[allow(dead_code)]
+mod ratings;
 #[path = "../src/shelf.rs"]
 #[allow(dead_code)]
 mod shelf;

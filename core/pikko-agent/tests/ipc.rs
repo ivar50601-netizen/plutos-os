@@ -57,3 +57,16 @@ fn terminal_control_sequences_are_removed() {
     assert_eq!(strip_control("one\ntwo", false), "one two");
     assert_eq!(strip_control("naïve café 日本", false), "naïve café 日本");
 }
+
+#[test]
+fn escapes_with_intermediate_characters_are_dropped_whole() {
+    use pikko_agent::text::strip_control;
+    // Charset code, as printed by `tput sgr0` on many terminals.
+    assert_eq!(strip_control("a\x1b(Bb", false), "ab");
+    assert_eq!(strip_control("a\x1b)0b", false), "ab");
+    // A plain two-character escape.
+    assert_eq!(strip_control("a\x1bcb", false), "ab");
+    // Cut off at the end of the text.
+    assert_eq!(strip_control("a\x1b(", false), "a");
+    assert_eq!(strip_control("a\x1b", false), "a");
+}

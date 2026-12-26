@@ -243,12 +243,32 @@ fn must_ask(action: &str) -> bool {
         .iter()
         .any(|p| action.starts_with(p))
         && action != "apps.revert")
-        || action == "network.disconnect"
-        || action == "files.delete"
-        // A file that runs by itself at sign-in.
-        || action == crate::tools::files_write::SIGN_IN_ACTION
-        // Sending, deleting and spending on screen can't be taken back.
-        || matches!(action, "screen.send" | "screen.delete" | "screen.spend")
+        || ALWAYS_ASK.contains(&action)
+}
+
+/// Single actions held to "asks first" (the families above are held whole).
+/// A file that runs by itself at sign-in, and sending, deleting and spending
+/// on screen, can't be taken back.
+const ALWAYS_ASK: [&str; 6] = [
+    "network.disconnect",
+    "files.delete",
+    crate::tools::files_write::SIGN_IN_ACTION,
+    "screen.send",
+    "screen.delete",
+    "screen.spend",
+];
+
+/// True for an action (or a `family.*` name) that is held to "asks first"
+/// whatever is chosen, so a request to let it "just do it" can be answered
+/// honestly.
+pub fn always_asks(action: &str) -> bool {
+    if must_ask(action) {
+        return true;
+    }
+    // `screen.*` covers screen.send, which is held, whatever else it covers.
+    action
+        .strip_suffix('*')
+        .is_some_and(|family| ALWAYS_ASK.iter().any(|a| a.starts_with(family)))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

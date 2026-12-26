@@ -17,6 +17,7 @@ const MAX_CARDS: usize = 12;
 /// The pictures at the top of a list.
 const LIST_CARDS: usize = 3;
 const MAX_LISTED: usize = 60;
+const MAX_CHART: usize = 10;
 const MAX_UPDATES: usize = 200;
 
 pub const OLD_LINE: &str = "The store can't be reached right now. Showing the last list.";
@@ -39,6 +40,13 @@ fn entry(v: &Value) -> Option<AppEntry> {
     let e: AppEntry = serde_json::from_value(v.clone()).ok()?;
     AppRef::parse(e.app.source, &e.app.id).ok()?;
     Some(e)
+}
+
+/// Stars as the page shows them: from 1 to 5, and by somebody.
+fn stars(v: &Value) -> Option<Value> {
+    let average = v["average"].as_f64().filter(|a| (1.0..=5.0).contains(a))?;
+    let count = v["count"].as_u64().filter(|n| *n > 0)?;
+    Some(json!({"average": average, "count": count}))
 }
 
 fn blocks(list: &[Block], max: usize) -> Vec<Value> {
@@ -154,6 +162,47 @@ impl StoreModule {
         let out = self.helper.run(&["picked"], SHELF_TIMEOUT).await?;
         let v = answer(&out, NO_LIST)?;
         Ok(json!({ "apps": self.entries(&v, MAX_CARDS) }))
+    }
+
+    /// `rated` is null when no ratings could be had.
+    pub(crate) async fn charts(&self, kind: &str) -> Result<Value, String> {
+        if !["games", "apps"].contains(&kind) {
+            return Err(NO_CATEGORY.into());
+        }
+        let out = self.helper.run(&["charts", kind], SHELF_TIMEOUT).await?;
+        let v = answer(&out, NO_LIST)?;
+        let rows = |list: &Value, add: &dyn Fn(&Value, &mut Value) -> Option<()>| {
+            let list = list.as_array().into_iter().flatten();
+            list.filter_map(|r| {
+                let mut row = self.entry_json(&entry(&r["entry"])?);
+                add(r, &mut row)?;
+                Some(row)
+            })
+            .take(MAX_CHART)
+            .collect::<Vec<_>>()
+        };
+        let installed = rows(&v["installed"], &|r, row| {
+            row["installs"] = json!(r["installs"].as_u64()?);
+            Some(())
+        });
+        let rated = v["rated"].is_array().then(|| {
+            rows(&v["rated"], &|r, row| {
+                row["rating"] = stars(&r["rating"])?;
+                Some(())
+            })
+        });
+        Ok(json!({
+            "old_line": (v["old"] == true).then_some(OLD_LINE),
+            "installed": installed,
+            "rated": rated,
+        }))
+    }
+
+    pub(crate) async fn rating(&self, app: &AppRef) -> Result<Value, String> {
+        let args = ["rating", source_word(app.source), &app.id];
+        let out = self.helper.run(&args, SHELF_TIMEOUT).await?;
+        let v = answer(&out, NO_LIST)?;
+        Ok(json!({ "rating": stars(&v) }))
     }
 
     pub(crate) async fn updates(&self) -> Result<Value, String> {
@@ -364,6 +413,59 @@ mod tests {
         let src = cards[0]["picture"]["src"].as_str().unwrap();
         assert!(src.starts_with("pikko://app/store/picture/"));
         assert!(!v.to_string().contains(r.dir.to_str().unwrap()));
+    }
+
+    #[test]
+    fn charts_and_stars_are_numbers_that_can_be_true() {
+        let r = Rig::new();
+        let installed = |id: &str, n: Value| json!({"entry": app(id), "installs": n});
+        let rated = |id: &str, a: Value, n: Value| json!({"entry": app(id), "rating": {"average": a, "count": n}});
+        r.answers(
+            "charts",
+            &[json!({"ok": {
+                "old": true,
+                "installed": [
+                    installed("org.example.One", json!(950)),
+                    installed("org.example.Two", json!(-1)),
+                    installed("../../etc", json!(9)),
+                ],
+                "rated": [
+                    rated("org.example.One", json!(4.5), json!(61)),
+                    rated("org.example.Two", json!(5.1), json!(61)),
+                    rated("org.example.Three", json!(4.5), json!(0)),
+                ],
+            }})],
+        );
+        let v = wait(r.store.charts("games")).unwrap();
+        assert_eq!(v["old_line"], OLD_LINE);
+        assert_eq!(v["installed"].as_array().unwrap().len(), 1);
+        assert_eq!(v["installed"][0]["installs"], 950);
+        assert_eq!(v["rated"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            v["rated"][0]["rating"],
+            json!({"average": 4.5, "count": 61})
+        );
+        assert_eq!(wait(r.store.charts("--x")).unwrap_err(), NO_CATEGORY);
+        r.answers(
+            "charts",
+            &[json!({"ok": {"old": false, "installed": [], "rated": null}})],
+        );
+        let v = wait(r.store.charts("apps")).unwrap();
+        assert_eq!(v["rated"], Value::Null, "not had is not none");
+        assert_eq!(r.asked(), "charts games\ncharts apps\n");
+
+        let one = AppRef::parse(pikko_appsrc::Source::Flatpak, "org.example.One").unwrap();
+        for (said, shown) in [
+            (
+                json!({"average": 4.5, "count": 61}),
+                json!({"average": 4.5, "count": 61}),
+            ),
+            (Value::Null, Value::Null),
+            (json!({"average": "5", "count": 61}), Value::Null),
+        ] {
+            r.answers("rating", &[json!({ "ok": said })]);
+            assert_eq!(wait(r.store.rating(&one)).unwrap()["rating"], shown);
+        }
     }
 
     #[test]

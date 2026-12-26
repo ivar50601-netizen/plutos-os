@@ -131,6 +131,22 @@ export interface CategoryReply {
   apps: EntryView[];
 }
 
+/** How people rate an app: the average, 1 to 5, and how many did. */
+export interface Rating {
+  average: number;
+  count: number;
+}
+
+export type ChartKind = "games" | "apps";
+
+export interface ChartsReply {
+  old_line: string | null;
+  /** Over the last month. */
+  installed: (EntryView & { installs: number })[];
+  /** Null when no ratings could be had. */
+  rated: (EntryView & { rating: Rating })[] | null;
+}
+
 export interface ReleaseView {
   version: string;
   date_unix: number | null;
@@ -206,7 +222,7 @@ export interface Settled {
   made?: { apps: MadeAppView[] };
 }
 
-export type Tab = "today" | "games" | "apps" | "library";
+export type Tab = "today" | "games" | "apps" | "charts" | "library";
 
 /** What is open over a tab. */
 export type View =

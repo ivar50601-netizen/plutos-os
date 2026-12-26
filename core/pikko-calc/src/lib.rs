@@ -323,7 +323,12 @@ fn general(n: f64) -> String {
 }
 
 fn fixed2(abs: f64) -> String {
-    format!("{:.2}", (abs * 100.0).round() / 100.0)
+    // 1.005 * 100 is 100.49999999999999 in binary, so rounding it directly gives
+    // 1.00. Cut the float noise at 12 decimals first, so halves round up as ROUND does.
+    let cents: f64 = format!("{:.12}", abs * 100.0)
+        .parse()
+        .unwrap_or(abs * 100.0);
+    format!("{:.2}", cents.round() / 100.0)
 }
 
 fn group(int_part: &str, lakh: bool) -> String {
@@ -361,7 +366,14 @@ fn format_number(n: f64, fmt: NumFmt) -> String {
     if !n.is_finite() {
         return "#NUM!".into();
     }
-    let sign = if n < 0.0 && (n.abs() * 100.0).round() > 0.0 {
+    // The sign is kept when the shown digits are not all zero. Percent shows
+    // the number times 100, so the test has to use that value.
+    let shown = if fmt == NumFmt::Percent {
+        n.abs() * 100.0
+    } else {
+        n.abs()
+    };
+    let sign = if n < 0.0 && (shown * 100.0).round() > 0.0 {
         "-"
     } else {
         ""
@@ -369,7 +381,7 @@ fn format_number(n: f64, fmt: NumFmt) -> String {
     match fmt {
         NumFmt::General => general(n),
         NumFmt::Number2 => format!("{sign}{}", fixed2(n.abs())),
-        NumFmt::Percent => format!("{sign}{}%", fixed2(n.abs() * 100.0)),
+        NumFmt::Percent => format!("{sign}{}%", fixed2(shown)),
         NumFmt::Rupee | NumFmt::RupeeLakh => {
             let s = fixed2(n.abs());
             let (int_part, frac) = s.split_once('.').unwrap_or((&s, "00"));

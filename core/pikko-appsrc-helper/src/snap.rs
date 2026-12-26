@@ -564,6 +564,7 @@ fn cached_icon(cfg: &Config, url: &str) -> Option<PathBuf> {
         max_bytes: ICON_MAX_BYTES + 1,
         timeout: ICON_TIMEOUT,
         store_header: false,
+        gzip: false,
         hosts: None,
     })
     .ok()?;
@@ -613,6 +614,7 @@ impl SnapBackend {
             max_bytes: STORE_MAX_BYTES,
             timeout: STORE_TIMEOUT,
             store_header: true,
+            gzip: false,
             hosts: None,
         })
         .map_err(|_| unavailable())?;

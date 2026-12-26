@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use pap_page::{
-    OnePage, PageError, PapActivatedFrame, PapDiffFrame, PapHostEvent, PapInvokeStatus,
-    PapPageFrame, PapPageInvoke, PapPageNode, PapPageResult, PapParam, PapParamKind, PapRect,
-    PapRelationJson, PapRelationKind, PapRisk, PapRole, PapSettleFrame, PapSnapshotFrame,
-    PapTextDeltaFrame, PapTextInfoJson, PapUndoKind, PapValueJson, ParamSpecView, Secrecy,
-    VerbDescriptorView, cut_diff, decode_frame, diff_parts, drop_secrets, held_cost, node_pb,
-    status,
+    MAX_PAP_REQUEST_ID, OnePage, PageError, PapActivatedFrame, PapDiffFrame, PapHostEvent,
+    PapInvokeStatus, PapPageFrame, PapPageInvoke, PapPageNode, PapPageResult, PapParam,
+    PapParamKind, PapRect, PapRelationJson, PapRelationKind, PapRisk, PapRole, PapSettleFrame,
+    PapSnapshotFrame, PapTextDeltaFrame, PapTextInfoJson, PapUndoKind, PapValueJson, ParamSpecView,
+    Secrecy, VerbDescriptorView, check_result, cut_diff, decode_frame, diff_parts, drop_secrets,
+    held_cost, node_pb, status,
 };
 use pap_schema::{StringTable, pb, states};
 use prost::Message;
@@ -338,4 +338,41 @@ fn page_cannot_set_site_or_hidden() {
     };
     let parts = diff_parts(&d, &OnePage, &mut strings).unwrap();
     assert_eq!(parts.upserts[0].states, Some(0));
+}
+
+// ---- check_result ------------------------------------------------------------
+
+fn result_with_id(request_id: u64) -> PapPageResult {
+    PapPageResult {
+        request_id,
+        status: PapInvokeStatus::Done,
+        result_seq: 0,
+        undo_token: None,
+        message: None,
+    }
+}
+
+/// The biggest id a JS number holds exactly passes; one more is refused.
+#[test]
+fn check_result_allows_the_biggest_request_id_and_refuses_one_more() {
+    assert_eq!(check_result(&result_with_id(0)), Ok(()));
+    assert_eq!(check_result(&result_with_id(MAX_PAP_REQUEST_ID)), Ok(()));
+    assert_eq!(
+        check_result(&result_with_id(MAX_PAP_REQUEST_ID + 1)),
+        Err(PageError("invoke result".into()))
+    );
+    assert!(check_result(&result_with_id(u64::MAX)).is_err());
+}
+
+/// A result with a field the contract doesn't name is refused when decoded.
+#[test]
+fn a_result_with_an_unknown_field_is_refused() {
+    let ok = json!({"requestId": 1, "status": "done", "resultSeq": 0});
+    let decoded: PapPageResult = serde_json::from_value(ok.clone()).unwrap();
+    assert_eq!(decoded, result_with_id(1));
+
+    let mut extra = ok;
+    extra["site"] = json!("https://example.com");
+    let err = serde_json::from_value::<PapPageResult>(extra).unwrap_err();
+    assert!(err.to_string().contains("unknown field `site`"), "{err}");
 }

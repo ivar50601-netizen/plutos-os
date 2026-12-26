@@ -145,6 +145,15 @@
 //!                            left at X,Y of the window), `popdown`, `window
 //!                            APP_ID RRGGBB WxH` (a second window, mapped),
 //!                            `unwindow` (it unmaps)
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window whose top PERCENT %
+//!                            changes colour about 60 times a second (0: it
+//!                            never changes); prints {"mapped":true}, then
+//!                            runs until killed
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window of that size whose
+//!                            top PERCENT % changes colour every frame (about
+//!                            30 a second), the rest still; 0 never changes.
+//!                            Prints {"mapped":true} and runs until stopped
+//!                            (the canvas bench, PAP stage 6)
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -3129,6 +3138,37 @@ mod linux {
             Ok(buf)
         }
 
+        /// Two WIDTH x HEIGHT buffers in one pool, both `rest` all over, and
+        /// the memfd behind them (the second starts `stride * height` in).
+        fn buffer_pair(
+            shm: &WlShm,
+            qh: &QueueHandle<Pap>,
+            (width, height): (i32, i32),
+            rest: [u8; 3],
+        ) -> Result<(File, [WlBuffer; 2]), String> {
+            let stride = width * 4;
+            let one = (stride * height) as usize;
+            let mut f = memfd(c"probe-anim", 0)?;
+            let px: Vec<u8> = [rest[2], rest[1], rest[0], 0xFF].repeat(one / 4);
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            let pool = shm.create_pool(f.as_fd(), (2 * one) as i32, qh, ());
+            let make = |at: usize| {
+                pool.create_buffer(
+                    at as i32,
+                    width,
+                    height,
+                    stride,
+                    wl_shm::Format::Xrgb8888,
+                    qh,
+                    (),
+                )
+            };
+            let bufs = [make(0), make(one)];
+            pool.destroy();
+            Ok((f, bufs))
+        }
+
         fn colour(s: &str) -> Result<[u8; 3], String> {
             let v = u32::from_str_radix(s.trim_start_matches('#'), 16)
                 .ok()
@@ -3270,6 +3310,79 @@ mod linux {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// `pap-anim`: a plain window of WxH (no tree: with `pixels` it is one
+        /// canvas, Task 34) whose top PERCENT % changes colour every frame,
+        /// about 30 a second, never to a colour it had, and the rest stays
+        /// still; 0 is a window that never changes. For the canvas bench (PAP stage 6,
+        /// desktop/docker/rig/bench/stage6.sh). Prints `{"mapped":true}`,
+        /// then runs until it is stopped.
+        pub fn anim_app(app: &str, dims: &str, percent: &str) -> Result<(), String> {
+            use std::os::unix::fs::FileExt;
+            let (w, h) = size(dims)?;
+            let pct: i32 = percent
+                .parse()
+                .ok()
+                .filter(|p| (0..=100).contains(p))
+                .ok_or_else(|| format!("{percent} is not a percentage from 0 to 100"))?;
+            let band = h * pct / 100;
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=3, ())
+                .map_err(|_| "no xdg_wm_base".to_string())?;
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, 1u32);
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title("AnimProbe".to_string());
+            let (file, bufs) = buffer_pair(&shm, &qh, (w, h), [0x20, 0x40, 0x80])?;
+            if !map_xdg(
+                &mut queue,
+                &mut state,
+                (&surface, &xdg, 1),
+                &bufs[0],
+                (w, h),
+            )? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+            // Every frame the band gets a colour it never had before (from
+            // the frame's number), drawn into the buffer not on screen, so
+            // any two pictures of it differ wherever it is.
+            let one = (w * 4 * h) as u64;
+            let mut band_px = vec![0u8; (w * 4 * band) as usize];
+            let mut frame: u32 = 0;
+            loop {
+                if band > 0 {
+                    frame = frame.wrapping_add(1);
+                    let back = (frame % 2) as usize;
+                    let c = frame.wrapping_mul(2_654_435_761);
+                    let px = [(c >> 8) as u8, (c >> 16) as u8, (c >> 24) as u8, 0xFF];
+                    for chunk in band_px.chunks_exact_mut(4) {
+                        chunk.copy_from_slice(&px);
+                    }
+                    file.write_all_at(&band_px, back as u64 * one)
+                        .map_err(|e| format!("buffer: {e}"))?;
+                    surface.attach(Some(&bufs[back]), 0, 0);
+                    surface.damage_buffer(0, 0, w, band);
+                    surface.commit();
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(if band > 0 { 33 } else { 100 }));
             }
         }
 
@@ -3454,9 +3567,13 @@ mod linux {
                 [_, app, rgb, dims] => pap::popup_app(app, rgb, dims),
                 _ => Err("pap-popup needs APP_ID RRGGBB WxH".to_string()),
             },
+            Some("pap-anim") => match args.as_slice() {
+                [_, app, dims, pct] => pap::anim_app(app, dims, pct),
+                _ => Err("pap-anim needs APP_ID WxH PERCENT".to_string()),
+            },
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-anim APP_ID WxH PERCENT | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

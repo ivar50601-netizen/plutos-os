@@ -9,6 +9,10 @@ apt-get install -y -qq "$DEB" >/tmp/install.log 2>&1 || { cat /tmp/install.log; 
 [ -x /usr/bin/agentd ] || fail "agentd missing"
 [ -x /usr/bin/pikko ] || fail "pikko missing"
 pikko --help >/dev/null || fail "pikko --help"
+# Tab completion for the shells pikko completions knows.
+for f in usr/share/bash-completion/completions/pikko usr/share/zsh/vendor-completions/_pikko usr/share/fish/vendor_completions.d/pikko.fish; do
+    [ -s "/$f" ] || fail "the completion file /$f is missing or empty"
+done
 
 # The computer-control helper ships beside agentd, with no service, no socket
 # and no file under /home.
