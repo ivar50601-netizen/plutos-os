@@ -112,9 +112,9 @@ rig_type "Winter"
 rig_key Return
 save_file "$BOOK" "Monsoon|Winter"
 
-# ---- a deck: typed in the title's field, reached with Tab. (WebKit names a
-# field in a label by the label and what the field holds.)
-in_title() { on_screen | grep -q "^\*entry:Title Volcanoes:"; }
+# ---- a deck: written on the slide. Tab reaches the title and then the text,
+# where Return makes a point of its own.
+in_title() { has_keys Title; }
 open_file "$DECK" "Magma rises"
 for _ in $(seq 1 40); do
   in_title && break
@@ -124,7 +124,13 @@ done
 in_title || fail_seen "no" "the Title field" "Tab reaches the slide's title"
 rig_key End
 rig_type " erupt"
-save_file "$DECK" "Volcanoes erupt|Magma rises"
+rig_key Tab
+rig_wait 'has_keys Text' 20 || fail_seen "no" "the slide's text" "Tab goes on from the title to the text"
+rig_key ctrl+End
+rig_key Return
+rig_type "Lava cools"
+save_file "$DECK" "Volcanoes erupt|Magma rises|Lava cools"
+rig_shot office-slide
 
 # ---- all three are open in the one window, and no save reached another's file.
 rig_assert_eq "$(app_json 'len(s["windows"])')" 1 "one Office window"
@@ -133,7 +139,7 @@ for tab in Essay Rainfall Talk; do
 done
 rig_assert_eq "$(in_file "$DOC")" "Leaves make sugar from light" "the document has its own text"
 rig_assert_eq "$(in_file "$BOOK")" "Monsoon|Winter" "the workbook has its own cells"
-rig_assert_eq "$(in_file "$DECK")" "Volcanoes erupt|Magma rises" "the deck has its own slide"
+rig_assert_eq "$(in_file "$DECK")" "Volcanoes erupt|Magma rises|Lava cools" "the deck has its own slide"
 rig_assert_eq "$(app_json 's["refused_loads"]')" "[]" "nothing was refused"
 
 # ---- tabs close, and their numbers come round. (Once one has closed, WebKitGTK
@@ -199,7 +205,7 @@ rig_key Down
 rig_type "Spring"
 rig_key Return
 save_file "$BOOK" "Monsoon|Winter|Spring"
-rig_assert_eq "$(in_file "$DECK")" "Volcanoes erupt|Magma rises" "the deck has what was saved"
+rig_assert_eq "$(in_file "$DECK")" "Volcanoes erupt|Magma rises|Lava cools" "the deck has what was saved"
 rig_assert_eq "$(app_json 's["refused_loads"]')" "[]" "nothing was refused"
 
 echo "office ok"

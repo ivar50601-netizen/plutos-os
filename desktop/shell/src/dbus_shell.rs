@@ -10,14 +10,15 @@ use std::rc::{Rc, Weak};
 use gtk4::glib::prelude::ToVariant;
 use gtk4::{gio, glib};
 use pikko_bridge::CannedAsk;
+use pikko_shell_core::pap_rights;
 use pikko_shell_core::shellctl::{
-    CANNED_ASK, FORCE_QUIT_APP, HEADS, INTERFACE, PATH, REAPPLY_DISPLAYS, SET_PRESENTING,
-    SET_RIGHTS, SHARE_PICKER_EXE, SHARE_PICKER_OPEN, SHOW_APPROVAL, Shell1, XML,
+    CANNED_ASK, FORCE_QUIT_APP, HEADS, INTERFACE, LAUNCH_APP, PATH, REAPPLY_DISPLAYS,
+    SET_PRESENTING, SET_RIGHTS, SHARE_PICKER_EXE, SHARE_PICKER_OPEN, SHOW_APPROVAL, Shell1, XML,
     parse_show_approval,
 };
 
 use crate::host::Host;
-use crate::services::lock;
+use crate::services::{apps, lock};
 
 thread_local! {
     static CONN: RefCell<Option<gio::DBusConnection>> = const { RefCell::new(None) };
@@ -204,7 +205,6 @@ pub fn register(
                     );
                     return;
                 };
-                let conn = conn.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let pid = crate::services::computer_control::caller_pid(&conn, &sender).await;
                     if !pid.is_some_and(picker_pid) {
@@ -238,10 +238,10 @@ pub fn register(
                 };
                 let sender = sender.to_string();
                 glib::MainContext::default().spawn_local(async move {
-                    if !settings_app(&conn, &sender).await {
+                    if !from_app(&conn, &sender, pap_rights::SETTINGS_APP).await {
                         invocation.return_dbus_error(
                             "org.freedesktop.DBus.Error.AccessDenied",
-                            pikko_shell_core::pap_rights::SETTINGS_ONLY,
+                            pap_rights::SETTINGS_ONLY,
                         );
                         return;
                     }
@@ -266,6 +266,34 @@ pub fn register(
                         "not an app's id",
                     ),
                 }
+                return;
+            }
+            // The App store's Open: only the store may call it, and `launch`
+            // only starts an entry whose id is in the launcher's own list, so
+            // a path, an argument or a hidden entry starts nothing.
+            if method == LAUNCH_APP {
+                let id = params.try_child_value(0).and_then(|v| v.get::<String>());
+                let (Some(id), Some(sender)) = (id, sender.map(str::to_owned)) else {
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.InvalidArgs",
+                        "LaunchApp takes an app's id",
+                    );
+                    return;
+                };
+                glib::MainContext::default().spawn_local(async move {
+                    if !from_app(&conn, &sender, pap_rights::STORE_APP).await {
+                        invocation.return_dbus_error(
+                            "org.freedesktop.DBus.Error.AccessDenied",
+                            pap_rights::STORE_ONLY,
+                        );
+                        return;
+                    }
+                    match apps::launch(&id).await {
+                        Ok(()) => invocation.return_value(None),
+                        Err(e) => invocation
+                            .return_dbus_error("org.freedesktop.DBus.Error.Failed", e.words()),
+                    }
+                });
                 return;
             }
             if method == REAPPLY_DISPLAYS {
@@ -384,10 +412,10 @@ pub fn register(
         .build()
 }
 
-/// The programs that may call `SetRights`: the installed `pikko-app`
-/// (Settings is one of its apps), and in the rig's test builds the one in
-/// `$PIKKO_TEST_APPS_DIR`, on the same check.
-fn settings_programs() -> Vec<std::path::PathBuf> {
+/// The programs that may call `SetRights` and `LaunchApp`: the installed
+/// `pikko-app` (Settings and the App store are its apps), and in the rig's
+/// test builds the one in `$PIKKO_TEST_APPS_DIR`, on the same check.
+fn app_programs() -> Vec<std::path::PathBuf> {
     #[allow(unused_mut)]
     let mut out = vec![std::path::PathBuf::from("/usr/bin/pikko-app")];
     #[cfg(feature = "test-hooks")]
@@ -398,9 +426,11 @@ fn settings_programs() -> Vec<std::path::PathBuf> {
 }
 
 /// True when the bus name `sender` is a process of one of
-/// [`settings_programs`] (its `/proc/<pid>/exe`, resolved, against theirs)
-/// running as the Settings app (its unit, `settings_scope`).
-async fn settings_app(conn: &gio::DBusConnection, sender: &str) -> bool {
+/// [`app_programs`] (its `/proc/<pid>/exe`, resolved, against theirs)
+/// running as the built-in app `app` (its unit, `app_scope`). A sandboxed app
+/// that its maker let onto the session bus is seen as its bus proxy or its own
+/// program, so it is never one of these.
+async fn from_app(conn: &gio::DBusConnection, sender: &str, app: &str) -> bool {
     let reply = conn
         .call_future(
             Some("org.freedesktop.DBus"),
@@ -419,16 +449,16 @@ async fn settings_app(conn: &gio::DBusConnection, sender: &str) -> bool {
     let Ok(exe) = std::fs::canonicalize(format!("/proc/{pid}/exe")) else {
         return false;
     };
-    let program = settings_programs()
+    let program = app_programs()
         .iter()
         .filter_map(|p| std::fs::canonicalize(p).ok())
         .any(|p| p == exe);
-    // pikko-app hosts every built-in app: only the one in Settings' own
+    // pikko-app hosts every built-in app: only the one in `app`'s own
     // unit may. The rig starts its apps in no unit, so its test builds skip
     // this part.
     let unit = cfg!(feature = "test-hooks")
         || std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
-            .is_ok_and(|c| pikko_shell_core::pap_rights::settings_scope(&c));
+            .is_ok_and(|c| pap_rights::app_scope(&c, app));
     program && unit
 }
 

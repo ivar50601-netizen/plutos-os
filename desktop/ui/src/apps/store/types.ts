@@ -1,7 +1,6 @@
 // What the store's Rust module answers (desktop/apps/store). Every string is
 // text to show as text, never markup; icons are `pikko://app/store/…` URLs the
 // host serves from its local cache.
-import type { AppCall } from "../../gen/apps/AppCall";
 
 export type Source = "apt" | "snap" | "flatpak";
 
@@ -76,6 +75,80 @@ export interface InstalledApp {
   id: string;
   name: string;
   icon: string;
+  /** It has a launcher the shell can start. */
+  can_open: boolean;
+}
+
+/** A piece of an app's own words: a paragraph, a list item or a heading. */
+export interface BlockView {
+  kind: "text" | "item" | "heading";
+  text: string;
+}
+
+/** An installed app with a newer version (Flathub's only). */
+export interface UpdateView {
+  source: Source;
+  source_label: string;
+  id: string;
+  name: string;
+  icon: string;
+  /** Null when the catalogue here doesn't name it yet. */
+  version: string | null;
+  notes: BlockView[];
+}
+
+export interface UpdatesReply {
+  apps: UpdateView[];
+  /** A source couldn't be asked, so there may be more. */
+  unsure: boolean;
+}
+
+/** A picture the host fetched, checked and kept. */
+export interface PictureView {
+  src: string;
+  caption: string;
+  width: number;
+  height: number;
+}
+
+export interface CardView extends EntryView {
+  picture: PictureView | null;
+}
+
+export interface TodayReply extends Reach {
+  old_line: string | null;
+  app_of_the_day: CardView | null;
+  picks: CardView[];
+  /** The Snap Store's own picks. */
+  featured: EntryView[];
+}
+
+export interface CategoryReply {
+  category: string;
+  old_line: string | null;
+  /** The first few with a picture; they are in `apps` too. */
+  cards: CardView[];
+  apps: EntryView[];
+}
+
+export interface ReleaseView {
+  version: string;
+  date_unix: number | null;
+  notes: BlockView[];
+}
+
+/** An app's own page. */
+export interface PageView extends EntryView {
+  publisher: string | null;
+  version: string;
+  updated_unix: number | null;
+  license: string | null;
+  description: BlockView[];
+  /** Newest first. */
+  releases: ReleaseView[];
+  picture_count: number;
+  /** The word of its main category, for "You might also like". */
+  category: string | null;
 }
 
 export interface WebAppView {
@@ -107,6 +180,8 @@ export interface WebReply {
 export interface InstalledReply extends WebReply {
   apps: InstalledApp[];
   failed: string[];
+  /** "Saved for later", newest first. */
+  saved: EntryView[];
 }
 
 export interface MadeAppView {
@@ -122,7 +197,7 @@ export interface AskReply {
 
 /** How an approval ended (the host's `settled` event). */
 export interface Settled {
-  action: "install" | "remove" | "remove_made";
+  action: "install" | "update" | "remove" | "remove_made";
   source: Source | null;
   id: string;
   how: "approved" | "declined" | "expired" | "failed";
@@ -131,18 +206,43 @@ export interface Settled {
   made?: { apps: MadeAppView[] };
 }
 
-export type Tab = "discover" | "installed" | "made" | "websites";
+export type Tab = "today" | "games" | "apps" | "library";
 
-/** What a page asks to be done with an app (install, remove, remove a made app). */
-export type Ask = (key: string, call: AppCall) => Promise<void>;
+/** What is open over a tab. */
+export type View =
+  | { kind: "app"; entry: EntryView; row: RowView | null }
+  | { kind: "search"; query: string }
+  | { kind: "list"; word: string; label: string }
+  | { kind: "made" }
+  | { kind: "websites" };
+
+/** Something fetched: null while it is on its way. */
+export type Loaded<T> = { ok: T } | { error: string } | null;
 
 /** The one question that may be waiting on the dock. */
 export interface Pending {
   key: string;
+  action: Settled["action"];
   /** True once the host has put the question on the dock. */
   waiting: boolean;
 }
 
-export const WAITING_WORDS = "Waiting for your OK in the dock";
+// The page isn't told when the OK is given, only how it ended, so these words
+// are true both before it and while the download runs.
+export function waitingWords(p: Pending): string {
+  if (!p.waiting) return "Asking…";
+  if (p.action === "install") return "Waiting for your OK in the dock. Then it installs, which can take a few minutes.";
+  if (p.action === "update") return "Waiting for your OK in the dock. Then it updates, which can take a few minutes.";
+  return "Waiting for your OK in the dock";
+}
 
 export const sourceKey = (source: string, id: string): string => `${source}:${id}`;
+
+export const isSource = (s: unknown): s is Source => s === "apt" || s === "snap" || s === "flatpak";
+
+export const GENERIC_ICON = "pikko://app/store/generic.svg";
+
+export const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+export const dateText = (unix: number): string =>
+  new Date(unix * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });

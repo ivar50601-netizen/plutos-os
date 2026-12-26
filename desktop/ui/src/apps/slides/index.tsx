@@ -23,6 +23,8 @@ import "./slides.css";
 import { blankSlide, type Deck, type Layout, LAYOUT_LABEL, LAYOUTS, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
 
 const MAX_UNDO = 100;
+/** A pause this long in the typing starts another step of undo. */
+const TYPING_MS = 700;
 const TOO_BIG = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
 /** The host's words for a picture whose deck was replaced. */
 const NOT_ITS_PICTURE = "Another deck is open here now, so the picture wasn't added.";
@@ -104,6 +106,8 @@ function Slides({ app }: { app: AppApi }) {
   const [make, setMake] = useState<string | null>(null);
   const undo = useRef<Deck[]>([]);
   const redo = useRef<Deck[]>([]);
+  /** The text the last change typed in, and when: more of it is the same step. */
+  const typing = useRef<{ what: string; at: number } | null>(null);
   /** Slides added for the agent, kept for `slides.undo`. */
   const tokens = useRef(new UndoTokens<Slide>("slides")).current;
   /** The token of the deck shown, when it was opened by one (the agent's
@@ -137,11 +141,14 @@ function Slides({ app }: { app: AppApi }) {
     app.setTitle(`${name}${dirty ? " (not saved)" : ""} - Slides`);
   }, [name, dirty]);
 
-  const change = useCallback((next: Deck, select?: number) => {
+  const change = useCallback((next: Deck, select?: number, what?: string): boolean => {
     // Another deck is taking this one's place: a change would go with it.
-    if (cur.current.opening > 0) return;
+    if (cur.current.opening > 0) return false;
     const before = cur.current.deck;
-    if (before) {
+    const at = Date.now();
+    const more = what !== undefined && typing.current?.what === what && at - typing.current.at < TYPING_MS;
+    typing.current = what === undefined ? null : { what, at };
+    if (before && !more) {
       undo.current.push(before);
       if (undo.current.length > MAX_UNDO) undo.current.shift();
     }
@@ -149,6 +156,7 @@ function Slides({ app }: { app: AppApi }) {
     put(next, true);
     if (select !== undefined) setIndex(select);
     else setIndex((i) => Math.min(i, next.slides.length - 1));
+    return true;
   }, []);
 
   const stepHistory = (from: Deck[], to: Deck[]) => {
@@ -157,9 +165,13 @@ function Slides({ app }: { app: AppApi }) {
     const now = cur.current.deck;
     if (!d || !now) return;
     to.push(now);
+    typing.current = null;
     put(d, true);
-    setIndex((i) => Math.min(i, d.slides.length - 1));
+    // The slide it changed is the one shown.
+    const at = d.slides.findIndex((s, i) => s !== now.slides[i]);
+    setIndex((i) => Math.min(at < 0 ? i : at, d.slides.length - 1));
   };
+  const history = (again: boolean) => (again ? stepHistory(redo.current, undo.current) : stepHistory(undo.current, redo.current));
 
   /** The files being opened here; the agent's verbs wait for them. */
   const loads = useRef(new Loads(() => cur.current.shown)).current;
@@ -199,6 +211,7 @@ function Slides({ app }: { app: AppApi }) {
     if (doc < cur.current.held) return false;
     undo.current = [];
     redo.current = [];
+    typing.current = null;
     tokens.clear();
     cur.current.shown++;
     cur.current.doc = body ? doc : 0;
@@ -389,7 +402,7 @@ function Slides({ app }: { app: AppApi }) {
 
   // ---- the agent's verbs (PAP) -----------------------------------------------
 
-  /** `slides.add_slide`: a blank slide after the one shown, as Add slide. */
+  /** `slides.add_slide`: a blank slide after the one shown, as New slide. */
   const addSlide = (): VerbResult => {
     const d = cur.current.deck;
     if (!d) return refused("The deck isn't open yet.");
@@ -532,19 +545,19 @@ function Slides({ app }: { app: AppApi }) {
     })();
   }, []);
 
-  // Ctrl+S, Ctrl+Z, Ctrl+Shift+Z in the editor (not while a show is up).
+  // Ctrl+S, Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y in the editor (not while a show is
+  // up, nor in the middle of a word an input method is making). They are the
+  // deck's everywhere, the texts and the notes too, so steps come in order.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (cur.current.showing || !(e.ctrlKey || e.metaKey)) return;
+      if (cur.current.showing || e.isComposing || !(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
-      const inField = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
       if (k === "s") {
         e.preventDefault();
         void save();
-      } else if (k === "z" && !inField) {
+      } else if (k === "z" || k === "y") {
         e.preventDefault();
-        if (e.shiftKey) stepHistory(redo.current, undo.current);
-        else stepHistory(undo.current, redo.current);
+        history(k === "y" || e.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -610,12 +623,12 @@ function Slides({ app }: { app: AppApi }) {
         ]}
         onSave={() => void save()}
         off={busy}
-        onLeave={() => document.querySelector<HTMLElement>('.sorter-item[aria-current="true"]')?.focus()}
+        onLeave={() => document.querySelector<HTMLElement>(".slide-edit [data-place]")?.focus()}
       >
-        <BarKey label={word("undo")} papKey="undo" off={opening || undo.current.length === 0} onPress={() => stepHistory(undo.current, redo.current)}>
+        <BarKey label={word("undo")} papKey="undo" off={opening || undo.current.length === 0} onPress={() => history(false)}>
           <BarIcon name="undo" />
         </BarKey>
-        <BarKey label={word("redo")} papKey="redo" off={opening || redo.current.length === 0} onPress={() => stepHistory(redo.current, undo.current)}>
+        <BarKey label={word("redo")} papKey="redo" off={opening || redo.current.length === 0} onPress={() => history(true)}>
           <BarIcon name="redo" />
         </BarKey>
         <BarLine />
@@ -674,7 +687,7 @@ function Slides({ app }: { app: AppApi }) {
         </div>
       )}
       <div class="editor-holder" inert={opening}>
-        <Editor deck={deck} index={index} change={change} select={setIndex} />
+        <Editor deck={deck} index={index} now={() => cur.current.deck} change={change} history={history} select={setIndex} />
       </div>
       <div class="edfoot">
         <div class="edfoot-status" role="status" aria-live="polite">

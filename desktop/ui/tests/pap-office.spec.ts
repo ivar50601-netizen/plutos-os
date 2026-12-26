@@ -86,6 +86,12 @@ function treeOf(frames: PapPageFrame[]): PapPageNode[] {
     } else if (f.kind === "diff") {
       for (const u of f.upserts) nodes.set(u.id, { ...nodes.get(u.id), ...u });
       for (const id of f.removed) nodes.delete(id);
+    } else if (f.kind === "text_delta") {
+      const n = nodes.get(f.node);
+      if (!n) continue;
+      const text = [...(n.value && "text" in n.value ? (n.value.text ?? "") : "")];
+      text.splice(f.start, f.deleteLen, ...f.insert);
+      nodes.set(f.node, { ...n, value: { text: text.join("") } });
     }
   }
   const out: PapPageNode[] = [];
@@ -468,6 +474,35 @@ test("slides.add_slide adds one and its token takes it away; the tab's close is 
   await expect
     .poll(async () => page.evaluate(() => window.__mockApp!.calls.flatMap((c, i) => (c.call === "pap_close" ? [window.__mockApp!.tabs[i]] : []))))
     .toEqual([0]);
+});
+
+test("the texts on a slide are read as they are on it, and set a line a point", async ({ page }) => {
+  await mount(page);
+  await newTab(page, "presentation");
+  const frame = page.frameLocator('iframe[title^="Presentation"]');
+  await expect(frame.locator(".sorter-item")).toHaveCount(1);
+  const text = async (name: string) => treeOf(await framesOf(page, 0)).find((n) => n.name === name && n.value !== undefined);
+  const says = async (name: string) => JSON.stringify((await text(name))?.value ?? null);
+  await expect.poll(() => says("Title")).toContain('"Hello"');
+  await frame.getByRole("combobox", { name: "Layout" }).selectOption("TitleBody");
+  await expect.poll(async () => (await text("Text")) !== undefined).toBe(true);
+  expect((await text("Text"))!.value).toMatchObject({ text: "" });
+  const set = async (name: string, value: string) => invoke(page, 0, pap.STANDARD_VERBS.set_value, { value }, (await text(name))!.id);
+  expect((await set("Text", "Rye\nOats <b>and nuts</b>")).status).toBe("done");
+  await expect(frame.getByRole("textbox", { name: "Text" }).locator("li")).toHaveText(["Rye", "Oats <b>and nuts</b>"]);
+  await expect.poll(() => says("Text")).toContain('"Rye\\nOats <b>and nuts</b>"');
+  expect((await set("Title", "Breads")).status).toBe("done");
+  await expect(frame.locator(".sorter-item")).toHaveAccessibleName("Slide 1: Breads");
+  expect((await set("Notes", "Slowly")).status).toBe("done");
+  await expect(frame.getByRole("textbox", { name: "Notes" })).toHaveValue("Slowly");
+  // Each was one step, and typing on from what was set works.
+  await frame.getByRole("textbox", { name: "Text" }).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("!");
+  await expect.poll(() => says("Text")).toContain("nuts</b>!");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Control+z");
+  await expect(frame.getByRole("textbox", { name: "Text" })).toHaveText("");
+  await expect(frame.getByRole("textbox", { name: "Title" })).toHaveText("Hello");
 });
 
 test("an inserted row moves the references below it, and never a format", () => {
