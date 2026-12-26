@@ -31,7 +31,7 @@ use crate::backend::{AppBackend, AppCtx, TokenTarget};
 use crate::pick::{self, PickKind};
 use crate::window::WindowHandle;
 
-const MAX_VCF: u64 = 100_000_000;
+const MAX_VCF: u64 = vcard::MAX_FILE_BYTES;
 const MAX_DRAFT: u64 = 1_000_000;
 /// How many changes can be taken back.
 const MAX_ACTS: usize = 10;
@@ -393,7 +393,8 @@ fn read_vcf(file: &Path) -> Result<Vec<u8>, String> {
         .and_then(|f| f.take(MAX_VCF + 1).read_to_end(&mut bytes))
         .map_err(|e| wrong(&e))?;
     if bytes.len() as u64 > MAX_VCF {
-        return Err(format!("{name} is too big for Contacts (over 100 MB)."));
+        let mb = MAX_VCF / 1_000_000;
+        return Err(format!("{name} is too big for Contacts (over {mb} MB)."));
     }
     Ok(bytes)
 }
@@ -762,7 +763,8 @@ fn export_words(who: &str, file: &str, size: u64) -> String {
     if size <= MAX_VCF {
         return said;
     }
-    format!("{said} It's over 100 MB, which is too big to import again.")
+    let mb = MAX_VCF / 1_000_000;
+    format!("{said} It's over {mb} MB: too big to import again.")
 }
 
 fn unix_now() -> i64 {

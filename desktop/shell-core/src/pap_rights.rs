@@ -10,8 +10,10 @@
 //!   file says otherwise; Contacts and any other app get nothing more than
 //!   teach until the person answers (F20). A session's grants go when it ends.
 //! - Never-show apps (the built-in list and `never-show.toml`) are sent with
-//!   the `never_readable` flag and can't be granted anything. A never-show
-//!   list that can't be read lets no app but a built-in one have rights.
+//!   the `never_readable` flag and can't be granted anything, Contacts too:
+//!   an app that asks first gets no built-in pass. A never-show list that
+//!   can't be read lets no app but a built-in one that doesn't ask first
+//!   have rights.
 //! - A damaged file counts for nothing: built-in apps keep their defaults,
 //!   no other app has rights, and the shell never writes over it (fail
 //!   closed). The person mends it, or deletes it.
@@ -276,13 +278,21 @@ impl RightsTable {
         self.never_show.hides_id(app_id)
     }
 
+    /// A built-in app that doesn't ask first: the never-show list can't
+    /// take its defaults. One of `ASKED_FIRST` (Contacts) is built in but
+    /// counts as an app from outside here, so never-show reaches it.
+    fn trusted(&self, app_id: &str) -> bool {
+        self.builtin.contains(app_id) && !asks_first(app_id)
+    }
+
     /// What the compositor should hold, by app.
     pub fn wanted(&self) -> BTreeMap<String, (u8, u32)> {
         let mut out: BTreeMap<String, (u8, u32)> = BTreeMap::new();
         for id in &self.builtin {
             out.insert(id.clone(), (defaults_for(id, true).bits(), 0));
         }
-        // A never-show list that can't be read: only the built-in apps.
+        // A never-show list that can't be read: only the built-in apps that
+        // don't ask first.
         let others = !self.never_show.hides_everything();
         if others {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
@@ -292,19 +302,19 @@ impl RightsTable {
             }
         } else {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
-                if self.builtin.contains(id) {
+                if self.trusted(id) {
                     out.insert(id.clone(), (r.bits(), 0));
                 }
             }
         }
         for id in self.never_show.ids() {
-            if valid_app_id(id) && !self.builtin.contains(id) {
+            if valid_app_id(id) && !self.trusted(id) {
                 out.insert(id.clone(), (0, NEVER_READABLE));
             }
         }
         // Whatever else says so, a never-show app has nothing.
         for (id, v) in out.iter_mut() {
-            if !self.builtin.contains(id) && self.hidden(id) {
+            if !self.trusted(id) && self.hidden(id) {
                 *v = (0, NEVER_READABLE);
             }
         }
