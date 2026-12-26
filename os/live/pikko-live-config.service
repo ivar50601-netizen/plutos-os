@@ -13,7 +13,7 @@
 #  3. the live-only dconf default (the installer in the dock) is put in place and compiled; it
 #     lives in the live system's writable layer only.
 [Unit]
-Description=Pikko live session: sign in the live user and set the live defaults
+Description=Plutos OS live session: sign in the live user and set the live defaults
 ConditionKernelCommandLine=boot=casper
 # The command line alone can be typed at any boot menu. casper mounts the live medium at
 # /cdrom and the squashfs it boots from is there (the installer copies from the same path);

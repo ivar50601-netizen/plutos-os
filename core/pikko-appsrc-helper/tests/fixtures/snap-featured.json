@@ -1,0 +1,126 @@
+{
+  "results": [
+    {
+      "name": "paint-box",
+      "revision": {
+        "channel": "stable",
+        "confinement": "strict",
+        "download": {
+          "size": 41000000
+        },
+        "revision": 7,
+        "type": "app",
+        "version": "4.2"
+      },
+      "snap": {
+        "title": "Paint box",
+        "summary": "Paint with real brushes",
+        "description": "Paint with <b>real</b> brushes.\n\n- Ink\n- Chalk\n",
+        "license": "GPL-3.0",
+        "categories": [
+          {
+            "name": "art-and-design",
+            "featured": true
+          }
+        ],
+        "media": [
+          {
+            "type": "icon",
+            "url": "https://dashboard.snapcraft.io/site_media/appmedia/2026/01/icon.png",
+            "width": 256,
+            "height": 256
+          },
+          {
+            "type": "screenshot",
+            "url": "https://dashboard.snapcraft.io/site_media/appmedia/2026/01/shot.png",
+            "width": 1200,
+            "height": 800
+          },
+          {
+            "type": "banner",
+            "url": "https://dashboard.snapcraft.io/site_media/appmedia/2026/01/banner.png",
+            "width": 1920,
+            "height": 640
+          },
+          {
+            "type": "video",
+            "url": "https://example.invalid/v.mp4"
+          }
+        ],
+        "publisher": {
+          "display-name": "Example makers",
+          "id": "x",
+          "username": "example",
+          "validation": "verified"
+        }
+      },
+      "snap-id": "x"
+    },
+    {
+      "name": "whole-computer",
+      "revision": {
+        "channel": "stable",
+        "confinement": "classic",
+        "download": {
+          "size": 41000000
+        },
+        "revision": 7,
+        "type": "app",
+        "version": "4.2"
+      },
+      "snap": {
+        "title": "Whole computer",
+        "summary": "Paint with real brushes",
+        "description": "Paint with <b>real</b> brushes.\n\n- Ink\n- Chalk\n",
+        "license": "GPL-3.0",
+        "categories": [
+          {
+            "name": "art-and-design",
+            "featured": true
+          }
+        ],
+        "media": [],
+        "publisher": {
+          "display-name": "Example makers",
+          "id": "x",
+          "username": "example",
+          "validation": "verified"
+        }
+      },
+      "snap-id": "x"
+    },
+    {
+      "name": "Bad Name",
+      "revision": {
+        "channel": "stable",
+        "confinement": "strict",
+        "download": {
+          "size": 41000000
+        },
+        "revision": 7,
+        "type": "app",
+        "version": "4.2"
+      },
+      "snap": {
+        "title": "Bad",
+        "summary": "Paint with real brushes",
+        "description": "Paint with <b>real</b> brushes.\n\n- Ink\n- Chalk\n",
+        "license": "GPL-3.0",
+        "categories": [
+          {
+            "name": "art-and-design",
+            "featured": true
+          }
+        ],
+        "media": [],
+        "publisher": {
+          "display-name": "Example makers",
+          "id": "x",
+          "username": "example",
+          "validation": "verified"
+        }
+      },
+      "snap-id": "x"
+    }
+  ]
+}

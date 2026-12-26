@@ -206,6 +206,25 @@ for (const { name, entry, outdir, extra, title } of pages) {
   ].join("\n");
   writeFileSync(`${outdir}/index.html`, html);
 }
+// Plutos Browser's script in a web page (Task 45g): pap-web with the rules
+// for a page that isn't ours, bundled alone into dist/pap-outside.js. It is
+// outside dist/apps, so no Plutos page serves it (pikko-app embeds only
+// dist/apps, pikko-shell only the surfaces); the browser's build.rs embeds
+// this one file and the browser adds it to a page, in a script world of its
+// own (desktop/apps/browser/src/inject.rs).
+await esbuild.build({
+  entryPoints: ["src/apps/browser/pap-outside.ts"],
+  outfile: "dist/pap-outside.js",
+  bundle: true,
+  format: "iife",
+  target: "es2023",
+  minify: true,
+  alias: ALIAS,
+  nodePaths: [resolve("node_modules")],
+  legalComments: "none",
+  charset: "utf8",
+  logLevel: "warning",
+});
 // What pdf.js loads at run time, from the package, beside the PDF page: its
 // worker, the WebAssembly image decoders, the fonts it draws with (no system
 // fonts are used), the character maps and the colour profile. The scripting

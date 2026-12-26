@@ -2,7 +2,7 @@
 # a live boot only (boot=casper); an installed system never shows it. Like the shell it draws
 # on labwc's real socket (layer shell), which trusted.env names.
 [Unit]
-Description=Pikko live session note
+Description=Plutos OS live session note
 ConditionKernelCommandLine=boot=casper
 PartOf=graphical-session.target
 After=graphical-session.target pikko-shell.service

@@ -44,7 +44,7 @@ done
 # desktop/apps/apps.gen.sh, which the Dockerfile copies in beside this script).
 # shellcheck source=../apps/apps.gen.sh
 . "$(dirname "$0")/apps.gen.sh"
-ENTRIES="Calculator Camera Clock Editor Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
+ENTRIES="Browser Calculator Camera Clock Editor Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"
@@ -166,11 +166,27 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
 echo "camera: JPEG and WebM smoke OK"
 
 # Plutos Browser (Task 45a): the binary, for `pikko-browser --doctor` and the
-# ready-made web apps; its own desktop entry comes with the image (Task 45l). The pikko-browser package is
-# the Firefox add-on's, so pikko-apps owns the binary.
+# ready-made web apps. The pikko-browser package is the Firefox add-on's, so
+# pikko-apps owns the binary.
 [ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
 dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
-[ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
+# Its entry in the app list (Task 45l; validated with the others above): it
+# starts the browser, its windows are the browser's, and its icon is ours.
+B=/usr/share/applications/org.pikkoos.Browser.desktop
+dpkg-query -L pikko-apps | grep -qx "$B" || fail "pikko-apps does not own $B"
+grep -qx 'Exec=pikko-browser' "$B" || fail "the Browser entry's Exec"
+grep -qx 'StartupWMClass=org.pikkoos.Browser' "$B" || fail "the Browser entry's windows are not the browser's"
+grep -qx 'Icon=org.pikkoos.Browser' "$B" || fail "the Browser entry's Icon"
+grep -qx 'NoDisplay=true' "$B" && fail "the Browser entry is hidden from the Apps grid"
+# Firefox stays the default browser until the 50-site count (Task 45k): the
+# entry claims no MIME type, and the default-app list never names it.
+! grep -q '^MimeType=' "$B" || fail "the Browser entry claims MIME types before the 50-site count"
+! grep -q 'org.pikkoos.Browser.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list makes Plutos Browser a default before the 50-site count"
+# WebKit's page sandbox: bubblewrap and the D-Bus proxy come with the package.
+for f in /usr/bin/bwrap /usr/bin/xdg-dbus-proxy; do
+  [ -x "$f" ] || fail "$f is missing (the browser's page sandbox)"
+done
 # Its AppArmor profile: a conffile that gives userns to /usr/bin/pikko-browser
 # only (never to bwrap, never to another path), and that AppArmor's own parser
 # accepts (-Q: parse and compile without loading).
@@ -267,7 +283,7 @@ done
 # after asking); flatpak is (the App Store's Flathub source).
 deps="$(dpkg-query -W -f='${Depends}\n' pikko-apps)"
 ! grep -Eq '(^|[ ,|])(snapd|snap)([ ,|(]|$)' <<<"$deps" || fail "pikko-apps depends on snapd: $deps"
-for want in pikko-desktop libwebkitgtk-6.0-4 libgtk4-layer-shell0 gvfs-backends udisks2 fonts-inter fonts-sora fonts-ibm-plex fonts-noto-core libvte-2.91-gtk4-0 pipewire-bin tzdata wireplumber; do
+for want in pikko-desktop libwebkitgtk-6.0-4 libgtk4-layer-shell0 gvfs-backends udisks2 fonts-inter fonts-sora fonts-ibm-plex fonts-noto-core libvte-2.91-gtk4-0 pipewire-bin tzdata wireplumber bubblewrap xdg-dbus-proxy; do
   grep -q "$want" <<<"$deps" || fail "pikko-apps does not depend on $want: $deps"
 done
 

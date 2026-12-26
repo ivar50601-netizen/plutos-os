@@ -388,6 +388,24 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             if !only_scrolls(verb) && (in_settings || s.app_id == SETTINGS_APP) {
                 return refused(SETTINGS_WORDS);
             }
+            // A page of a site reader's own tree (Task 45h, Plutos Browser):
+            // standard verbs only, its site's `act` now, and the page in the
+            // provider's tree still that site (the browser stamps it on the
+            // page's node; a tab that moved on is another page).
+            if pap_tree::reads_sites(&s.app_id)
+                && let Some(site) = seen_path.iter().rev().find_map(|n| n.site.as_deref())
+            {
+                if standard.is_none() {
+                    return refused(CANT_DO_THAT);
+                }
+                if u32::from(desktop.site_rights(site)) & ACT == 0 {
+                    return refused(NO_ACT_SITE_WORDS);
+                }
+                let now = path_to(m, own).iter().rev().find_map(|n| n.site.clone());
+                if now.as_deref() != Some(site) {
+                    return refused(SITE_CHANGED_WORDS);
+                }
+            }
             // A browser's document: standard verbs only, on a node that
             // still says what was judged, its addresses cut to their sites
             // as agentd saw them. The expectation is filled here, from the

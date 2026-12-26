@@ -1,7 +1,9 @@
-// Now Playing: the picture (from the song's own tags, when it has one), the tag text, a
-// seek slider, the controls and the queue. Tag text is drawn as text nodes, never markup.
+// Now Playing, as drawn (PvMusic): the picture (from the song's own tags, when it has one)
+// beside the tag text, the queue under them, and at the bottom the seek slider and the
+// controls, Play / Pause in the middle. Tag text is drawn as text nodes, never markup.
 import { useEffect, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
+import { LineIcon } from "../../lib/LineIcon";
 import { clock, NEXT_REPEAT, type PlayerState, REPEAT_WORDS, spoken, words } from "./types";
 
 interface Props {
@@ -11,6 +13,15 @@ interface Props {
   onDrag(seconds: number | null): void;
   onPlayer(s: PlayerState): void;
   onError(text: string): void;
+}
+
+/** "4 songs, 16 minutes": the queue's length, in time only when all of it is here. */
+function lengthWords({ queue, queue_total }: PlayerState): string {
+  const total = Math.max(queue_total, queue.length);
+  const songs = `${total.toLocaleString("en")} ${total === 1 ? "song" : "songs"}`;
+  const minutes = Math.round(queue.reduce((n, s) => n + s.duration, 0) / 60);
+  if (queue.length < total || minutes === 0) return songs;
+  return `${songs}, ${minutes.toLocaleString("en")} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
 export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Props) {
@@ -30,25 +41,48 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
 
   return (
     <section class="mu-now" aria-label="Now playing">
-      <div class="mu-art" aria-hidden="true">
-        {song && !noArt ? <img src={song.art} alt="" width={256} height={256} onError={() => setNoArt(true)} /> : <span>♪</span>}
+      <div class="mu-hero">
+        <div class="mu-art" aria-hidden="true">
+          {song && !noArt ? <img src={song.art} alt="" width={108} height={108} onError={() => setNoArt(true)} /> : <span>♪</span>}
+        </div>
+        <div class="mu-meta">
+          <h2 class="mu-now-title" dir="auto">
+            {song ? song.title : "Nothing playing"}
+          </h2>
+          {song ? (
+            <>
+              <p class="mu-now-artist" dir="auto">
+                {song.artist}
+              </p>
+              <p class="mu-now-album" dir="auto">
+                {song.album}
+              </p>
+            </>
+          ) : null}
+        </div>
       </div>
-      <div class="mu-meta">
-        {song ? (
-          <>
-            <h2 class="mu-now-title" dir="auto">
-              {song.title}
-            </h2>
-            <p class="mu-now-artist" dir="auto">
-              {song.artist}
-            </p>
-            <p class="mu-now-album" dir="auto">
-              {song.album}
-            </p>
-          </>
-        ) : (
-          <h2 class="mu-now-title">Nothing playing</h2>
-        )}
+      {player.queue.length > 0 ? (
+        <div class="mu-queue">
+          <div class="mu-queue-head">
+            <h3>Up next</h3>
+            <span>{lengthWords(player)}</span>
+          </div>
+          <ol aria-label="Queue">
+            {player.queue.map((s, i) => (
+              <li key={`${s.id}-${i}`} aria-current={i === player.index}>
+                <span class="mu-song-title" dir="auto">
+                  {s.title}
+                </span>
+                <span class="mu-song-sub" dir="auto">
+                  {s.artist}
+                </span>
+                <span class="mu-song-len">{clock(s.duration)}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : null}
+      <div class="mu-player">
         <div class="mu-seek">
           <span class="mu-time">{clock(at)}</span>
           <input
@@ -72,15 +106,15 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
         <div class="mu-controls">
           <button
             type="button"
-            class="mu-key"
+            class="mu-key mu-word"
             aria-label="Shuffle"
             aria-pressed={player.shuffle}
             onClick={() => send({ call: "music_shuffle", args: { on: !player.shuffle } })}
           >
             Shuffle
           </button>
-          <button type="button" class="mu-key" aria-label="Previous" onClick={() => send({ call: "music_previous" })}>
-            ⏮
+          <button type="button" class="icon-tool" aria-label="Previous" onClick={() => send({ call: "music_previous" })}>
+            <LineIcon name="previous" size={18} />
           </button>
           <button
             type="button"
@@ -89,14 +123,14 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
             disabled={!song}
             onClick={() => send({ call: playing ? "music_pause" : "music_resume" })}
           >
-            {playing ? "⏸" : "▶"}
+            <LineIcon name={playing ? "pause" : "play"} size={20} />
           </button>
-          <button type="button" class="mu-key" aria-label="Next" onClick={() => send({ call: "music_next" })}>
-            ⏭
+          <button type="button" class="icon-tool" aria-label="Next" onClick={() => send({ call: "music_next" })}>
+            <LineIcon name="next" size={18} />
           </button>
           <button
             type="button"
-            class="mu-key"
+            class="mu-key mu-word"
             aria-label={REPEAT_WORDS[player.repeat]}
             onClick={() => send({ call: "music_repeat", args: { mode: NEXT_REPEAT[player.repeat] } })}
           >
@@ -116,23 +150,6 @@ export function NowPlaying({ player, dragging, onDrag, onPlayer, onError }: Prop
           />
         </label>
       </div>
-      {player.queue.length > 0 ? (
-        <div class="mu-queue">
-          <h3>Up next</h3>
-          <ol aria-label="Queue">
-            {player.queue.map((s, i) => (
-              <li key={`${s.id}-${i}`} aria-current={i === player.index}>
-                <span class="mu-song-title" dir="auto">
-                  {s.title}
-                </span>
-                <span class="mu-song-sub" dir="auto">
-                  {s.artist}
-                </span>
-              </li>
-            ))}
-          </ol>
-        </div>
-      ) : null}
     </section>
   );
 }

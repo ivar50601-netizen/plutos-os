@@ -21,7 +21,7 @@ export default defineConfig({
       name: "apps",
       testDir: "../apps",
       testMatch: "*/tests/*.spec.ts",
-      snapshotPathTemplate: "{testFileDir}/goldens/{arg}{ext}",
+      snapshotPathTemplate: "{testDir}/{testFileDir}/goldens/{arg}{ext}",
     },
   ],
   forbidOnly: true,

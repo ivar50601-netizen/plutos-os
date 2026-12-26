@@ -48,25 +48,28 @@
   cursor: default;
 }
 
+/* The pages in the middle, as every white window with pages has them. */
 .mu-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--hairline);
 }
-.mu-title {
-  font-family: var(--font-ui);
-  font-size: var(--fs-headline);
-  font-weight: var(--fw-semibold);
-  line-height: var(--lh-headline);
-  letter-spacing: var(--ls-headline);
-  margin-right: auto;
+/* As wide as what is at the end, so the pages stand in the middle. */
+.mu-bar::before {
+  content: "";
+  flex: 1 1 0;
+  margin-inline-end: 2.75rem; /* the More button and its gap */
 }
 .mu-device {
+  flex: 1 1 0;
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
+  white-space: nowrap;
   gap: 0.375rem;
   color: var(--quiet);
   font-size: var(--fs-footnote);
@@ -96,8 +99,12 @@
 .mu-key:hover:not([disabled]) {
   background: var(--key-hover);
 }
-.mu-key[aria-selected="true"],
-.mu-key[aria-pressed="true"] {
+.mu-tabs .mu-key,
+.mu-word {
+  background: transparent;
+}
+.mu-key.mu-key[aria-selected="true"],
+.mu-key.mu-key[aria-pressed="true"] {
   background: var(--chosen-fill);
   font-weight: var(--fw-semibold);
 }
@@ -108,6 +115,14 @@
 [data-hc] .mu-key[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
+/* Shuffle and Repeat: words of one width, so Play stays in the middle. */
+.mu-word {
+  min-width: 6.5rem;
+}
+/* Previous and Next are ink, as drawn. */
+.mu-controls .icon-tool.icon-tool {
+  color: var(--ink);
+}
 /* Play / Pause: the one --brand button, a 48px circle as drawn. */
 .mu-main {
   background: var(--brand);
@@ -117,6 +132,8 @@
   min-width: 3rem;
   height: 3rem;
   padding: 0;
+  display: inline-grid;
+  place-items: center;
   color: var(--page) !important;
   font-weight: var(--fw-semibold) !important;
 }
@@ -219,7 +236,7 @@
   letter-spacing: var(--ls-footnote);
 }
 .mu-tile-note {
-  color: var(--brand);
+  color: var(--quiet);
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
   letter-spacing: var(--ls-caption);
@@ -304,26 +321,36 @@
 }
 .mu-song[aria-current="true"] .mu-song-sub,
 .mu-song[aria-current="true"] .mu-song-len,
-.mu-queue li[aria-current="true"] .mu-song-sub {
+.mu-queue li[aria-current="true"] .mu-song-sub,
+.mu-queue li[aria-current="true"] .mu-song-len {
   color: var(--ink);
 }
 
+/* Now playing, as drawn: a 108px picture beside the song's name, the queue
+   under them, the controls at the bottom (in view while the queue scrolls). */
 .mu-now {
-  display: grid;
-  grid-template-columns: 16rem minmax(0, 1fr);
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
   gap: 1.25rem;
-  align-items: start;
+}
+.mu-hero {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.375rem 0.375rem 0;
 }
 .mu-art {
-  width: 16rem;
-  height: 16rem;
-  border-radius: 12px;
+  flex: none;
+  width: 6.75rem;
+  height: 6.75rem;
+  border-radius: 8px;
   overflow: hidden;
   background: var(--soft-fill);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 4rem; /* type-exception: a glyph standing in for cover art, not text */
+  font-size: 2.5rem; /* type-exception: a glyph standing in for cover art, not text */
   color: var(--quiet);
 }
 .mu-art img {
@@ -334,25 +361,54 @@
 .mu-meta {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.125rem;
   min-width: 0;
 }
 .mu-now-title {
-  font-family: var(--font-heading);
-  font-size: var(--fs-large-title);
+  font-family: var(--font-ui);
+  font-size: var(--fs-headline);
   font-weight: var(--fw-semibold);
-  line-height: var(--lh-large-title);
-  letter-spacing: var(--ls-large-title);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
   margin: 0;
   overflow-wrap: anywhere;
 }
 .mu-now-artist,
 .mu-now-album {
   margin: 0;
+  color: var(--quiet);
   overflow-wrap: anywhere;
 }
-.mu-now-album {
-  color: var(--quiet);
+.mu-player {
+  position: sticky;
+  bottom: -0.75rem; /* over the panel's own edge */
+  margin: auto -0.75rem -0.75rem;
+  padding: 0.5rem 1.125rem 1rem;
+  background: var(--page);
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 0.25rem 1rem;
+}
+.mu-player .mu-seek {
+  grid-column: 1 / -1;
+}
+.mu-player .mu-controls {
+  grid-column: 2;
+}
+.mu-player .mu-volume {
+  grid-column: 3;
+  justify-self: end;
+  width: 100%;
+  max-width: 14rem;
+}
+/* A narrow window: the volume under the controls. */
+@media (max-width: 45rem) {
+  .mu-player .mu-controls,
+  .mu-player .mu-volume {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
 }
 .mu-seek {
   display: flex;
@@ -362,6 +418,7 @@
 .mu-seek input[type="range"],
 .mu-volume input[type="range"] {
   flex: 1;
+  min-width: 0;
   accent-color: var(--brand);
   min-height: 1.5rem;
 }
@@ -369,6 +426,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 0.5rem;
 }
 .mu-volume {
@@ -376,24 +434,33 @@
   align-items: center;
   gap: 0.5rem;
   color: var(--quiet);
-  max-width: 20rem;
 }
-.mu-queue {
-  grid-column: 1 / -1;
+.mu-queue-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0 0.75rem 0.25rem;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
 }
 .mu-queue h3 {
+  margin: 0;
+  color: var(--ink);
   font-family: var(--font-ui);
-  font-size: var(--fs-headline);
+  font-size: var(--fs-footnote);
   font-weight: var(--fw-semibold);
-  line-height: var(--lh-headline);
-  letter-spacing: var(--ls-headline);
-  margin: 0 0 0.25rem;
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
 }
 .mu-queue li {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
   gap: 0.75rem;
-  padding: 0.25rem 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
   border-radius: 8px;
 }
 

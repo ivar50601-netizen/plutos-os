@@ -1,0 +1,26 @@
+name: Links
+# Relative links and heading anchors in README.md, CONTRIBUTING.md, the
+# examples and the READMEs under core/ (tools/check-links.py, standard library
+# only). It runs on every pull request, not only on Markdown changes: moving or
+# deleting any file can break a link to it. A few seconds on GitHub's runner.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: links-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  links:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The checker's own tests
+        run: python3 tools/check-links.test.py
+      - name: Check the links
+        run: python3 tools/check-links.py

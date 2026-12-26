@@ -1,6 +1,7 @@
 //! What every source (Ubuntu, Snap Store, Flathub) must do, in one trait.
 //! No glib and no network here: the backends live in `pikko-appsrc-helper`.
 
+use crate::details::Details;
 use crate::model::{AppEntry, AppRef, Source};
 use crate::perms::{Answer, PermissionLine};
 use std::fmt;
@@ -92,4 +93,9 @@ pub trait SourceBackend: Send + Sync {
     fn install(&self, app: &AppRef, progress: &mut dyn FnMut(Progress)) -> Result<(), SourceError>;
     fn uninstall(&self, app: &AppRef) -> Result<(), SourceError>;
     fn installed(&self) -> Result<Vec<InstalledApp>, SourceError>;
+    /// What this source's catalogue says about these apps, in the order asked
+    /// for. An app it doesn't have is left out.
+    fn details(&self, _ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        Err(SourceError::Unavailable(self.source()))
+    }
 }

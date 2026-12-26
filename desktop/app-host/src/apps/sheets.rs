@@ -20,7 +20,7 @@ use pikko_apps_common::dialogs::{GtkChooser, open_token, save_token};
 use pikko_apps_common::tokens::{resolve_path, resolve_save_path};
 use pikko_apps_core::drafts::current_pid_start;
 use pikko_office::SheetsModule;
-use pikko_office::sheets::{EXPORT_PROGRAM, EXTENSION};
+use pikko_office::sheets::{ChartSpot, EXPORT_PROGRAM, EXTENSION};
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
@@ -154,6 +154,29 @@ impl AppBackend for SheetsApp {
             } => self
                 .module
                 .chart_add(win, book, sheet, kind, &title, &values, labels.as_deref()),
+            AppCall::SheetsChartPlace {
+                book,
+                sheet,
+                chart,
+                row,
+                col,
+                rows,
+                cols,
+            } => {
+                let spot = ChartSpot {
+                    row,
+                    col,
+                    rows,
+                    cols,
+                };
+                self.module.chart_place(win, book, sheet, chart, spot)
+            }
+            AppCall::SheetsChartRemove { book, sheet, chart } => {
+                self.module.chart_remove(win, book, sheet, chart)
+            }
+            AppCall::SheetsChartRestore { book, sheet, chart } => {
+                self.module.chart_restore(win, book, sheet, chart)
+            }
             AppCall::SheetsSave { book } => self.blocking(move |m| m.save(win, book, &roots)).await,
             AppCall::SheetsSaveAs { book } => {
                 self.module.still_open(win, book)?;

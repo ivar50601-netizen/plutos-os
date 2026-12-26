@@ -1,20 +1,21 @@
-/* Plutos Browser's tools (Task 45d): the find bar and the permission bar in the chrome, and the
-   menu, downloads and bookmarks in the popover over the page. Ink behind, the brand's light blue for the one thing
-   to do. Sizes are in rem so the text scale applies. */
+/* Plutos Browser's tools (Task 45d): the find bar and the permission bar in
+   the chrome, and the menu, downloads, bookmarks and About in the popover over
+   the page. The colours are browser.css's --b- roles (white, and dark in a
+   private window). Sizes are in rem so the text scale applies. */
 .bt-key {
   min-height: 2rem;
   padding: 0 0.75rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--b-line);
   border-radius: 0.5rem;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--on-dark);
+  background: var(--b-page);
+  color: inherit;
   font: inherit;
   font-weight: var(--fw-medium);
   cursor: pointer;
   white-space: nowrap;
 }
 .bt-key:hover {
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--b-hover);
 }
 .bt-key:focus-visible,
 .bt-item:focus-visible,
@@ -25,49 +26,53 @@
   outline: var(--focus-ring);
   outline-offset: 1px;
 }
+.bt-item:focus-visible {
+  outline-offset: -2px;
+}
 .bt-key[disabled] {
   opacity: 0.5;
   cursor: default;
 }
-.bt-primary {
-  background: var(--brand-on-dark);
-  border-color: var(--brand-on-dark);
-  color: var(--ink);
+.browser .bt-primary {
+  background: var(--b-accent);
+  border-color: var(--b-accent);
+  color: var(--b-on-accent);
 }
 .bt-primary:hover {
-  background: color-mix(in srgb, var(--brand-on-dark) 85%, var(--on-dark));
+  background: color-mix(in srgb, var(--b-accent) 88%, var(--b-ink));
 }
 
 /* The chrome's bars, under the address row. */
 .bt-bar {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0 0.625rem;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  box-sizing: border-box;
-}
-.bt-find {
-  height: 44px;
+  min-height: 3rem;
+  padding-inline: 1rem 0.75rem;
+  border-block-end: 1px solid var(--b-line);
 }
 .bt-ask {
-  height: 52px;
-  background: rgba(143, 176, 255, 0.12);
+  background: var(--b-chosen);
 }
 .bt-input {
   width: min(20rem, 40vw);
   height: 2rem;
-  padding: 0 0.625rem;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 0.5rem;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--on-dark);
+  padding: 0 0.875rem;
+  border: 1px solid var(--b-edge);
+  border-radius: 999px;
+  background: var(--b-soft);
+  color: inherit;
   font: inherit;
+}
+.bt-input::placeholder {
+  color: var(--b-quiet);
+  opacity: 1;
 }
 .bt-count {
   flex: 1;
   min-width: 0;
-  color: var(--quiet-on-dark);
+  color: var(--b-quiet);
   font-size: var(--fs-footnote);
 }
 .bt-ask-text {
@@ -86,17 +91,20 @@
   white-space: nowrap;
 }
 
-/* The popover: one card over the page's top end. */
+/* The popover: one card over the page's top end, as tall as what is in it.
+   Its view is its own, so outside the card the page shows through; a press
+   there closes the card (popover/index.tsx). */
+.app-frame:has(> .bt-pop) {
+  background: transparent;
+}
 .bt-pop {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  height: 100%;
+  max-height: 100%;
   padding: 0.5rem;
-  box-sizing: border-box;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--b-line);
   border-radius: 0.75rem;
-  background: var(--surface-dark);
   overflow: auto;
 }
 .bt-menu {
@@ -113,7 +121,7 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--on-dark);
+  color: inherit;
   font: inherit;
   text-align: start;
   cursor: pointer;
@@ -121,15 +129,16 @@
 .bt-item:hover,
 .bt-back:hover,
 .bt-open:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--b-soft);
 }
 .bt-item[aria-checked="true"]::after {
   content: " ✓";
-  color: var(--brand-on-dark);
+  color: var(--b-accent);
 }
 .bt-back {
   width: auto;
-  color: var(--quiet-on-dark);
+  align-self: flex-start;
+  color: var(--b-quiet);
 }
 .bt-zoom {
   display: flex;
@@ -147,37 +156,45 @@
   width: 100%;
   margin: 0.25rem 0;
   border: 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 1px solid var(--b-line);
 }
 .bt-list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.25rem 0.5rem;
+  padding: 0.25rem 0.75rem;
 }
 .bt-title {
   margin: 0;
+  font-family: var(--font-ui);
   font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
   font-weight: var(--fw-semibold);
 }
 .bt-empty {
-  margin: 0.5rem;
-  color: var(--quiet-on-dark);
+  margin: 0.5rem 0.75rem;
+  color: var(--b-quiet);
 }
 .bt-rows {
   margin: 0;
-  padding: 0;
+  padding: 0 0.5rem;
   list-style: none;
 }
 .bt-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.375rem 0.5rem;
+  padding: 0.5rem 0.25rem;
+  border-block-end: 1px solid var(--b-line);
+}
+.bt-row:last-child {
+  border-block-end: 0;
 }
 .bt-row-text {
   display: flex;
-  flex: 1;
+  flex: 1 1 8rem;
   min-width: 0;
   flex-direction: column;
 }
@@ -186,7 +203,7 @@
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
-  color: var(--on-dark);
+  color: inherit;
   font: inherit;
   text-align: start;
   cursor: pointer;
@@ -202,11 +219,11 @@
   white-space: nowrap;
 }
 .bt-sub {
-  color: var(--quiet-on-dark);
+  color: var(--b-quiet);
   font-size: var(--fs-footnote);
 }
 .bt-about p {
-  margin: 0.5rem;
+  margin: 0.5rem 0.75rem;
 }
 .bt-about .bt-sub {
   white-space: normal;

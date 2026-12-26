@@ -2,6 +2,15 @@
 #[path = "../src/protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
+#[path = "../src/shelf.rs"]
+#[allow(dead_code)]
+mod shelf;
+#[path = "../src/snap.rs"]
+#[allow(dead_code)]
+mod snap;
+#[path = "../src/web.rs"]
+#[allow(dead_code)]
+mod web;
 
 use pikko_appsrc::{
     AppEntry, AppRef, InstallPlan, InstalledApp, Progress, Source, SourceBackend, SourceError,
@@ -74,10 +83,20 @@ impl SourceBackend for Fake {
     }
 }
 
+/// A shelf that is never asked anything: its network fails the test.
+fn no_shelf() -> shelf::Shelf {
+    let web = web::Web::new(web::WebConfig {
+        fetch: Arc::new(|r: &web::Fetch| panic!("asked for {}", r.url)),
+        cache: "/nonexistent".into(),
+        budget: std::time::Duration::from_secs(1),
+    });
+    shelf::Shelf::new(web, 0)
+}
+
 fn run(args: &[&str], backends: &[Box<dyn SourceBackend>]) -> (i32, Vec<serde_json::Value>) {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let mut out = Vec::new();
-    let code = protocol::run(&args, backends, &mut out);
+    let code = protocol::run(&args, backends, &no_shelf(), &mut out);
     let lines = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -116,6 +135,12 @@ fn unknown_subcommand_exits_2_with_no_output() {
         vec!["plan", "flatpak"],
         vec!["install", "flatpak", "org.a.b", "more"],
         vec!["refresh", "everything"],
+        vec!["today", "2026-12-25"],
+        vec!["category"],
+        vec!["category", "games"],
+        vec!["category", "../game"],
+        vec!["details", "flatpak"],
+        vec!["pictures", "flatpak", "../x"],
     ] {
         let o = Command::new(bin).args(&args).output().unwrap();
         assert_eq!(o.status.code(), Some(2), "{args:?}");
@@ -127,7 +152,7 @@ fn unknown_subcommand_exits_2_with_no_output() {
 fn bad_id_refused_before_any_backend_runs() {
     let calls = Arc::new(AtomicUsize::new(0));
     let b = fakes(&calls, false);
-    for verb in ["plan", "install", "uninstall"] {
+    for verb in ["plan", "install", "uninstall", "details", "pictures"] {
         for id in ["org.x; rm -rf ~", "../x", "a b", "org.x"] {
             let (code, lines) = run(&[verb, "flatpak", id], &b);
             assert_eq!(code, 2, "{verb} {id}");

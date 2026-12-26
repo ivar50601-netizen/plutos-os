@@ -26,7 +26,7 @@ const state = (t: Partial<TabView> = {}, refused = false): BrowserState => ({
   refused,
 });
 
-const EMPTY: BrowserState = { tabs: [tab({ title: "", url: "", security: "not_secure" })], front: 1, refused: false };
+const EMPTY: BrowserState = { tabs: [tab({ title: "", url: "", security: "not_secure", blank: true })], front: 1, refused: false };
 
 async function open(page: Page, first: BrowserState = EMPTY) {
   await mountApp(page, "browser", { replies: { browser_ready: first } });
@@ -49,7 +49,7 @@ test("the address bar opens what was typed and shows where the page is", async (
   await open(page);
   // A new window waits for an address, with the bar ready to type in.
   await expect(address(page)).toBeFocused();
-  await expect(page.getByText("Type a web address to open a page.")).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Search the web" })).toBeVisible();
   await address(page).fill("https://example.com/");
   await address(page).press("Enter");
   expect((await appCalls(page)).filter((c) => c.call === "browser_navigate")).toEqual([
@@ -58,7 +58,7 @@ test("the address bar opens what was typed and shows where the page is", async (
   await emitApp(page, { event: "browser_state", data: state({ loading: true, title: "" }) });
   await expect(address(page)).toHaveValue("https://example.com/");
   await emitApp(page, { event: "browser_state", data: state() });
-  await expect(page.getByText("Type a web address to open a page.")).toBeHidden();
+  await expect(page.getByRole("combobox", { name: "Search the web" })).toBeHidden();
   // While the person edits, a new state never overwrites what they type.
   await address(page).fill("https://exa");
   await emitApp(page, { event: "browser_state", data: state({ title: "Example again" }) });
@@ -104,6 +104,27 @@ test("back, forward, reload and stop follow the page", async ({ page }) => {
   await expect(address(page)).toBeFocused();
   const keys = (await appCalls(page)).map((c) => c.call).filter((c) => c.startsWith("browser_") && c !== "browser_page_area");
   expect(keys.slice(5)).toEqual(["browser_back", "browser_forward", "browser_reload"]);
+});
+
+// An effect runs a frame after the page is drawn, and a key can arrive first.
+test("a key pressed just as Forward comes on still counts", async ({ page }) => {
+  await open(page, state());
+  await expect(button(page, "Forward")).toBeDisabled();
+  await page.evaluate(async (e) => {
+    const forward = document.querySelector<HTMLButtonElement>('button[aria-label="Forward"]')!;
+    const on = new Promise<void>((done) => {
+      const seen = new MutationObserver(() => {
+        if (forward.disabled) return;
+        seen.disconnect();
+        done();
+      });
+      seen.observe(forward, { attributes: true });
+    });
+    window.__pikko!.onEvent(JSON.stringify(e));
+    await on;
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", altKey: true, bubbles: true, cancelable: true }));
+  }, { event: "browser_state", data: state({ can_forward: true }) });
+  await expect.poll(async () => (await appCalls(page)).map((c) => c.call)).toContain("browser_forward");
 });
 
 test("the lock says how safe the connection is", async ({ page }) => {

@@ -22,13 +22,13 @@ use pikko_agent::computer::{
     BarState, Element, ElementId, HelperError, HelperEvent, NeverShow, Point, Rect,
 };
 
-use super::atspi::{AtspiRead, AtspiTree};
-use super::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan};
+use super::atspi::{AtspiRead, AtspiTree, NodeRef};
+use super::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, paired_roots, plan};
 use super::windows::{CompWindow, to_listed};
 use crate::logic::{OUTLINE_CAP, element_id, hit_target, order_for_redaction, window_id};
 use crate::walk::{
     AppCtx, Budget, FRAME_SLACK, ListedWindow, UNANSWERED_NAME, hide_unread_windows, hide_whole,
-    read_app,
+    read_roots,
 };
 
 /// How long the shell has to answer `Guard()` (R5). No answer means refuse.
@@ -536,7 +536,9 @@ fn hidden_elements(windows: &[CompWindow], ids: &[u32], name: &str) -> Vec<Eleme
 /// Reads every window once: the elements of the ones an accessibility app
 /// answers for completely, and a whole-window must-hide element for every
 /// other (never-show apps and titles, windows no app matches, apps that
-/// don't answer, windows read only in part). `tree` is None when the
+/// don't answer, windows read only in part). Of an app's accessibility
+/// windows, only those paired with one of its readable windows are walked
+/// (`read_plan::paired_roots`). `tree` is None when the
 /// accessibility bus can't be reached: then nothing is read. Minimised
 /// windows are not on screen and are left out.
 pub fn collect<R: AtspiRead>(
@@ -578,15 +580,26 @@ pub fn collect<R: AtspiRead>(
                 max_depth: MAX_DEPTH,
                 list: true,
             };
-            let read = read_app(tree, roots, &ctx, &mut budget);
+            // Only the accessibility windows drawn as one of these windows
+            // are walked: one the process draws as a never-show window
+            // (Plutos Browser's private one, say) is never read, whatever
+            // its title.
+            let paired = paired_roots(tree, roots, &theirs, &plan.private_of(pid));
+            let walked: Vec<(usize, &NodeRef)> = paired.iter().map(|(i, r)| (*i, r)).collect();
+            let read = read_roots(tree, &walked, &ctx, &mut budget);
             elements.extend(read.elements);
             let listed: Vec<ListedWindow> = theirs.iter().map(|w| to_listed(w, "")).collect();
             let refs: Vec<&ListedWindow> = listed.iter().collect();
             partly.extend(hide_unread_windows(&refs, &read.surfaces, &[]));
             if want_focus && theirs.iter().any(|w| w.focused()) {
-                focused = tree
-                    .focused_path(roots, FOCUS_CAP)
-                    .map(|p| element_id(pid, &p));
+                let nodes: Vec<NodeRef> = paired.iter().map(|(_, r)| r.clone()).collect();
+                focused = tree.focused_path(&nodes, FOCUS_CAP).and_then(|mut p| {
+                    // Numbered as `read_roots` numbers it: the root's index
+                    // among all the app's.
+                    let root = p.first_mut()?;
+                    *root = paired.get(*root)?.0;
+                    Some(element_id(pid, &p))
+                });
             }
         }
     }
@@ -1259,5 +1272,207 @@ mod tests {
             .unwrap();
         assert_eq!(e.id, window_id(500, 3));
         assert!(e.secure);
+    }
+
+    // ---- One process, two windows: the accessibility bus shows one app ----
+
+    const BROWSER: &str = "org.pikkoos.Browser";
+    const BROWSER_PRIVATE: &str = "org.pikkoos.Browser.Private";
+
+    /// One app (pid 300) with an accessibility window per title, in this
+    /// order, each `size` big with one button named `<title> button`.
+    fn one_process(windows: &[(&str, (f64, f64))]) -> FixtureAtspi {
+        let frame = |(title, (w, h)): &(&str, (f64, f64))| {
+            serde_json::json!({
+                "role": "frame", "name": title,
+                "states": ["showing", "visible", "sensitive"],
+                "extents": {"x": 0, "y": 0, "width": w, "height": h},
+                "children": [{
+                    "role": "push button", "name": format!("{title} button"),
+                    "states": ["showing", "visible", "sensitive", "enabled"],
+                    "extents": {"x": 16, "y": 16, "width": 120, "height": 32},
+                    "children": []
+                }]
+            })
+        };
+        let json = serde_json::json!({"apps": [{
+            "name": "pikko-browser", "pid": 300,
+            "root": {
+                "role": "application", "name": "pikko-browser", "states": [],
+                "extents": null,
+                "children": windows.iter().map(frame).collect::<Vec<_>>()
+            }
+        }]});
+        FixtureAtspi::from_json(&json.to_string()).expect("fixture")
+    }
+
+    fn read_one_process(fixture: FixtureAtspi, windows: &[CompWindow]) -> Seen {
+        let mut tree = AtspiTree::new(fixture, windows.to_vec());
+        collect(
+            Some(&mut tree),
+            windows,
+            &NeverShow::default(),
+            &screens(),
+            &no_scope,
+            true,
+        )
+    }
+
+    fn names(s: &Seen) -> Vec<&str> {
+        s.elements.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_never_show_window_of_a_read_app_is_never_walked_whatever_its_title() {
+        // A private window whose title holds no never-show word, drawn by
+        // the same process as an ordinary window: never-show by its app id
+        // alone. Its accessibility window must not be walked, under the
+        // ordinary window's app or any other.
+        let ordinary = win(
+            1,
+            300,
+            BROWSER,
+            "Recipes – Plutos Browser",
+            r(100.0, 50.0, 480.0, 360.0),
+            1,
+            1,
+        );
+        let private = win(
+            2,
+            300,
+            BROWSER_PRIVATE,
+            "Recipes",
+            r(700.0, 100.0, 400.0, 300.0),
+            0,
+            0,
+        );
+        let fixture = one_process(&[
+            ("Recipes – Plutos Browser", (480.0, 360.0)),
+            ("Recipes", (400.0, 300.0)),
+        ]);
+        let s = read_one_process(fixture, &[private.clone(), ordinary]);
+        assert!(
+            names(&s).contains(&"Recipes – Plutos Browser button"),
+            "the ordinary window is read: {:?}",
+            names(&s)
+        );
+        assert!(
+            !names(&s).contains(&"Recipes button"),
+            "the private window's button was read: {:?}",
+            s.elements
+        );
+        assert!(
+            s.elements.iter().all(|e| e.window_title != "Recipes"),
+            "{:?}",
+            s.elements
+        );
+        let hidden: Vec<&Element> = s
+            .elements
+            .iter()
+            .filter(|e| e.app_bundle == BROWSER_PRIVATE)
+            .collect();
+        assert_eq!(hidden.len(), 1, "{:?}", s.elements);
+        assert_eq!(hidden[0].id, window_id(300, 2));
+        assert_eq!(hidden[0].frame, private.rect);
+        // Nothing inside the private window's rectangle but that one.
+        let inside: Vec<&Element> = s
+            .elements
+            .iter()
+            .filter(|e| inside(&private.rect, &e.frame))
+            .collect();
+        assert_eq!(inside.len(), 1, "{inside:?}");
+    }
+
+    #[test]
+    fn an_accessibility_window_no_readable_window_is_drawn_as_is_not_walked() {
+        // The app's second accessibility window fits no compositor window
+        // of its own: it isn't read.
+        let ordinary = win(
+            1,
+            300,
+            BROWSER,
+            "Recipes – Plutos Browser",
+            r(100.0, 50.0, 480.0, 360.0),
+            0,
+            1,
+        );
+        let fixture = one_process(&[
+            ("Recipes – Plutos Browser", (480.0, 360.0)),
+            ("Elsewhere", (200.0, 100.0)),
+        ]);
+        let s = read_one_process(fixture, &[ordinary]);
+        assert!(names(&s).contains(&"Recipes – Plutos Browser button"));
+        assert!(!names(&s).contains(&"Elsewhere button"), "{:?}", s.elements);
+    }
+
+    #[test]
+    fn element_ids_count_every_accessibility_window_of_the_app() {
+        // The ordinary window is the app's second accessibility window: its
+        // elements keep their place among all of them, read or not, so an
+        // id doesn't change when another window opens or closes.
+        let private = win(
+            2,
+            300,
+            BROWSER_PRIVATE,
+            "Recipes",
+            r(700.0, 100.0, 400.0, 300.0),
+            0,
+            0,
+        );
+        let ordinary = win(
+            1,
+            300,
+            BROWSER,
+            "Recipes – Plutos Browser",
+            r(100.0, 50.0, 480.0, 360.0),
+            1,
+            1,
+        );
+        let fixture = one_process(&[
+            ("Recipes", (400.0, 300.0)),
+            ("Recipes – Plutos Browser", (480.0, 360.0)),
+        ]);
+        let s = read_one_process(fixture, &[private, ordinary]);
+        let button = s
+            .elements
+            .iter()
+            .find(|e| e.name == "Recipes – Plutos Browser button")
+            .expect("the ordinary window's button");
+        assert_eq!(button.id, element_id(300, &[1, 0]));
+    }
+
+    #[test]
+    fn two_windows_drawn_as_one_accessibility_window_are_both_hidden_whole() {
+        // Two windows of the app at the same place, one accessibility
+        // window that fits both: it can't be told which it is, so neither
+        // is read.
+        let a = win(
+            1,
+            300,
+            BROWSER,
+            "Recipes – Plutos Browser",
+            r(100.0, 50.0, 480.0, 360.0),
+            0,
+            1,
+        );
+        let b = win(
+            2,
+            300,
+            BROWSER,
+            "Recipes – Plutos Browser",
+            r(100.0, 50.0, 480.0, 360.0),
+            1,
+            0,
+        );
+        let fixture = one_process(&[("Recipes – Plutos Browser", (480.0, 360.0))]);
+        let s = read_one_process(fixture, &[a, b]);
+        assert!(
+            !names(&s).contains(&"Recipes – Plutos Browser button"),
+            "{:?}",
+            s.elements
+        );
+        for id in [window_id(300, 1), window_id(300, 2)] {
+            assert!(s.elements.iter().any(|e| e.id == id && e.secure), "{id:?}");
+        }
     }
 }

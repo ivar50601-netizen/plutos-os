@@ -11,6 +11,8 @@ const VERIFIED_KEY: &str = "flathub::verification::verified";
 struct Comp {
     desktop: bool,
     id: String,
+    /// The app id inside `<bundle type="flatpak">app/ID/arch/branch</bundle>`.
+    bundle_id: Option<String>,
     pkgname: String,
     name: String,
     summary: String,
@@ -25,14 +27,14 @@ struct Comp {
     release_seen: bool,
 }
 
-struct Frame {
-    name: String,
+pub(crate) struct Frame {
+    pub(crate) name: String,
     attrs: Vec<(String, String)>,
-    text: String,
+    pub(crate) text: String,
 }
 
 impl Frame {
-    fn attr(&self, k: &str) -> Option<&str> {
+    pub(crate) fn attr(&self, k: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(n, _)| n == k)
@@ -40,7 +42,7 @@ impl Frame {
     }
 }
 
-fn frame_of(e: &BytesStart) -> Frame {
+pub(crate) fn frame_of(e: &BytesStart) -> Frame {
     let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
     let mut attrs = Vec::new();
     for a in e.attributes().flatten() {
@@ -68,7 +70,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn parse_date(s: &str) -> Option<i64> {
+pub(crate) fn parse_date(s: &str) -> Option<i64> {
     let day = s.get(..10)?;
     let mut it = day.split('-');
     let (y, m, d): (i64, i64, i64) = (
@@ -91,7 +93,7 @@ fn safe_file_name(s: &str) -> bool {
         && !s.chars().any(char::is_control)
 }
 
-fn has_lang(f: &Frame) -> bool {
+pub(crate) fn has_lang(f: &Frame) -> bool {
     f.attr("xml:lang").is_some() || f.attr("lang").is_some()
 }
 
@@ -100,6 +102,12 @@ fn finish_leaf(c: &mut Comp, path: &[String], f: &Frame) {
     let p: Vec<&str> = path.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["id"] if c.id.is_empty() => c.id = text.to_string(),
+        ["bundle"] if f.attr("type") == Some("flatpak") && c.bundle_id.is_none() => {
+            c.bundle_id = text
+                .strip_prefix("app/")
+                .and_then(|r| r.split('/').next())
+                .map(str::to_string);
+        }
         ["pkgname"] if c.pkgname.is_empty() => c.pkgname = text.to_string(),
         ["name"] if !has_lang(f) && c.name.is_empty() => c.name = text.to_string(),
         ["summary"] if !has_lang(f) && c.summary.is_empty() => c.summary = text.to_string(),
@@ -148,7 +156,12 @@ fn build(c: Comp, icon_dir: &Path, source: Source) -> Option<AppEntry> {
         return None;
     }
     let raw_id = match source {
-        Source::Flatpak => c.id.trim().trim_end_matches(".desktop").to_string(),
+        // The component id may end in ".desktop" where the app's own id doesn't,
+        // and some app ids really do end in it: the bundle says which.
+        Source::Flatpak => c
+            .bundle_id
+            .clone()
+            .unwrap_or_else(|| c.id.trim().trim_end_matches(".desktop").to_string()),
         Source::Apt | Source::Snap => {
             if c.pkgname.is_empty() {
                 c.id.clone()
@@ -180,7 +193,7 @@ fn build(c: Comp, icon_dir: &Path, source: Source) -> Option<AppEntry> {
     Some(e)
 }
 
-fn resolve_ref(r: &[u8]) -> Option<String> {
+pub(crate) fn resolve_ref(r: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(r).ok()?;
     match s {
         "lt" => Some("<".into()),

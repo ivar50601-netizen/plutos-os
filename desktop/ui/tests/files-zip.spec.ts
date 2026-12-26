@@ -61,6 +61,7 @@ const entry = (token: string, name: string, is_dir = false): Entry => ({
   is_dir,
   hidden: false,
   link_outside: false,
+  items: null,
 });
 
 const running: JobView = { job: 1, state: "running", title: "Extracting Goa trip.zip", files: 42, of: 120, percent: 35 };

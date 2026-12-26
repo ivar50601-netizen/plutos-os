@@ -181,12 +181,23 @@ impl Platform {
     // --------------------------------------------------------- messages
 
     /// A plain-words explanation for when a helper program isn't installed.
+    /// On Linux it names the Ubuntu package to install: the .deb only
+    /// recommends these, so they can be missing.
     pub fn missing_tool_hint(&self, tool: &str) -> Option<&'static str> {
         match (self, tool) {
             (Platform::Mac, "brightness") => Some(
                 "I can't change brightness on this Mac yet. Install the helper with: brew install brightness",
             ),
-            (_, "gsettings") => Some("I can't change the text size on this computer."),
+            (Platform::Linux, "brightnessctl") => Some(
+                "I can't change brightness on this computer yet. Install the helper with: sudo apt install brightnessctl",
+            ),
+            (Platform::Linux, "wpctl") => Some(
+                "I can't change the volume on this computer yet. Install the helper with: sudo apt install wireplumber",
+            ),
+            (Platform::Linux, "gsettings") => Some(
+                "I can't change the text size on this computer yet. Install the helper with: sudo apt install libglib2.0-bin",
+            ),
+            (Platform::Mac, "gsettings") => Some("I can't change the text size on this computer."),
             _ => None,
         }
     }

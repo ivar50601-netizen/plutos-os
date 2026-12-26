@@ -16,7 +16,8 @@
 //! Both outlines have a budget from [`Shape`] (`max_lines`, default 400;
 //! `max_children`, default 40), so a 2,000-item list can't flood the model.
 //! What is left out is counted on an elision line that starts with `…`,
-//! never like a node line.
+//! never like a node line; [`outline_children`] reads on from one, so
+//! every child of a long list can be reached.
 //!
 //! Names, values and raw roles are app text. Each goes through `one_line`
 //! (control characters and line separators become spaces), is cut at 80
@@ -245,6 +246,16 @@ impl Budget {
             self.over += count;
         }
     }
+
+    /// The compact outline's lines, with `… <n> more not shown` when the
+    /// budget ran out.
+    fn finish(mut self) -> String {
+        if self.over > 0 {
+            let over = self.over;
+            self.lines.push(format!("… {over} more not shown"));
+        }
+        self.lines.join("\n")
+    }
 }
 
 /// The per-parent cap of a flat (diff) outline, walked in pre-order. Lines
@@ -366,14 +377,127 @@ pub fn compact_outline(m: &Mirror, shape: &Shape, refs: &Refs) -> String {
 /// "Item 150" is named by "Select Item 150", "Item 15" isn't.
 pub fn compact_outline_finding(m: &Mirror, shape: &Shape, refs: &Refs, find: &[String]) -> String {
     let t = m.tree();
+    let mut out = Budget::new(cap(shape.max_lines));
+    walk_outline(
+        m,
+        shape,
+        refs,
+        find,
+        vec![Item::Node(t.root, 0)],
+        HashSet::new(),
+        &mut out,
+    );
+    out.finish()
+}
+
+/// What [`outline_children`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildrenRead {
+    /// The outline lines: an elision line for the children before `from`,
+    /// then each child read with what is under it (shaped as the compact
+    /// outline, at the indent of the parent's children), then one for those
+    /// after.
+    pub text: String,
+    /// How many children the parent has (those the outline would show).
+    pub total: usize,
+    /// How many of them were read.
+    pub read: usize,
+    /// "rows" under a list, table, grid or tree, else "items": the word the
+    /// elision lines use.
+    pub word: &'static str,
+}
+
+/// Children `from` to `from + len - 1` (counted from 0, in the outline's
+/// order) of `parent`, as compact outline lines: how the model reads what a
+/// `… <n> more rows in [#id]` line left out. Every other
+/// rule of the compact outline holds: `max_lines`, `max_children` for what
+/// is under each child, and nothing of, or under, a hidden node. A hidden
+/// parent, one under a hidden node, one left out by `viewport_only` and one
+/// that isn't in the tree are `None`.
+pub fn outline_children(
+    m: &Mirror,
+    shape: &Shape,
+    refs: &Refs,
+    parent: u64,
+    from: usize,
+    len: usize,
+) -> Option<ChildrenRead> {
+    let t = m.tree();
+    let shown = |n: &Node| !(shape.viewport_only && n.states.contains(States::OFFSCREEN));
+    let parents: HashMap<u64, Option<u64>> =
+        t.walk().into_iter().map(|(id, p, _)| (id, p)).collect();
+    parents.get(&parent)?;
+    // The parent, and each node above it, as the outline would meet them.
+    let mut at = Some(parent);
+    while let Some(a) = at {
+        let n = t.nodes.get(&a)?;
+        if n.states.contains(States::HIDDEN) || !shown(n) {
+            return None;
+        }
+        at = parents.get(&a).copied().flatten();
+    }
+    let n = t.nodes.get(&parent)?;
+    let kids: Vec<u64> = n
+        .children
+        .iter()
+        .copied()
+        .filter(|c| t.nodes.get(c).is_some_and(&shown))
+        .collect();
+    let total = kids.len();
+    let from = from.min(total);
+    let end = from.saturating_add(len).min(total);
+    let word = if lists_rows(n) { "rows" } else { "items" };
+    let more = |count: usize| Item::More {
+        parent,
+        count,
+        depth: 0,
+        word,
+    };
+    let mut start = Vec::new();
+    if from > 0 {
+        start.push(more(from));
+    }
+    start.extend(kids[from..end].iter().map(|&c| Item::Node(c, 0)));
+    if end < total {
+        start.push(more(total - end));
+    }
+    start.reverse();
+    let mut out = Budget::new(cap(shape.max_lines));
+    // The parent is never walked into again from below.
+    walk_outline(
+        m,
+        shape,
+        refs,
+        &[],
+        start,
+        HashSet::from([parent]),
+        &mut out,
+    );
+    Some(ChildrenRead {
+        text: out.finish(),
+        total,
+        read: end - from,
+        word,
+    })
+}
+
+/// The compact outline's walk, from `stack` (popped from the end), into
+/// `out`. `seen` holds nodes never to print.
+fn walk_outline(
+    m: &Mirror,
+    shape: &Shape,
+    refs: &Refs,
+    find: &[String],
+    mut stack: Vec<Item>,
+    mut seen: HashSet<u64>,
+    out: &mut Budget,
+) {
+    let t = m.tree();
     let near = holders(m, &[], true);
     let found = holders(m, find, false);
     let shown = |n: &Node| !(shape.viewport_only && n.states.contains(States::OFFSCREEN));
     let max_children = cap(shape.max_children);
     let focus_window = focused_child_of_root(m);
-    let mut out = Budget::new(cap(shape.max_lines));
-    let mut seen: HashSet<u64> = HashSet::new();
-    let mut stack: Vec<Item> = vec![Item::Node(t.root, 0)];
     while let Some(item) = stack.pop() {
         let (id, depth) = match item {
             Item::Node(id, depth) => (id, depth),
@@ -472,11 +596,6 @@ pub fn compact_outline_finding(m: &Mirror, shape: &Shape, refs: &Refs, find: &[S
         }
         stack.extend(kids.iter().rev().map(|&c| Item::Node(c, child_depth)));
     }
-    if out.over > 0 {
-        let over = out.over;
-        out.lines.push(format!("… {over} more not shown"));
-    }
-    out.lines.join("\n")
 }
 
 /// The nodes that are, or are above, the focus or a selected node (with

@@ -2,7 +2,7 @@
 //! nodes, for apps without a PAP provider of their own.
 //!
 //! The bridge decides nothing about what may be seen on its own: it reads
-//! through the same plan (`read_plan`) and walker (`walk::read_app`) as the
+//! through the same plan (`read_plan`) and walker (`walk::read_roots`) as the
 //! screenshot loop, so a window is hidden whole in exactly the cases
 //! `elements::collect` hides it (never-show, unmatched, not read
 //! completely). Only then does it turn what that read saw into nodes; it
@@ -98,11 +98,11 @@ use crate::pikko::atspi::{
     AtspiRead, AtspiTree, Drawn, NodeRef, Raw, is_document_role, is_secure, word_role,
 };
 use crate::pikko::atspi_roles::translate_role_with_states;
-use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
-use crate::pikko::windows::{CompWindow, to_listed};
-use crate::walk::{
-    AppCtx, Budget, ListedWindow, Tree, UNANSWERED_NAME, close, hide_unread_windows, read_app,
+use crate::pikko::read_plan::{
+    MAX_DEPTH, NODE_BUDGET, READ_TIME, paired_roots, plan, private, window_root,
 };
+use crate::pikko::windows::{CompWindow, to_listed};
+use crate::walk::{AppCtx, Budget, ListedWindow, UNANSWERED_NAME, hide_unread_windows, read_roots};
 
 /// One look at what the bridge reads (Task 29): what the model would read
 /// of it (the windows, the focus and the focused window, as agentd's
@@ -493,7 +493,7 @@ impl<'a> BridgeCtx<'a> {
     }
 
     /// The rights decided for `site`: none unless told.
-    fn site_rights(&self, site: &Site) -> u8 {
+    pub(super) fn site_rights(&self, site: &Site) -> u8 {
         if self.never_show.hides_site(site.as_str()) {
             return 0;
         }
@@ -658,7 +658,10 @@ pub fn bridge_windows<R: AtspiRead>(
             };
             let pid = plan.apps[ai].pid.unwrap_or(first.pid);
             match &plan.roots[ai] {
-                Some(roots) => answers.extend(bridge_app(tree, roots, pid, &theirs, ids, cx)),
+                Some(roots) => {
+                    let never_shown = plan.private_of(pid);
+                    answers.extend(bridge_app(tree, roots, pid, &theirs, &never_shown, ids, cx))
+                }
                 None => {
                     crate::walk::explain(|| format!("app {ai}: its roots weren't read"));
                     answers.extend(theirs.iter().map(|w| (w.id, hidden(Hidden::Unread))))
@@ -690,14 +693,18 @@ pub fn bridge_windows<R: AtspiRead>(
 /// Reads the on-screen windows of one app (front to back), whose top-level
 /// children are `roots` and whose process is `pid` (as `collect` takes it:
 /// the app's, else its first window's). The walker reads the app as the
-/// screenshot loop does; a window it didn't account for completely is
-/// hidden whole, and so is one whose accessibility window can't be told
+/// screenshot loop does, only the accessibility windows paired with one of
+/// `windows` (`read_plan::paired_roots`; `never_shown` are the never-show
+/// windows of the same process); a window it didn't account for completely
+/// is hidden whole, and so is one whose accessibility window can't be told
 /// apart from another's.
+#[allow(clippy::too_many_arguments)]
 pub fn bridge_app<R: AtspiRead>(
     tree: &mut AtspiTree<R>,
     roots: &[NodeRef],
     pid: i32,
     windows: &[&CompWindow],
+    never_shown: &[&CompWindow],
     ids: &mut IdAlloc,
     cx: &mut BridgeCtx,
 ) -> Vec<(u32, BridgeRead)> {
@@ -712,7 +719,9 @@ pub fn bridge_app<R: AtspiRead>(
         max_depth: MAX_DEPTH,
         list: true,
     };
-    let read = read_app(tree, roots, &ctx, &mut cx.budget);
+    let paired = paired_roots(tree, roots, windows, never_shown);
+    let walked: Vec<(usize, &NodeRef)> = paired.iter().map(|(i, r)| (*i, r)).collect();
+    let read = read_roots(tree, &walked, &ctx, &mut cx.budget);
     let listed: Vec<ListedWindow> = windows.iter().map(|w| to_listed(w, "")).collect();
     let refs: Vec<&ListedWindow> = listed.iter().collect();
     let unread = hide_unread_windows(&refs, &read.surfaces, &[]);
@@ -724,7 +733,7 @@ pub fn bridge_app<R: AtspiRead>(
             if is_unread(w) {
                 None
             } else {
-                window_root(tree, roots, w)
+                window_root(tree, roots, w).filter(|r| paired.iter().any(|(_, p)| p == r))
             }
         })
         .collect();
@@ -775,44 +784,6 @@ pub fn bridge_app<R: AtspiRead>(
             (w.id, answer)
         })
         .collect()
-}
-
-/// The one root of `roots` that is the accessibility window drawn as `win`:
-/// a window or dialog whose screen frame is `win`'s within `FRAME_SLACK`.
-/// When the compositor says which object `win` is (GTK tells it, Task 41),
-/// that root and no other; else, if several fit, the one titled as `win`
-/// is. None if there is none or more than one.
-fn window_root<R: AtspiRead>(
-    tree: &mut AtspiTree<R>,
-    roots: &[NodeRef],
-    win: &CompWindow,
-) -> Option<NodeRef> {
-    let fits_win = |tree: &mut AtspiTree<R>, r: &NodeRef| {
-        tree.read(r).is_some_and(|(info, _)| {
-            matches!(info.role.as_str(), "AXWindow" | "AXSheet")
-                && info.frame.is_some_and(|f| close(&f, &win.rect))
-        })
-    };
-    if let Some(own) = tree.window_ref(win.id).cloned() {
-        return (roots.contains(&own) && fits_win(tree, &own)).then_some(own);
-    }
-    let mut fits: Vec<&NodeRef> = Vec::new();
-    for r in roots {
-        let Some((info, _)) = tree.read(r) else {
-            continue;
-        };
-        let window = matches!(info.role.as_str(), "AXWindow" | "AXSheet");
-        if window && info.frame.is_some_and(|f| close(&f, &win.rect)) {
-            fits.push(r);
-        }
-    }
-    if fits.len() > 1 {
-        fits.retain(|r| tree.cached(r).is_some_and(|raw| raw.name == win.title));
-    }
-    match fits.as_slice() {
-        [one] => Some((*one).clone()),
-        _ => None,
-    }
 }
 
 /// Turns what this read saw under `root` into nodes, breadth first, within
@@ -1256,7 +1227,7 @@ const SITE_SEE_TEXT: u8 = 2;
 /// node `n`: a name that is the title or holds it (a title of four or more
 /// letters), and any name, description or value that holds the host. The
 /// closed page itself has none to take.
-fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
+pub(super) fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
     let title = title.trim();
     let shows = |s: &str| {
         let lower = s.to_lowercase();
@@ -1740,7 +1711,7 @@ fn doc_name(name: &str, site: &Site) -> String {
 /// open page it starts with (`open`: each host as shown and as the network
 /// writes it), else nothing; a name or description that looks like one, or
 /// holds an open page's host and more, goes.
-fn chrome_address(n: &mut Node, open: &[(String, String)]) {
+pub(super) fn chrome_address(n: &mut Node, open: &[(String, String)]) {
     let bare = |s: &str| {
         let lower = s.trim().to_lowercase();
         let lower = lower

@@ -94,6 +94,13 @@ test("no apps open: only the background, and a note", async ({ page }) => {
   await expect(page.locator("tbody tr")).toHaveCount(1);
 });
 
+test("golden monitor", async ({ page }) => {
+  await open(page);
+  await page.getByRole("table").waitFor();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveScreenshot("monitor.png");
+});
+
 test("no serious accessibility problems", async ({ page }) => {
   await open(page);
   await page.getByRole("table").waitFor();

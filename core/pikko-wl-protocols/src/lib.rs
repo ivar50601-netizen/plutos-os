@@ -247,6 +247,10 @@ mod tests {
                 node_hi: 0,
                 node_lo: 0,
             },
+            S::Sites {
+                chunk: vec![],
+                flags: 3,
+            },
         ];
         let names: Vec<&str> = all
             .iter()
@@ -254,9 +258,25 @@ mod tests {
                 S::Observed { .. } => "observed",
                 S::Invoke { .. } => "invoke",
                 S::TeachAnchor { .. } => "teach_anchor",
+                S::Sites { .. } => "sites",
             })
             .collect();
-        assert_eq!(names, ["observed", "invoke", "teach_anchor"]);
+        assert_eq!(names, ["observed", "invoke", "teach_anchor", "sites"]);
+    }
+
+    /// Version 2 (Task 45h) adds only at the end: the scene's `sites`
+    /// event and the admin's `set_sites` request, both since 2, and the
+    /// admin's flags for it.
+    #[test]
+    fn plutos_agent_version_2_adds_the_sites() {
+        use super::plutos_agent::client::plutos_agent_admin_v1 as a;
+        use super::plutos_agent::client::plutos_agent_scene_v1 as s;
+        assert_eq!(s::EVT_SITES_OPCODE, 3);
+        assert_eq!(s::EVT_SITES_SINCE, 2);
+        assert_eq!(a::REQ_SET_SITES_OPCODE, 3);
+        assert_eq!(a::REQ_SET_SITES_SINCE, 2);
+        assert_eq!(a::SitesFlags::First.bits(), 1);
+        assert_eq!(a::SitesFlags::Last.bits(), 2);
     }
 
     /// The consumer's events in the protocol's order: the compositor and the

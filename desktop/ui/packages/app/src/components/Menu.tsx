@@ -17,6 +17,8 @@ export interface MenuItem {
   separatorBefore?: boolean;
   /** The item's key for the agent (PAP), while the menu is open. */
   papKey?: string;
+  /** One of several choices (true: the one in use now), said as a radio item. */
+  checked?: boolean;
   onSelect(): void;
 }
 
@@ -79,7 +81,8 @@ export function Menu({ id, label, items, start, leaving, onClose }: Props) {
       {item.separatorBefore && i > 0 && <div class="menu-sep" role="separator" />}
       <button
         type="button"
-        role="menuitem"
+        role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={item.checked}
         class="menu-item"
         tabIndex={-1}
         aria-keyshortcuts={item.keys}

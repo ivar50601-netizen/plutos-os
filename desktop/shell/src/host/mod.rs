@@ -3167,6 +3167,8 @@ impl Host {
             let running = rights.running();
             if self.menubar.borrow_mut().set_session(running) {
                 self.menubar_changed();
+                // The card says whether it reads for a job.
+                self.reading_changed();
             }
         }
         // The looking dot: what the screen session reads (Task 25).
@@ -3178,15 +3180,15 @@ impl Host {
                         .map(|a| (a.app_id.as_str(), a.name.as_str(), a.site.as_deref())),
                     &never_show,
                 );
-                self.set_reading(list);
+                self.set_agentd_reading(list);
             }
             AgentSignal::Event(Response::Session(view))
                 if crate::services::pap_rights::ended(view.phase) =>
             {
-                self.set_reading(Vec::new());
+                self.set_agentd_reading(Vec::new());
             }
             AgentSignal::Up(_) | AgentSignal::Down | AgentSignal::TooOld => {
-                self.set_reading(Vec::new());
+                self.set_agentd_reading(Vec::new());
             }
             AgentSignal::Event(_) => {}
         }
@@ -4505,7 +4507,11 @@ impl Host {
                     WlEvent::Idle(idled) => idle::on_wayland(idled),
                     WlEvent::Idled { id } => sleep_timer::on_idled(id),
                     WlEvent::Resumed { id } => sleep_timer::on_resumed(id),
-                    WlEvent::Disconnected => break,
+                    WlEvent::PapReading(reading) => host.set_compositor_reading(Some(reading)),
+                    WlEvent::Disconnected => {
+                        host.set_compositor_reading(None);
+                        break;
+                    }
                 }
             }
             if let Some(host) = host.upgrade() {
@@ -4528,13 +4534,36 @@ impl Host {
     }
 
     /// The menu bar's looking dot lists `list` (Task 25).
-    fn set_reading(&self, list: Vec<pikko_shell_core::pap_rights::ReadingApp>) {
-        if !self.menubar.borrow_mut().set_reading(list) {
-            return;
+    /// What agentd's screen session reads (the looking dot).
+    fn set_agentd_reading(&self, list: Vec<pikko_shell_core::pap_rights::ReadingApp>) {
+        if self.menubar.borrow_mut().set_agentd_reading(list) {
+            self.reading_changed();
         }
+    }
+
+    /// What the compositor says is read (the looking dot); `None` when it
+    /// says nothing (older than admin version 3, or gone).
+    fn set_compositor_reading(
+        &self,
+        reading: Option<pikko_shell_core::pap_rights::CompositorReading>,
+    ) {
+        if self.menubar.borrow_mut().set_compositor_reading(reading) {
+            self.reading_changed();
+        }
+    }
+
+    /// The looking dot's list changed: every menu bar is told.
+    fn reading_changed(&self) {
         let reading = self.menubar.borrow().reading_event();
         self.emit_to(Surface::MenuBar, &reading);
         self.menubar_changed();
+    }
+
+    /// The names the looking dot listed, each list as shown, newest last
+    /// (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn reading_seen(&self) -> Vec<Vec<String>> {
+        self.menubar.borrow().reading_seen().to_vec()
     }
 
     /// Whether the menu bar's dot is on (test hooks).
@@ -4569,15 +4598,10 @@ impl Host {
         if let Some(rights) = rights {
             rights.stop_reading(app_id);
         }
-        let left: Vec<_> = self
-            .menubar
-            .borrow()
-            .reading()
-            .iter()
-            .filter(|a| a.app_id != app_id)
-            .cloned()
-            .collect();
-        self.set_reading(left);
+        // Gone from the list at once; the compositor and agentd confirm.
+        if self.menubar.borrow_mut().stop_listing(app_id) {
+            self.reading_changed();
+        }
         let host = self.clone();
         let req = Request::PapStopReading {
             app_id: app_id.to_owned(),

@@ -15,7 +15,7 @@ use super::helper::{
     BarState, HELPER_STOPPED, HelperError, HelperEvent, INPUT_CUT_SHORT, InputHelper,
 };
 use super::pap::ocr::{LabelCheck, LabelWords, label_words};
-use super::pap::read::{fence_from, read_window};
+use super::pap::read::{MAX_READ_CHILDREN, fence_from, read_window};
 use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
 use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS, NO_LESSON_HERE};
@@ -39,7 +39,7 @@ use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
 use pap_tree::{
     CANT_WAIT, Mirror, Refs, Risk, Role, States, UndoKind, WaitOutcome, compact_outline_finding,
-    is_element_id, outline_diff,
+    is_element_id, outline_children, outline_diff,
 };
 
 /// Picks the next on-screen action. Returns the wire tool name and its arguments.
@@ -1683,27 +1683,7 @@ impl Session {
 
     /// Secure stand-ins for the windows a picture must black out (Task 24).
     fn blackout_elements(&self) -> Vec<Element> {
-        self.text
-            .blackout
-            .iter()
-            .map(|b| Element {
-                id: super::action::ElementId(String::new()),
-                role: "AXWindow".into(),
-                name: String::new(),
-                frame: Rect {
-                    x: f64::from(b.x),
-                    y: f64::from(b.y),
-                    width: f64::from(b.w),
-                    height: f64::from(b.h),
-                },
-                secure: true,
-                enabled: false,
-                app_bundle: String::new(),
-                window_title: String::new(),
-                default_button: false,
-                default_button_unknown: false,
-            })
-            .collect()
+        blackout_elements(&self.text.blackout)
     }
 
     /// The never-show list with the apps the person said no to this
@@ -2225,6 +2205,7 @@ impl Session {
             ComputerAction::Act { .. }
                 | ComputerAction::Verb { .. }
                 | ComputerAction::ReadText { .. }
+                | ComputerAction::ReadChildren { .. }
         ) {
             return self
                 .act_by_name(deps, action, approved, step_start, converted)
@@ -2567,7 +2548,10 @@ impl Session {
         // copy before any question, so one question says all of it.
         let plan = match &verdict {
             Verdict::Allow | Verdict::AskFirst { .. }
-                if !matches!(action, ComputerAction::ReadText { .. }) =>
+                if !matches!(
+                    action,
+                    ComputerAction::ReadText { .. } | ComputerAction::ReadChildren { .. }
+                ) =>
             {
                 plan_pap(&action, &view.mirror, &view.refs, &never_show).ok()
             }
@@ -2691,6 +2675,45 @@ impl Session {
                     format!("Read {n} {unit} of {name}")
                 }
                 Err(why) => format!("Skipped: {why}"),
+            };
+            self.log(text);
+            return Ok(());
+        }
+        if let ComputerAction::ReadChildren { node, from, len } = &action {
+            // Allowed (or said yes to): read from agentd's copy, shaped as
+            // the outline the model was shown.
+            let read = view.refs.resolve(node).and_then(|id| {
+                outline_children(
+                    &view.mirror,
+                    &deps.pap.shape(),
+                    &view.refs,
+                    id,
+                    *from as usize,
+                    (*len).min(MAX_READ_CHILDREN) as usize,
+                )
+                .map(|r| (id, r))
+            });
+            let text = match read {
+                Some((id, r)) => {
+                    let name = view
+                        .mirror
+                        .node(id)
+                        .map(|n| n.name.trim())
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| node.clone(), |n| format!("\"{}\"", capped(n)));
+                    let path = path_to(&view.mirror, id);
+                    self.read_out = Some(fence_from(&r.text, site_of(&path)));
+                    let word = r.word;
+                    match r.read {
+                        0 => format!("Read none of the {} {word} in {name}", r.total),
+                        n => {
+                            let first = (*from as usize).min(r.total) + 1;
+                            let last = first + n - 1;
+                            format!("Read {word} {first} to {last} of {} in {name}", r.total)
+                        }
+                    }
+                }
+                None => format!("Skipped: {}", super::pap::read::NOT_THERE),
             };
             self.log(text);
             return Ok(());
@@ -3292,19 +3315,39 @@ fn card_target(m: &Mirror, p: &PapPlan) -> Option<CardTarget> {
     })
 }
 
+/// Secure stand-ins for the windows (or parts) `rects` a picture must black
+/// out (Task 24): `redact` always hides them.
+pub(crate) fn blackout_elements(rects: &[pap_tree::RectI]) -> Vec<Element> {
+    rects
+        .iter()
+        .map(|b| Element {
+            id: super::action::ElementId(String::new()),
+            role: "AXWindow".into(),
+            name: String::new(),
+            frame: Rect {
+                x: f64::from(b.x),
+                y: f64::from(b.y),
+                width: f64::from(b.w),
+                height: f64::from(b.h),
+            },
+            secure: true,
+            enabled: false,
+            app_bundle: String::new(),
+            window_title: String::new(),
+            default_button: false,
+            default_button_unknown: false,
+        })
+        .collect()
+}
+
 /// True when this session's rights let `app` be seen (and its text read).
 /// A browser isn't, with a gate (Task 44a): without a read, nobody knows
 /// which site its page is.
 fn may_see(deps: &SessionDeps, app: &str) -> bool {
-    use pikko_ipc::pap_rights::Rights;
-    let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
-    match rights.decision(app) {
-        super::pap::Decision::Decided(r) => {
-            r.contains(Rights::SEE | Rights::SEE_TEXT)
-                && (rights.is_open() || !pap_tree::is_browser(app))
-        }
-        super::pap::Decision::Undecided => false,
-    }
+    deps.rights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .may_show_unread(app)
 }
 
 /// A look's answer (one snapshot, kept nowhere) as a tree of its own.
@@ -3548,6 +3591,7 @@ fn describe(action: &ComputerAction, target: Option<&Element>) -> String {
         ComputerAction::Act { node, action, .. } => format!("Did {action} on {node}"),
         ComputerAction::Verb { verb, .. } => format!("Did {verb}"),
         ComputerAction::ReadText { node, .. } => format!("Read {node}"),
+        ComputerAction::ReadChildren { node, .. } => format!("Read on in {node}"),
         ComputerAction::TeachShow { marks } => {
             let n = marks.iter().map(Mark::drawn).sum::<usize>();
             format!("Showed {n} teaching marks")

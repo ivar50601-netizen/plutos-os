@@ -86,6 +86,27 @@ export function fmtDate(unix: number | null): string {
   });
 }
 
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** "December 2026": the title the host gives that month's group. */
+export function monthOf(unix: number): string {
+  const d = new Date(unix * 1000);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
 export function fmtSize(n: number): string {
   if (n < 1000) return `${n} B`;
   const units = ["KB", "MB", "GB"];

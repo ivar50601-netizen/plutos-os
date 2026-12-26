@@ -39,19 +39,25 @@ pub fn error_words(kind: LoadError) -> &'static str {
 }
 
 /// The page for `kind` at `url`: static HTML, no script (its policy allows
-/// none), no link, form or button. `url` is shown as text.
-pub fn error_page(kind: LoadError, url: &str) -> String {
+/// none), no link, form or button. `url` is shown as text. It is white, and
+/// dark in a private window, like the window around it.
+pub fn error_page(kind: LoadError, url: &str, private: bool) -> String {
+    let (scheme, ground, ink) = if private {
+        ("dark", "#12151C", "#F2F4F8")
+    } else {
+        ("light", "#FFFFFF", "#12151C")
+    };
     let title = error_title(kind);
     let words = error_words(kind);
     let url = escape(url);
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\
-<meta name=\"color-scheme\" content=\"dark light\">\
+<meta name=\"color-scheme\" content=\"{scheme}\">\
 <title>{title}</title>\
 <style>\
-:root{{color-scheme:dark light;font-family:Inter,sans-serif;}}\
-body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:Canvas;color:CanvasText;}}\
+:root{{color-scheme:{scheme};font-family:Inter,sans-serif;}}\
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:{ground};color:{ink};}}\
 main{{max-width:34rem;padding:2rem;}}\
 h1{{font-size:1.25rem;font-weight:600;margin:0 0 .75rem;}}\
 p{{font-size:.875rem;line-height:1.43;margin:0 0 .5rem;}}\
@@ -95,7 +101,7 @@ mod tests {
 
     #[test]
     fn tls_error_has_no_continue() {
-        let page = error_page(LoadError::Tls, "https://self-signed.example/");
+        let page = error_page(LoadError::Tls, "https://self-signed.example/", false);
         assert!(page.contains(
             "This site's security certificate isn't valid, so Plutos Browser won't open it."
         ));
@@ -109,7 +115,7 @@ mod tests {
 
     #[test]
     fn refused_says_why() {
-        let page = error_page(LoadError::Refused, "");
+        let page = error_page(LoadError::Refused, "", true);
         assert!(page.contains("This computer can't run web pages safely."));
         let lower = page.to_ascii_lowercase();
         for c in CONTROLS {
@@ -122,6 +128,7 @@ mod tests {
         let page = error_page(
             LoadError::Tls,
             "https://x.example/\"><script>alert(1)</script><a href=x>",
+            false,
         );
         let lower = page.to_ascii_lowercase();
         assert!(!lower.contains("<script"), "{page}");

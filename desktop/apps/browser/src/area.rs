@@ -119,6 +119,16 @@ impl PageArea {
         self.overlay.queue_resize();
     }
 
+    /// The tab shown has no page yet: its view stays where it is but isn't
+    /// seen and takes no pointer, so the chrome's new tab page under it does.
+    /// It is never unmapped: what reads the view's place still finds it.
+    pub fn set_blank(&self, blank: bool) {
+        if let Some(v) = &self.inner.borrow().view {
+            v.set_opacity(if blank { 0.0 } else { 1.0 });
+            v.set_can_target(!blank);
+        }
+    }
+
     /// The view in the page area now.
     pub fn shown(&self) -> Option<gtk4::Widget> {
         self.inner.borrow().view.clone()

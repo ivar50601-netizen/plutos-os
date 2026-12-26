@@ -29,6 +29,7 @@ cc pap_popup_mask 15
 cc pap_protocol 55
 cc pap_qt 60
 cc pap_rights 15
+cc pap_rotated 10
 cc pap_shell 25
 cc pause_latch 5
 cc perform 5

@@ -169,8 +169,12 @@ function MenuBar() {
   const [privacyHidden, setPrivacyHidden] = useState<string[]>([]);
   /** The phones connected through the phone link now (names; none, no dot). */
   const [phones, setPhones] = useState<string[]>([]);
-  /** The apps Plutos's screen session reads now (the looking dot's card). */
+  /** The apps being read now (the looking dot's card): those the compositor
+   * says are read, and what else Plutos's screen session reads; whether
+   * there are more than it names, and whether a job reads them. */
   const [reading, setReading] = useState<PapReadingView[]>([]);
+  const [readingMore, setReadingMore] = useState(false);
+  const [readingJob, setReadingJob] = useState(false);
   const [layouts, setLayouts] = useState<KeyboardLayoutView>(NO_LAYOUTS);
   /** The host's Switch user item (null: hidden, fewer than two people). */
   const [switchLabel, setSwitchLabel] = useState<string | null>(null);
@@ -197,7 +201,11 @@ function MenuBar() {
       on("present", setPresent),
       on("keyboard_layout", setLayouts),
       on("phone", (d) => setPhones(d.names)),
-      on("pap_reading", (d) => setReading(d.apps)),
+      on("pap_reading", (d) => {
+        setReading(d.apps);
+        setReadingMore(d.more === true);
+        setReadingJob(d.job === true);
+      }),
       on("privacy", (d) => {
         setPrivacy({ camera: d.camera, microphone: d.microphone });
         setPrivacyHidden(d.never_show ?? []);
@@ -737,7 +745,7 @@ function MenuBar() {
             <MenuButton
               class="looking-button"
               data-part="looking"
-              aria-label={`Plutos is reading ${reading.map(readingName).join(", ")}`}
+              aria-label={`Plutos is reading ${reading.map(readingName).join(", ")}${readingMore ? " and other apps" : ""}`}
               title="Plutos is reading your apps"
               aria-haspopup="dialog"
               aria-expanded={popup?.kind === "reading" ? "true" : "false"}
@@ -850,7 +858,7 @@ function MenuBar() {
           ) : shown.kind === "privacy" ? (
             <PrivacyCard which={shown.which} apps={privacy[shown.which]} hidden={privacyHidden} onClose={close} />
           ) : shown.kind === "reading" ? (
-            <ReadingCard apps={reading} onStop={(a) => void stopReading(a)} onClose={close} />
+            <ReadingCard apps={reading} more={readingMore} job={readingJob} onStop={(a) => void stopReading(a)} onClose={close} />
           ) : shown.kind === "jobs" ? (
             <Menu
               id={JOBS_MENU_ID}
@@ -1022,11 +1030,24 @@ function readingName(a: PapReadingView): string {
   return a.site ? `${a.name}, ${a.site}` : a.name;
 }
 
-/** The looking dot's card: the apps Plutos's screen session reads now, as
- * text nodes, each with "Stop reading <App>" (for the rest of this job;
- * nothing is saved), and the site a browser shows (Task 44a). It goes by
- * itself when nothing is read any more. */
-function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop(app: PapReadingView): void; onClose(): void }) {
+/** The looking dot's card: the apps being read now (by a job, or by
+ * something else such as a local dump), as text nodes, each with "Stop
+ * reading <App>" (for the rest of this job; nothing is saved), the site a
+ * browser shows (Task 44a), and "And other apps" when more are read than
+ * it names. It goes by itself when nothing is read any more. */
+function ReadingCard({
+  apps,
+  more,
+  job,
+  onStop,
+  onClose,
+}: {
+  apps: PapReadingView[];
+  more: boolean;
+  job: boolean;
+  onStop(app: PapReadingView): void;
+  onClose(): void;
+}) {
   const done = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => done.current?.focus(), []);
   const onKeyDown = (e: KeyboardEvent) => {
@@ -1041,7 +1062,10 @@ function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop
         <span class="looking" aria-hidden="true" />
         Plutos is reading
       </p>
-      <p class="privacy-by">{apps.length === 1 ? "This app, for this job" : "These apps, for this job"}</p>
+      <p class="privacy-by">
+        {apps.length === 1 && !more ? "This app" : "These apps"}
+        {job ? ", for this job" : ", right now"}
+      </p>
       <ul class="privacy-apps reading-apps" aria-label="Apps">
         {apps.map((a) => (
           <li key={a.app_id}>
@@ -1056,6 +1080,7 @@ function ReadingCard({ apps, onStop, onClose }: { apps: PapReadingView[]; onStop
           </li>
         ))}
       </ul>
+      {more ? <p class="privacy-by reading-more">And other apps</p> : null}
       <button type="button" class="about-done" ref={done} onClick={onClose}>
         Done
       </button>

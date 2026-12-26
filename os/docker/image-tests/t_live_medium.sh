@@ -9,6 +9,9 @@
 #   initrd_never_scans_other_disks     casper.conf in the initrd sets LIVEMEDIA_TIMEOUT past casper's 60 s
 #                                      wait, so casper only looks at live-media= (the stick), never at
 #                                      the computer's disks
+#   initrd_keeps_the_live_user         casper.conf in the initrd sets FLAVOUR, so casper keeps the
+#                                      live user and host name pikko although the medium's
+#                                      /.disk/info says "Plutos OS" (casper takes its first word)
 #   rootfs_has_the_live_files          the built rootfs carries the rule, the hook and the conf
 # (Boot lines carrying live-media=, systemd.swap=0 and noresume: t_size.sh.)
 #   t_live_medium.sh --files-only      just the first check (runs anywhere, needs no build)
@@ -103,7 +106,7 @@ unpack_initrd() { # INITRD DIR
 initrd_checks() {
   local iso d="$IMG_WORK/live-initrd" ord s p offenders="" v
   iso="$(iso_path)"
-  [ -s "$iso" ] || { bad initrd_runs_no_swapon "no ISO at $iso"; bad initrd_never_scans_other_disks "no ISO"; return; }
+  [ -s "$iso" ] || { bad initrd_runs_no_swapon "no ISO at $iso"; bad initrd_never_scans_other_disks "no ISO"; bad initrd_keeps_the_live_user "no ISO"; return; }
   osirrox -indev "$iso" -extract /casper/initrd "$IMG_WORK/live-initrd.img" >/dev/null 2>&1 || { bad initrd_runs_no_swapon "cannot read the initrd"; return; }
   unpack_initrd "$IMG_WORK/live-initrd.img" "$d" || { bad initrd_runs_no_swapon "cannot unpack the initrd"; return; }
   rm -f "$IMG_WORK/live-initrd.img"
@@ -135,6 +138,18 @@ initrd_checks() {
     v="$(sh -c ". '$d/etc/casper.conf' >/dev/null 2>&1; echo \"\${LIVEMEDIA_TIMEOUT:-}\"")"
     if [ -n "$v" ] && [ "$v" -ge 60 ] 2>/dev/null; then ok initrd_never_scans_other_disks "LIVEMEDIA_TIMEOUT=$v"
     else bad initrd_never_scans_other_disks "etc/casper.conf in the initrd sets LIVEMEDIA_TIMEOUT='$v' (need >= 60)"; fi
+  fi
+
+  # casper names the live user and the computer after the first word of /.disk/info, unless
+  # casper.conf sets FLAVOUR. The medium says "Plutos OS"; the user and host stay pikko.
+  if ! grep -q 'if \[ -f /cdrom/.disk/info \] && \[ -z "\$FLAVOUR" \]' "$d/scripts/casper"; then
+    bad initrd_keeps_the_live_user "this casper no longer takes the user from /.disk/info as it did; check scripts/casper again"
+  else
+    v="$(sh -c ". '$d/etc/casper.conf' >/dev/null 2>&1; echo \"\${FLAVOUR:-}|\${USERNAME:-}|\${HOST:-}\"")"
+    case "$v" in
+      ?*'|pikko|pikko') ok initrd_keeps_the_live_user "FLAVOUR|USERNAME|HOST=$v" ;;
+      *) bad initrd_keeps_the_live_user "etc/casper.conf in the initrd gives FLAVOUR|USERNAME|HOST='$v' (want a FLAVOUR, pikko, pikko)" ;;
+    esac
   fi
   rm -rf "$d"
 }

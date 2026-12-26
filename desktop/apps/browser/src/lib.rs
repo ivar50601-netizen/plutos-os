@@ -39,6 +39,11 @@
 //! bar and the refusal screen's button all hand Firefox the address alone,
 //! started as an app unit of its own.
 //!
+//! Task 45g: the window as a PAP provider ([`pap`]): the chrome as source 0
+//! and the front tab's page, read through the page-world script
+//! ([`inject`]) only while its site is allowed ([`sites`]; a release build
+//! reads none until Task 45h).
+//!
 //! [`webapp`]: a well-known website as an app of its own
 //! (`pikko-browser --web-app github`), in one window on this same engine.
 #![allow(clippy::collapsible_if, clippy::type_complexity)]
@@ -53,6 +58,8 @@ pub mod errors;
 pub mod fill;
 pub mod filters;
 pub mod find;
+pub mod inject;
+pub mod pap;
 pub mod passwords;
 pub mod permissions;
 pub mod popover;
@@ -60,6 +67,7 @@ pub mod print;
 pub mod private;
 pub mod reader;
 pub mod restore;
+pub mod sites;
 pub mod sleep;
 pub mod tabs;
 #[cfg(feature = "test-hooks")]

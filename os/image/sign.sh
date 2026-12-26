@@ -1,5 +1,5 @@
 #!/bin/sh
-# Signs and verifies the Pikko OS image checksums with minisign (plan Task 18).
+# Signs and verifies the Plutos OS image checksums with minisign (plan Task 18).
 #   sign.sh ISO_DIR                 writes ISO_DIR/SHA256SUMS.minisig for ISO_DIR/SHA256SUMS
 #   sign.sh --verify PUBKEY ISO_DIR checks the signature, then every file listed in SHA256SUMS
 # The secret key is the repository secret PIKKO_IMAGE_SIGNING_KEY, passed in the
@@ -40,7 +40,7 @@ sign() { # DIR
     trap 'rm -f "$keyfile"' EXIT
     printf '%s\n' "$PIKKO_IMAGE_SIGNING_KEY" >"$keyfile"
     rm -f "$dir/SHA256SUMS.minisig"
-    minisign -S -s "$keyfile" -m "$dir/SHA256SUMS" -x "$dir/SHA256SUMS.minisig" -t "Pikko OS image checksums" >/dev/null ||
+    minisign -S -s "$keyfile" -m "$dir/SHA256SUMS" -x "$dir/SHA256SUMS.minisig" -t "Plutos OS image checksums" >/dev/null ||
         { echo "sign.sh: minisign could not sign (is the secret an unencrypted minisign key?)" >&2; exit 1; }
     [ -s "$dir/SHA256SUMS.minisig" ] || { echo "sign.sh: no signature was written" >&2; exit 1; }
     echo "sign.sh: wrote $dir/SHA256SUMS.minisig"

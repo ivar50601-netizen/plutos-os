@@ -21,6 +21,8 @@ import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
 import { clockWith } from "./clock-view";
 import { filesView, showDocuments, showZipLines } from "./files-view";
+import { openMusic } from "./music-view";
+import { openPhotos } from "./photos-view";
 import { calls, clearCalls, emit, emitApp, mount, mountApp, type MountOptions } from "./harness";
 
 // ---------------------------------------------------------------- fixtures
@@ -801,13 +803,13 @@ for (const [name, shown] of Object.entries(CLOCK)) {
 }
 
 // Files, a white window (board PvFiles): the drawing's list with a file
-// chosen, the sort menu, and the lines of zip files.
+// chosen, the More menu, and the lines of zip files.
 const FILES_APP = {
   "a folder as a list, a file chosen": showDocuments,
-  "the sort menu": async (page: Page) => {
+  "the More menu": async (page: Page) => {
     await showDocuments(page);
-    await page.getByRole("button", { name: "Sort", exact: true }).click();
-    await expect(page.getByRole("menu", { name: "Sort" })).toBeVisible();
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await expect(page.getByRole("menu", { name: "More" })).toBeVisible();
   },
   "a zip chosen, a job and a result": showZipLines,
 } as const;
@@ -842,8 +844,14 @@ const NOTES_APP = {
   "a note with its checklist and a summary": async (page: Page) => {
     await page.getByRole("button", { name: /^Shopping list/ }).click();
     await expect(page.getByRole("checkbox", { name: "Milk" })).toBeVisible();
-    await page.getByRole("button", { name: "Summarise" }).click();
+    await page.getByRole("button", { name: "Note actions" }).click();
+    await page.getByRole("menuitem", { name: "Summarise" }).click();
     await expect(page.getByRole("region", { name: "Summary" })).toBeVisible();
+  },
+  "a note's menu": async (page: Page) => {
+    await page.getByRole("button", { name: /^Shopping list/ }).click();
+    await page.getByRole("button", { name: "Note actions" }).click();
+    await expect(page.getByRole("menu", { name: "Note actions" })).toBeVisible();
   },
   "a recovery and the earlier version": async (page: Page) => {
     await expect(page.getByRole("status", { name: "Recovery" })).toBeVisible();
@@ -852,7 +860,8 @@ const NOTES_APP = {
   },
   "a deleted note, with Undo": async (page: Page) => {
     await page.getByRole("button", { name: /^Trip plan/ }).first().click();
-    await page.getByRole("button", { name: "Delete note" }).click();
+    await page.getByRole("button", { name: "Note actions" }).click();
+    await page.getByRole("menuitem", { name: "Delete note" }).click();
     await expect(page.getByRole("status", { name: "Deleted" })).toBeVisible();
   },
 } as const;
@@ -876,6 +885,39 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
     expect(await faintText(page, 7)).toEqual([]);
     await page.emulateMedia({ contrast: "no-preference" });
     await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
+// Photos and Music, white windows (boards PvPhotos and PvMusic).
+const LOOKED_AT = {
+  "Photos, the library": async (page: Page) => {
+    await openPhotos(page);
+    await expect(page.getByRole("heading", { name: "December 2026" })).toBeVisible();
+  },
+  "Music, the mixes and the More menu": async (page: Page) => {
+    await openMusic(page);
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toBeVisible();
+  },
+  "Music, a song playing": async (page: Page) => {
+    await openMusic(page);
+    await page.getByRole("tab", { name: "Now playing" }).click();
+    await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(LOOKED_AT)) {
+  test(`${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
   });
 }
 

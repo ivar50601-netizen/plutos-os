@@ -281,6 +281,23 @@ fn never_show_app_cannot_be_granted() {
 }
 
 #[test]
+fn an_app_on_the_never_show_list_by_name_cannot_be_granted() {
+    // Its window's app id is its name ("Bitwarden", its X11 class), not
+    // an id on the list.
+    let mut g = gate(Some(
+        "[apps.\"Bitwarden\"]\nsee = true\nsee_text = true\nact = true\n",
+    ));
+    for app in ["Bitwarden", "bitwarden", "1Password", "keepassxc"] {
+        g.grant(app, FIRST_USE_YES);
+        assert_eq!(g.decision(app), Decision::Decided(Rights::NONE), "{app}");
+    }
+    let gated = g.gate(&desk_of("Bitwarden"));
+    assert!(gated.undecided.is_empty());
+    assert!(g.take_asks().is_empty(), "never asked about");
+    assert!(gated.hidden.contains(&"Bitwarden".to_string()));
+}
+
+#[test]
 fn rig_practice_app_is_pre_granted() {
     let text = include_str!("../../../desktop/docker/rig/pap-rights.toml");
     let mut g = gate(Some(text));
@@ -561,6 +578,31 @@ struct Svc {
 /// A service with the text loop on and `pap-rights.toml` holding `saved`
 /// (None: no file).
 fn svc(saved: Option<&str>) -> Svc {
+    svc_on(saved, false)
+}
+
+/// The on-device model, with "This device only" on.
+struct DeviceSource(Arc<FakeVisionModel>);
+
+#[async_trait]
+impl VisionSource for DeviceSource {
+    fn device_only(&self) -> bool {
+        true
+    }
+    async fn cloud_route(&self) -> Result<VisionRoute, VisionSetupError> {
+        Err(VisionSetupError("no cloud here".into()))
+    }
+    async fn local_route(&self) -> Result<VisionRoute, VisionSetupError> {
+        Ok(VisionRoute {
+            model: self.0.clone(),
+            budget: Arc::new(NoBudget),
+            used: Used::Local,
+        })
+    }
+}
+
+/// [`svc`], with `device` the on-device model ("This device only").
+fn svc_on(saved: Option<&str>, device: bool) -> Svc {
     let dir = tempfile::tempdir().unwrap();
     let access = Arc::new(FileAccess(dir.path().join("screen-access")));
     access.set(true).unwrap();
@@ -573,7 +615,11 @@ fn svc(saved: Option<&str>) -> Svc {
         access,
         Arc::new(Locked(AtomicBool::new(false))),
         events.clone(),
-        Arc::new(Source(model.clone())),
+        if device {
+            Arc::new(DeviceSource(model.clone())) as Arc<dyn VisionSource>
+        } else {
+            Arc::new(Source(model.clone()))
+        },
         Arc::new(Factory(helper.clone(), AtomicUsize::new(0))),
         Arc::new(FakeClock::new()),
         Duration::from_secs(30),
@@ -2608,4 +2654,163 @@ async fn a_phone_can_not_say_yes_to_a_web_send() {
             .refuses_remote_yes(uuid::Uuid::new_v4())
             .is_none()
     );
+}
+
+// ---- A look and the phone's snapshot go by the same rights --------------------
+
+/// Mail with "See" off.
+const MAIL_UNSEEN: &str = "[apps.\"org.example.Mail\"]\nteach = true\n";
+/// A password manager's site: never read, whatever is saved.
+const NEVER_READ_SITE: &str = "https://bitwarden.com";
+
+/// A button in Mail's window and one in Notes' (`svc_desk`).
+fn mail_and_notes() -> Vec<Element> {
+    vec![
+        el("m", "Mail button", MAIL, frame(10.0, 10.0, 40.0, 20.0)),
+        el("n", "Notes button", NOTES, frame(110.0, 10.0, 40.0, 20.0)),
+    ]
+}
+
+/// A cloud look, approved: what the model was shown.
+async fn look_now(s: &Svc) -> ModelCall {
+    s.model.push_text("What is on the screen.");
+    let id = approval_id(&s.computer.look(None).await);
+    match s.computer.approve(id).await.expect("ours") {
+        Response::Looked { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    s.model.describe_calls().pop().expect("one look")
+}
+
+/// The phone's snapshot, decoded.
+async fn snapshot_now(s: &Svc) -> image::RgbImage {
+    use base64::Engine as _;
+    match s.computer.snapshot().await {
+        Response::Snapshot { jpeg_base64, .. } => {
+            let jpeg = base64::engine::general_purpose::STANDARD
+                .decode(jpeg_base64)
+                .unwrap();
+            image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)
+                .unwrap()
+                .to_rgb8()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// True when the snapshot is dark over the box (a JPEG is never exact).
+fn dark(img: &image::RgbImage, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    (y0..y1).all(|y| (x0..x1).all(|x| img.get_pixel(x, y).0.iter().all(|c| *c < 24)))
+}
+
+fn mail_told(s: &Svc) -> Rights {
+    let sent = s.helper.pap_rights_sent();
+    let last = sent.last().expect("the helper is told the rights");
+    Rights::from_bits(*last.get(MAIL).expect("Mail is decided"))
+}
+
+#[tokio::test]
+async fn look_blacks_out_an_app_whose_see_is_off() {
+    let s = svc(Some(MAIL_UNSEEN));
+    s.helper.push_step(mail_and_notes(), cap());
+    s.helper.advance();
+    s.helper.push_pap(snap(&svc_desk(), 10));
+    let call = look_now(&s).await;
+    assert!(black(&call.png, 0, 0, 100, 75), "none of Mail's pixels");
+    assert!(!black(&call.png, 100, 0, 200, 75), "Notes is shown");
+    assert!(!call.outline.contains("Mail button"), "{}", call.outline);
+    assert!(call.outline.contains("Notes button"), "{}", call.outline);
+    // The helper takes the picture by the same rights, and lets them go after.
+    assert!(!mail_told(&s).contains(Rights::SEE));
+    assert_eq!(s.helper.pap_ends(), 1);
+}
+
+#[tokio::test]
+async fn snapshot_blacks_out_an_app_whose_see_is_off() {
+    let s = svc(Some(MAIL_UNSEEN));
+    s.helper.push_step(mail_and_notes(), cap());
+    s.helper.advance();
+    s.helper.push_pap(snap(&svc_desk(), 10));
+    let img = snapshot_now(&s).await;
+    assert!(dark(&img, 4, 4, 96, 71), "none of Mail's pixels");
+    assert!(!dark(&img, 104, 4, 196, 71), "Notes is shown");
+    assert!(!mail_told(&s).contains(Rights::SEE));
+    assert_eq!(s.helper.pap_ends(), 1);
+}
+
+#[tokio::test]
+async fn look_and_snapshot_black_out_a_page_that_is_never_read() {
+    let s = svc(Some(BROWSER_SAVED));
+    s.helper.push_step(
+        vec![el("c", "Compose", FIREFOX, frame(10.0, 50.0, 100.0, 30.0))],
+        cap(),
+    );
+    s.helper.advance();
+    s.helper
+        .push_pap(snap(&browser_desk(Some(NEVER_READ_SITE), false), 10));
+    let call = look_now(&s).await;
+    assert!(
+        black(&call.png, 0, 0, 200, 150),
+        "none of the page's pixels"
+    );
+    assert!(!call.outline.contains("Compose"), "{}", call.outline);
+    let img = snapshot_now(&s).await;
+    assert!(dark(&img, 4, 4, 196, 146), "none of the page's pixels");
+    // The helper is told the sites before each read.
+    assert_eq!(s.helper.pap_sites_sent().len(), 2);
+}
+
+#[tokio::test]
+async fn look_shows_a_page_whose_site_may_be_seen() {
+    let saved = format!("{BROWSER_SAVED}[sites.\"{MAIL_SITE}\"]\nsee = true\nsee_text = true\n");
+    let s = svc(Some(&saved));
+    s.helper.push_step(
+        vec![el("c", "Compose", FIREFOX, frame(10.0, 50.0, 100.0, 30.0))],
+        cap(),
+    );
+    s.helper.advance();
+    s.helper
+        .push_pap(snap(&browser_desk(Some(MAIL_SITE), false), 10));
+    let call = look_now(&s).await;
+    assert!(!black(&call.png, 0, 50, 200, 150), "the page is shown");
+    assert!(call.outline.contains("Compose"), "{}", call.outline);
+}
+
+#[tokio::test]
+async fn snapshot_with_no_tree_shows_only_apps_that_may_be_seen() {
+    // The tree can't be read: nobody knows where Mail's window is, so the
+    // helper is told no app may be seen, and Mail's parts are black.
+    let s = svc(Some(MAIL_UNSEEN));
+    // On the JPEG's 8-pixel blocks, so no edge blurs into the boxes.
+    s.helper.push_step(
+        vec![
+            el("m", "Mail button", MAIL, frame(16.0, 16.0, 32.0, 16.0)),
+            el("n", "Notes button", NOTES, frame(112.0, 16.0, 32.0, 16.0)),
+        ],
+        cap(),
+    );
+    s.helper.advance();
+    let img = snapshot_now(&s).await;
+    assert!(dark(&img, 16, 16, 48, 32), "Mail's button is black");
+    assert!(!dark(&img, 112, 16, 144, 32), "Notes' button is shown");
+    assert_eq!(
+        s.helper.pap_rights_sent().last(),
+        Some(&std::collections::BTreeMap::new())
+    );
+    assert_eq!(s.helper.pap_ends(), 1);
+}
+
+#[tokio::test]
+async fn look_on_the_device_leaves_out_an_app_whose_see_is_off() {
+    let s = svc_on(Some(MAIL_UNSEEN), true);
+    s.helper.push_pap(snap(&svc_desk(), 10));
+    s.model.push_text("What is on the screen.");
+    let id = approval_id(&s.computer.look(None).await);
+    match s.computer.approve(id).await.expect("ours") {
+        Response::Looked { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let call = s.model.describe_calls().pop().expect("one look");
+    assert!(!call.outline.contains("Apply"), "{}", call.outline);
+    assert!(call.outline.contains("New note"), "{}", call.outline);
 }

@@ -135,6 +135,11 @@ fn decode_as(
     {
         return Err(AppError::Malformed("too many tabs".into()));
     }
+    if let AppCall::OfficePreview { token } = &env.body
+        && token.len() > 64
+    {
+        return Err(AppError::Malformed("token too long".into()));
+    }
     if let AppCall::OfficeTabClosed { tab, .. } = &env.body
         && *tab >= crate::call::MAX_OFFICE_TABS
     {

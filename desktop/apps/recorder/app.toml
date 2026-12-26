@@ -1,0 +1,9 @@
+id = "org.pikkoos.Recorder"
+name = "Voice recorder"
+command = "recorder"
+comment = "Record a talk, an idea or an interview, and play it back"
+window = { width = 480, height = 640 }
+targets = false
+categories = ["AudioVideo", "Audio", "Recorder"]
+keywords = ["record", "voice", "microphone", "memo", "audio", "dictaphone"]
+owns = ["recorder"]
