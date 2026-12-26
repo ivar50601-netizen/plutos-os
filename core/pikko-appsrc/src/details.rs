@@ -20,7 +20,7 @@ pub const PICTURES_MAX: usize = 8;
 const FILES_PER_PICTURE_MAX: usize = 12;
 const URL_MAX: usize = 1000;
 
-/// Flathub's own main categories: the only words `category` accepts.
+/// Flathub's own main categories.
 pub const CATEGORIES: [&str; 11] = [
     "audiovideo",
     "development",
@@ -34,6 +34,21 @@ pub const CATEGORIES: [&str; 11] = [
     "system",
     "utility",
 ];
+
+/// Flathub's list of popular apps, of every category.
+pub const POPULAR: &str = "popular";
+
+/// Whether `category` takes this word.
+pub fn is_list(word: &str) -> bool {
+    word == POPULAR || CATEGORIES.contains(&word)
+}
+
+/// The first of Flathub's main categories an app says it is in.
+pub fn main_category(categories: &[String]) -> Option<&'static str> {
+    categories
+        .iter()
+        .find_map(|c| CATEGORIES.into_iter().find(|k| c.eq_ignore_ascii_case(k)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

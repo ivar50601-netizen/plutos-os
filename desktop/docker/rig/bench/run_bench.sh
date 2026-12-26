@@ -32,10 +32,15 @@
 #   --dry-run       set everything up, print the plan, and stop before the
 #                   first session (no model call)
 #   --paths         screenshot (today's loop), pap (the text-first loop), or both
-#   --tasks         only these task ids (default: every task up to --stage)
+#   --tasks         only these task ids (default: every task up to --stage);
+#                   `none` runs no agent task, only the stages' own benches
 #   --stage N       run the tasks of stages 1 to N, and print stage N's rows
 #                   (stage 4: wait-for latency, from the Notes task; in the
-#                   rig it needs the test UI build, `npm run build:test`)
+#                   rig it needs the test UI build, `npm run build:test`).
+#                   From 3, in the rig, stage3.sh runs too (snapshot time,
+#                   ring overflow, invoke round trip); from 6, stage6.sh (the
+#                   damage-tile capture's cost). Each writes its own lines
+#                   into OUT; see their headers.
 #   --out DIR       where everything goes (default bench/out/<time>-<model>)
 #   --idle-s S      seconds of the idle sample after each path (0: none)
 #
@@ -166,8 +171,22 @@ for t in tasks:
     print(f"{t['id']}\t{t['page']}\t{t['goal']}\t{','.join(paths)}")
 PY
 }
-TASK_LINES="$(task_lines)"
-[ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+# The stages' own benches (stage3.sh, stage6.sh), up to --stage, in the rig
+# only: they need the test-hook labwc. A new stage's bench goes here.
+EXTRAS=()
+if [ "$model" = script ]; then
+  [ "$stage" -ge 3 ] && EXTRAS+=(stage3)
+  [ "$stage" -ge 6 ] && EXTRAS+=(stage6)
+fi
+no_tasks=0
+if [ "$tasks" = none ]; then
+  no_tasks=1
+  [ "${#EXTRAS[@]}" -gt 0 ] || { echo "run_bench: --tasks none runs only the stages' own benches: give --stage 3 or more, with --model script" >&2; exit 2; }
+  TASK_LINES=""
+else
+  TASK_LINES="$(task_lines)"
+  [ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+fi
 # The built-in apps the tasks run in (app:<name> pages).
 APPS="$(printf '%s\n' "$TASK_LINES" | cut -f2 | sed -n 's/^app://p' | sort -u | paste -sd' ' -)"
 for a in $APPS; do
@@ -184,11 +203,12 @@ fi
 
 # The sessions this bench will start: one per run of each task on each path.
 planned=0
+[ "$no_tasks" = 0 ] || PATHS=()
 for p in "${PATHS[@]}"; do
   n="$(printf '%s\n' "$TASK_LINES" | awk -F '\t' -v p="$p" 'index("," $4 ",", "," p ",") > 0' | wc -l)"
   planned=$((planned + n * runs))
 done
-[ "$planned" -gt 0 ] || { echo "run_bench: no tasks run on --paths $paths" >&2; exit 2; }
+[ "$planned" -gt 0 ] || [ "$no_tasks" = 1 ] || { echo "run_bench: no tasks run on --paths $paths" >&2; exit 2; }
 will="$planned"
 if [ -n "$max_sessions" ] && [ "$max_sessions" -lt "$will" ]; then will="$max_sessions"; fi
 if [ "$model" = cloud ]; then
@@ -270,7 +290,10 @@ trap 'exit 143' TERM
 
 # ---------------------------------------------------------------- setup
 
-if in_rig_mode; then
+if [ "$no_tasks" = 1 ]; then
+  # Only the stages' own benches: each sets up its own rig.
+  CONFIG=/nonexistent
+elif in_rig_mode; then
   : "${RIG_LABWC:=/src/os/pikko-labwc/out/test/usr/bin/labwc}"
   export RIG_LABWC RIG_TRUSTED=1
   [ -x "$RIG_LABWC" ] || {
@@ -350,9 +373,9 @@ export PIKKO
 
 # meta.json: how this bench ran (no names, no keys).
 python3 - "$OUT/meta.json" "$model" "$runs" "$paths" "$stage" "$idle_s" "$CONFIG" "$(printf '%s\n' "$TASK_LINES" | cut -f1 | paste -sd, -)" \
-  "$rig_cloud" "$vision_model" "$max_sessions" <<'PY'
+  "$rig_cloud" "$vision_model" "$max_sessions" "${CARGO_PROFILE_DEV_OPT_LEVEL:-0}" "${EXTRAS[*]:-}" <<'PY'
 import datetime, json, re, sys
-out, model, runs, paths, stage, idle, config, tasks, rig_cloud, vision, max_sessions = sys.argv[1:]
+out, model, runs, paths, stage, idle, config, tasks, rig_cloud, vision, max_sessions, opt, extras = sys.argv[1:]
 cpu = mem = None
 try:
     for line in open("/proc/cpuinfo"):
@@ -379,7 +402,8 @@ except OSError:
     pass
 machine = ", ".join(x for x in (cpu, f"{mem} GB RAM" if mem else None) if x)
 meta = {"model": model, "runs": int(runs), "paths": paths.split(","), "stage": int(stage),
-        "idle_s": int(idle), "tasks": tasks.split(","), "pap_tuning": kept,
+        "idle_s": int(idle), "tasks": [t for t in tasks.split(",") if t], "pap_tuning": kept,
+        "build": f"cargo dev profile, opt-level {opt}", "extras": extras.split(),
         "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "machine": machine}
 if rig_cloud == "1":
@@ -691,6 +715,18 @@ for path in "${PATHS[@]}"; do
 done
 if [ "$sessions" -lt "$planned" ]; then
   echo "run_bench: stopped at $sessions of $planned sessions (--max-sessions $max_sessions)" >&2
+fi
+
+# The stages' own benches, each with a rig of its own: the tasks' rig goes
+# first. A bench that fails says so; the report says what is missing.
+if [ "${#EXTRAS[@]}" -gt 0 ]; then
+  stop_pid "$AGENTD_PID"
+  AGENTD_PID=""
+  rig_down 2>/dev/null || true
+  for x in "${EXTRAS[@]}"; do
+    echo "run_bench: $x" >&2
+    "$HERE/$x.sh" --out "$OUT" ${PAP_BENCH_QUICK:+--quick} || echo "run_bench: $x.sh failed (exit $?)" >&2
+  done
 fi
 
 python3 "$HERE/report.py" "$OUT" --stage "$stage" | tee "$OUT/report.md"

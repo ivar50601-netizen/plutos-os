@@ -11,9 +11,14 @@ pub mod rank;
 pub mod search;
 
 pub use appstream::parse_appstream;
-pub use backend::{InstallPlan, InstalledApp, Progress, SourceBackend, SourceError};
+pub use backend::{
+    AppUpdate, InstallPlan, InstalledApp, Pin, Progress, SourceBackend, SourceError, UpdatePlan,
+};
 pub use details::{Block, BlockKind, Details, Picture, PictureFile, Release};
 pub use model::{AppEntry, AppRef, RefError, Source};
-pub use perms::{Answer, Level, Metadata, PermissionLine, answers_in_words, permissions_in_words};
+pub use perms::{
+    Answer, Level, Metadata, PermissionLine, answers_in_words, gained_in_words, grants_text,
+    permissions_in_words,
+};
 pub use rank::{AppRow, merge};
 pub use search::search;

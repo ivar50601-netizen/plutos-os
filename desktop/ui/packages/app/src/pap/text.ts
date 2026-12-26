@@ -235,6 +235,12 @@ export function editableText(
     if (block) breakDue = true;
   };
   walk(root, 0);
+  // An empty editor holds one line break, to have a line to write in: that
+  // isn't text.
+  if (parts.length === 1 && parts[0] === "\n") {
+    parts.pop();
+    for (const e of ends) if (e.at !== undefined) e.at = 0;
+  }
   const out: EditableText = { text: parts.join("") };
   const a = ends[0]!;
   const f = ends[1]!;

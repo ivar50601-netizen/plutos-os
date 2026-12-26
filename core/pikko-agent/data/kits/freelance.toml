@@ -1,0 +1,38 @@
+# A starter kit (SPEC-0037). Written by us and built into agentd: a page can
+# pick this kit and fill in the business's details, never change what is here.
+# Slice 1 offers the templates; the apps and jobs are checked when this file
+# loads and offered from slice 2.
+id = "freelance"
+name = "Freelance work"
+described = "freelance work"
+words = [
+  "freelance", "freelancer", "freelancing", "self-employed", "consultant",
+  "consulting", "designer", "developer", "copywriter", "copywriting",
+  "photographer", "illustrator", "portfolio", "hire me", "clients", "projects",
+]
+
+[[templates]]
+template = "invoice"
+title = "Invoice"
+fill = true
+
+[[templates]]
+template = "letter"
+title = "Letter to a client"
+fill = true
+
+[[templates]]
+template = "budget"
+title = "Money in and out"
+
+[[apps]]
+name = "Projects"
+describe = "Projects: client, what it is, due date, invoiced, paid"
+
+[[jobs]]
+name = "Unpaid invoices"
+what = "Every Friday, list this week's invoices that aren't paid yet in my Projects app."
+schedule = { kind = "weekly", day = "fri", at = "17:00" }
+looks_at = ["apps"]
+does = "Lists the unpaid invoices. Changes nothing."
+never = ["Send messages"]

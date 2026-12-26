@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use gtk4::glib;
 use pikko_app_bridge::AppCall;
 use pikko_store::helper::Helper;
+use pikko_store::open::AppDirs;
 use pikko_store::{StoreModule, StorePaths};
 use pikko_web_host::scheme::Dynamic;
 use serde_json::Value;
@@ -39,6 +40,14 @@ impl StoreApp {
             launchers: glib::user_data_dir().join("applications"),
             made: super::madeapp::store(),
             browser: None,
+            apps: AppDirs {
+                launchers: std::iter::once(glib::user_data_dir())
+                    .chain(glib::system_data_dirs())
+                    .map(|d| d.join("applications"))
+                    .collect(),
+                packages: "/var/lib/dpkg/info".into(),
+            },
+            saved: glib::user_data_dir().join("pikko/store-saved.json"),
         };
         let module = StoreModule::new(Helper::new(), paths, tx);
         Ok(StoreApp {

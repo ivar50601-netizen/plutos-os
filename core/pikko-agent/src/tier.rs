@@ -66,6 +66,7 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("storage.delete", Tier::AsksFirst),
     ("storage.purge", Tier::AsksFirst),
     ("apps.install", Tier::AsksFirst),
+    ("apps.update", Tier::AsksFirst),
     ("apps.remove", Tier::AsksFirst),
     ("apps.uninstall", Tier::AsksFirst),
     ("apps.make", Tier::AsksFirst),

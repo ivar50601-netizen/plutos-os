@@ -27,6 +27,9 @@ const DAY_URL: &str = "https://flathub.org/api/v2/app-picks/app-of-the-day/";
 const WEEK_URL: &str = "https://flathub.org/api/v2/app-picks/apps-of-the-week/";
 const SNAP_URL: &str = "https://api.snapcraft.io/v2/snaps/find?featured=true&fields=";
 const GAMES_URL: &str = "https://flathub.org/api/v2/collection/category/game?page=1&per_page=60";
+const GRAPHICS_URL: &str =
+    "https://flathub.org/api/v2/collection/category/graphics?page=1&per_page=60";
+const POPULAR_URL: &str = "https://flathub.org/api/v2/collection/popular?page=1&per_page=60";
 const PICTURES: &str = "https://dl.flathub.org/media/";
 
 // ---- a temp folder ----
@@ -322,6 +325,166 @@ fn a_category_keeps_flathubs_order_and_the_catalogues_words() {
     assert_eq!(v["apps"][0]["name"], "App org.example.Two");
     let e = r.at(NOW).category(&r.backends, "games").err();
     assert_eq!(e, Some(SourceError::NotFound));
+}
+
+/// Eight games, the second without a picture; every other list has them too.
+fn eight(r: &mut Rig) {
+    let id = |n: usize| format!("org.example.G{n}");
+    let hits: Vec<Value> = (1..=8).map(|n| json!({"app_id": id(n)})).collect();
+    for list in [GAMES_URL, POPULAR_URL, GRAPHICS_URL] {
+        r.net.json(list, json!({"hits": hits}));
+    }
+    let apps = (1..=8).map(|n| {
+        let picture = |k: usize| format!("{PICTURES}g{n}-{k}.png");
+        let (a, b) = (picture(1), picture(2));
+        let both = [a.as_str(), b.as_str()];
+        app(&id(n), if n == 2 { &[] } else { &both[..] })
+    });
+    r.backends = vec![Box::new(Local(apps.collect()))];
+}
+
+#[test]
+fn games_and_popular_apps_open_with_the_first_three_that_have_a_picture() {
+    for (word, url) in [("game", GAMES_URL), ("popular", POPULAR_URL)] {
+        let mut r = Rig::new();
+        eight(&mut r);
+        let v = r.at(NOW).category(&r.backends, word).unwrap();
+        assert_eq!(
+            names(&v["cards"]),
+            ["org.example.G1", "org.example.G3", "org.example.G4"]
+        );
+        let file = v["cards"][0]["picture"]["file"].as_str().unwrap();
+        assert!(Path::new(file).is_file());
+        assert_eq!(v["apps"].as_array().unwrap().len(), 8, "the list is whole");
+        assert!(!v.to_string().contains("https:"), "{v}");
+        // The list everyone gets, and one picture for each of the three.
+        assert_eq!(
+            r.net.asked(),
+            [
+                url.to_string(),
+                format!("{PICTURES}g1-1.png"),
+                format!("{PICTURES}g3-1.png"),
+                format!("{PICTURES}g4-1.png"),
+            ]
+        );
+        // From the copies: nothing is asked again, and offline is the same.
+        assert_eq!(r.at(NOW + 60).category(&r.backends, word).unwrap(), v);
+        assert!(r.net.asked().is_empty());
+        r.net.offline();
+        // A copy's age is its file's: two days.
+        let copy = r.dir.0.join(format!("lists/category-{word}.json"));
+        let f = std::fs::File::options().append(true).open(copy).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400))
+            .unwrap();
+        let later = r.at(NOW).category(&r.backends, word).unwrap();
+        assert_eq!(later["old"], true);
+        assert_eq!(later["cards"], v["cards"]);
+    }
+}
+
+#[test]
+fn a_kinds_list_asks_for_no_pictures() {
+    let mut r = Rig::new();
+    eight(&mut r);
+    let v = r.at(NOW).category(&r.backends, "graphics").unwrap();
+    assert_eq!(v["cards"], json!([]));
+    assert_eq!(v["apps"].as_array().unwrap().len(), 8);
+    assert_eq!(r.net.asked(), [GRAPHICS_URL]);
+}
+
+#[test]
+fn pictures_that_cannot_be_had_stop_after_a_few_and_leave_the_list() {
+    let mut r = Rig::new();
+    eight(&mut r);
+    r.net
+        .on("https://dl.flathub.org/", Ok(b"<html>busy</html>".to_vec()));
+    let v = r.at(NOW).category(&r.backends, "game").unwrap();
+    assert_eq!(v["cards"], json!([]));
+    assert_eq!(v["apps"].as_array().unwrap().len(), 8);
+    let asked = r.net.asked();
+    assert_eq!(asked.len(), 1 + 6, "{asked:?}");
+}
+
+/// Flathub's catalogue, and what is installed from Flathub.
+struct Having(Local, Vec<&'static str>);
+impl SourceBackend for Having {
+    fn source(&self) -> Source {
+        Source::Flatpak
+    }
+    fn refresh(&self) -> Result<(), SourceError> {
+        unreachable!()
+    }
+    fn search(&self, _: &str, _: usize) -> Result<Vec<AppEntry>, SourceError> {
+        unreachable!()
+    }
+    fn plan(&self, _: &AppRef) -> Result<InstallPlan, SourceError> {
+        unreachable!()
+    }
+    fn install(&self, _: &AppRef, _: &mut dyn FnMut(Progress)) -> Result<(), SourceError> {
+        unreachable!()
+    }
+    fn uninstall(&self, _: &AppRef) -> Result<(), SourceError> {
+        unreachable!()
+    }
+    fn installed(&self) -> Result<Vec<InstalledApp>, SourceError> {
+        let app = |id: &&str| AppRef::parse(Source::Flatpak, id).unwrap();
+        Ok(self
+            .1
+            .iter()
+            .map(|id| InstalledApp {
+                app: app(id),
+                name: id.to_string(),
+            })
+            .collect())
+    }
+    fn details(&self, ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        self.0.details(ids)
+    }
+}
+
+#[test]
+fn picks_are_popular_apps_of_the_kinds_installed_and_tell_nobody() {
+    let r = Rig::new();
+    let kind = |id: &str, k: &str| {
+        let mut d = app(id, &[]);
+        d.entry.categories = vec!["GTK".into(), k.into()];
+        d
+    };
+    let all = || {
+        Local(vec![
+            kind("org.example.Mine", "Game"),
+            kind("org.example.MineToo", "Game"),
+            kind("org.example.Notes", "Office"),
+            kind("org.example.Chess", "Game"),
+            kind("org.example.Sheets", "Office"),
+            kind("org.example.Radio", "AudioVideo"),
+        ])
+    };
+    r.net.json(
+        POPULAR_URL,
+        json!({"hits": [
+            {"app_id": "org.example.Radio"},
+            {"app_id": "org.example.Sheets"},
+            {"app_id": "org.example.Mine"},
+            {"app_id": "org.example.Chess"},
+        ]}),
+    );
+    let having = |ids: &[&'static str]| -> Vec<Box<dyn SourceBackend>> {
+        vec![Box::new(Having(all(), ids.to_vec()))]
+    };
+    let mine = having(&[
+        "org.example.Mine",
+        "org.example.MineToo",
+        "org.example.Notes",
+    ]);
+    let v = r.at(NOW).picked(&mine).unwrap();
+    assert_eq!(names(&v), ["org.example.Chess", "org.example.Sheets"]);
+    // Only the list everyone gets was asked for.
+    assert_eq!(r.net.asked(), [POPULAR_URL]);
+    // Nothing installed: no picks, and no request.
+    let v = r.at(NOW).picked(&having(&[])).unwrap();
+    assert_eq!(v, json!([]));
+    assert!(r.net.asked().is_empty());
 }
 
 #[test]
