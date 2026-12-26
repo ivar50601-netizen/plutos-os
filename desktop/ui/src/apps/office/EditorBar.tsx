@@ -65,6 +65,8 @@ export function BarKey(p: {
   papKey?: string;
   /** With words beside the icon, on a soft fill (Present). */
   words?: boolean;
+  /** In a small toolbar of its own: whether Tab stops here. */
+  stop?: boolean;
   onPress(): void;
   children: ComponentChildren;
 }) {
@@ -77,6 +79,7 @@ export function BarKey(p: {
       title={p.words ? undefined : p.label}
       aria-pressed={p.on}
       aria-disabled={p.off ? "true" : undefined}
+      tabIndex={p.stop === undefined ? undefined : p.stop ? 0 : -1}
       onMouseDown={keep}
       onClick={() => {
         if (!p.off) p.onPress();

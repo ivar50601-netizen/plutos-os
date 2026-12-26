@@ -524,9 +524,10 @@ fn no_call_takes_a_path_or_command() {
         call_inline.matches("{ \"call\": ").count(),
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, the
         // new tab page 1. (The System monitor's 2 went with it to its own
-        // folder.) The App store's front page, categories and app pages: 4.
-        // Office's `office_preview`. The text editor's 12 (one is Viewer's).
-        347,
+        // folder.) The App store's front page, categories and app pages: 4;
+        // its picks, updates, Open and Save: 5. Office's `office_preview`.
+        // The text editor's 12 (one is Viewer's).
+        352,
         "{call_inline}"
     );
 

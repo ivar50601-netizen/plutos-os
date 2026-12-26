@@ -1,14 +1,19 @@
 //! Flathub through libflatpak. User installation only: no root, no polkit, and an
 //! undo is one `uninstall`. Only this module links libflatpak.
 
+use crate::web::sha_hex;
 use libflatpak::prelude::*;
-use libflatpak::{Installation, RefKind, Remote, Transaction, TransactionOperationType, gio, glib};
+use libflatpak::{
+    Installation, InstalledRef, RefKind, Remote, Transaction, TransactionOperationType, gio, glib,
+};
 use pikko_appsrc::details::parse_details;
 use pikko_appsrc::{
-    AppEntry, AppRef, Details, InstallPlan, InstalledApp, Metadata, Progress, Source,
-    SourceBackend, SourceError, answers_in_words, parse_appstream, permissions_in_words, search,
+    AppEntry, AppRef, AppUpdate, Details, InstallPlan, InstalledApp, Metadata, Pin, Progress,
+    Source, SourceBackend, SourceError, UpdatePlan, answers_in_words, gained_in_words, grants_text,
+    parse_appstream, permissions_in_words, search,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -120,6 +125,12 @@ fn ensure_remote(inst: &Installation) -> Result<Remote, SourceError> {
         .map_err(map_err)
 }
 
+fn installed_name(r: &InstalledRef, id: &str) -> String {
+    r.appdata_name()
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| id.to_string())
+}
+
 struct Catalogue {
     xml_gz: PathBuf,
     icon_dir: PathBuf,
@@ -182,11 +193,142 @@ fn app_name(inst: &Installation, id: &str) -> String {
     found.unwrap_or_else(|| id.to_string())
 }
 
+/// The app from Flathub's stable branch that is installed here.
+fn installed_here(inst: &Installation, id: &str) -> Result<InstalledRef, SourceError> {
+    inst.installed_ref(
+        RefKind::App,
+        id,
+        Some(&arch()),
+        Some("stable"),
+        gio::Cancellable::NONE,
+    )
+    .map_err(map_err)
+}
+
+/// The newest commit of every app Flathub has, by app id. This is the one list
+/// everyone gets, so Flathub isn't told which apps are installed here.
+fn newest_commits(inst: &Installation) -> Result<HashMap<String, String>, SourceError> {
+    let a = arch();
+    Ok(inst
+        .list_remote_refs_sync(REMOTE, gio::Cancellable::NONE)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|r| r.kind() == RefKind::App)
+        .filter(|r| r.branch().as_deref() == Some("stable"))
+        .filter(|r| r.arch().as_deref() == Some(a.as_str()))
+        .filter_map(|r| Some((r.name()?.to_string(), r.commit()?.to_string())))
+        .collect())
+}
+
+/// What a transaction would download and take up, without downloading it.
+fn sizes(t: &Transaction) -> Result<(u64, u64), glib::Error> {
+    look(t, |t| {
+        let mut s = (0u64, 0u64);
+        for op in t.operations() {
+            if matches!(
+                op.operation_type(),
+                TransactionOperationType::Install
+                    | TransactionOperationType::Update
+                    | TransactionOperationType::InstallBundle
+            ) {
+                s.0 += op.download_size();
+                s.1 += op.installed_size();
+            }
+        }
+        s
+    })
+    .map(Option::unwrap_or_default)
+}
+
+/// Works out what a transaction would do, reads it with `f`, and stops there:
+/// nothing is downloaded. `None` when there was nothing to do.
+fn look<T: 'static>(
+    t: &Transaction,
+    f: impl Fn(&Transaction) -> T + 'static,
+) -> Result<Option<T>, glib::Error> {
+    let seen = Rc::new(RefCell::new(None));
+    let put = seen.clone();
+    t.connect_ready(move |t| {
+        *put.borrow_mut() = Some(f(t));
+        false
+    });
+    let run = t.run(gio::Cancellable::NONE);
+    match (seen.take(), run) {
+        (Some(v), _) => Ok(Some(v)),
+        (None, Ok(())) => Ok(None),
+        (None, Err(e)) => Err(e),
+    }
+}
+
+/// The metadata of the one app a transaction would update, `rs` at `commit`.
+/// `None` when it would touch any other app, or another version of this one:
+/// only runtimes and their parts may come along, and Flatpak takes no
+/// permission from those.
+fn only_this(t: &Transaction, rs: &str, commit: &str) -> Option<String> {
+    let mut found = None;
+    for op in t.operations() {
+        let r = op.get_ref()?;
+        if r.starts_with("runtime/") {
+            continue;
+        }
+        let right = r.as_str() == rs
+            && op.operation_type() == TransactionOperationType::Update
+            && op.commit().as_deref() == Some(commit)
+            && found.is_none();
+        if !right {
+            return None;
+        }
+        found = Some(op.metadata()?.to_data().to_string());
+    }
+    found
+}
+
+/// What the words of a failed transaction are.
+type Explain = Box<dyn FnOnce(glib::Error) -> SourceError>;
+
+/// Runs a transaction made by `fill` on a thread of its own: glib objects stay
+/// on the thread that made them, and progress comes back over a channel. What
+/// `fill` returns explains a failure.
+fn run_with_progress(
+    fill: impl FnOnce(&Installation, &Transaction) -> Result<Explain, SourceError> + Send + 'static,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), SourceError> {
+    let (tx, rx) = mpsc::channel::<Progress>();
+    let worker = std::thread::spawn(move || -> Result<(), SourceError> {
+        let inst = installation()?;
+        ensure_remote(&inst)?;
+        let t = new_transaction(&inst)?;
+        let explain = fill(&inst, &t)?;
+        t.connect_new_operation(move |_, _op, prog| {
+            prog.set_update_frequency(100);
+            let ptx = tx.clone();
+            prog.connect_changed(move |p| {
+                let percent = (!p.is_estimating()).then(|| p.progress().clamp(0, 100) as u8);
+                let step = match p.status() {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => "Installing".to_string(),
+                };
+                let _ = ptx.send(Progress { step, percent });
+            });
+        });
+        t.run(gio::Cancellable::NONE).map_err(explain)
+    });
+    for p in rx {
+        progress(p);
+    }
+    worker.join().unwrap_or_else(|_| {
+        Err(SourceError::Other(
+            "Something went wrong with Flathub.".into(),
+        ))
+    })
+}
+
 fn new_transaction(inst: &Installation) -> Result<Transaction, SourceError> {
     let t = Transaction::for_installation(inst, gio::Cancellable::NONE).map_err(map_err)?;
     t.set_no_interaction(true);
+    // The fixture app's runtime isn't in the fixture repo; one check puts one there.
     #[cfg(feature = "test-hooks")]
-    {
+    if std::env::var_os("PIKKO_FLATPAK_PARTS").is_none() {
         t.set_disable_dependencies(true);
         t.set_disable_related(true);
     }
@@ -262,35 +404,12 @@ impl SourceBackend for FlatpakBackend {
         // Sizes: let the transaction resolve what is needed, then stop before any download.
         let t = new_transaction(&inst)?;
         t.add_install(REMOTE, &rs, &[]).map_err(map_err)?;
-        let sums = Rc::new(Cell::new((0u64, 0u64)));
-        let resolved = Rc::new(Cell::new(false));
-        {
-            let (sums, resolved) = (sums.clone(), resolved.clone());
-            t.connect_ready(move |t| {
-                let mut s = (0u64, 0u64);
-                for op in t.operations() {
-                    if matches!(
-                        op.operation_type(),
-                        TransactionOperationType::Install
-                            | TransactionOperationType::Update
-                            | TransactionOperationType::InstallBundle
-                    ) {
-                        s.0 += op.download_size();
-                        s.1 += op.installed_size();
-                    }
-                }
-                sums.set(s);
-                resolved.set(true);
-                false // stop here: nothing is downloaded
-            });
-        }
         let mut steps = vec![
             "Download the app".to_string(),
             "Add it to your apps".to_string(),
         ];
-        let (download_size, installed_size) = match t.run(gio::Cancellable::NONE) {
-            Ok(()) => sums.get(),
-            Err(_) if resolved.get() => sums.get(),
+        let (download_size, installed_size) = match sizes(&t) {
+            Ok(s) => s,
             Err(e) => {
                 // The transaction could not resolve (offline): the app ref alone, "about".
                 let e = map_err(e);
@@ -317,36 +436,160 @@ impl SourceBackend for FlatpakBackend {
 
     fn install(&self, app: &AppRef, progress: &mut dyn FnMut(Progress)) -> Result<(), SourceError> {
         let rs = ref_string(&app.id);
-        let (tx, rx) = mpsc::channel::<Progress>();
-        // glib objects stay on the thread that made them; progress comes back over a channel.
-        let worker = std::thread::spawn(move || -> Result<(), SourceError> {
-            let inst = installation()?;
-            ensure_remote(&inst)?;
-            let t = new_transaction(&inst)?;
-            t.add_install(REMOTE, &rs, &[]).map_err(map_err)?;
-            let ptx = tx.clone();
-            t.connect_new_operation(move |_, _op, prog| {
-                prog.set_update_frequency(100);
-                let ptx = ptx.clone();
-                prog.connect_changed(move |p| {
-                    let percent = (!p.is_estimating()).then(|| p.progress().clamp(0, 100) as u8);
-                    let step = match p.status() {
-                        Some(s) if !s.is_empty() => s.to_string(),
-                        _ => "Installing".to_string(),
-                    };
-                    let _ = ptx.send(Progress { step, percent });
-                });
-            });
-            t.run(gio::Cancellable::NONE).map_err(map_err)
-        });
-        for p in rx {
-            progress(p);
+        run_with_progress(
+            move |_, t| {
+                t.add_install(REMOTE, &rs, &[]).map_err(map_err)?;
+                Ok(Box::new(map_err) as Explain)
+            },
+            progress,
+        )
+    }
+
+    fn updates(&self) -> Result<Vec<AppUpdate>, SourceError> {
+        let inst = installation()?;
+        let here = inst
+            .list_installed_refs_by_kind(RefKind::App, gio::Cancellable::NONE)
+            .map_err(map_err)?;
+        let from_flathub: Vec<&InstalledRef> = here
+            .iter()
+            .filter(|r| r.origin().as_deref() == Some(REMOTE))
+            .filter(|r| r.branch().as_deref() == Some("stable"))
+            .collect();
+        if from_flathub.is_empty() {
+            return Ok(Vec::new());
         }
-        worker.join().unwrap_or_else(|_| {
-            Err(SourceError::Other(
-                "Something went wrong with Flathub.".into(),
-            ))
+        let newest = newest_commits(&inst)?;
+        let mut out = Vec::new();
+        for r in from_flathub {
+            let Some(id) = r.name() else { continue };
+            let Ok(app) = AppRef::parse(Source::Flatpak, &id) else {
+                continue;
+            };
+            let waiting = newest
+                .get(id.as_str())
+                .is_some_and(|c| r.commit().is_some_and(|have| have != c.as_str()));
+            if waiting {
+                out.push(AppUpdate {
+                    app,
+                    name: installed_name(r, &id),
+                    version: r
+                        .appdata_version()
+                        .map(|v| v.to_string())
+                        .unwrap_or_default(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn plan_update(&self, app: &AppRef) -> Result<UpdatePlan, SourceError> {
+        let inst = installation()?;
+        let here = installed_here(&inst, &app.id)?;
+        let from = here.commit().ok_or(SourceError::NotFound)?.to_string();
+        let newest = newest_commits(&inst)?;
+        let to = newest.get(&app.id).ok_or(SourceError::NotFound)?.clone();
+        if from == to {
+            return Err(SourceError::UpToDate);
+        }
+        let old = here
+            .load_metadata(gio::Cancellable::NONE)
+            .map_err(map_err)?;
+        let rs = ref_string(&app.id);
+        let update = || -> Result<Transaction, SourceError> {
+            let t = new_transaction(&inst)?;
+            t.add_update(&rs, &[], Some(&to)).map_err(map_err)?;
+            Ok(t)
+        };
+        // What it may do is read from the very version that is pinned.
+        let (this, commit) = (rs.clone(), to.clone());
+        let new = look(&update()?, move |t| only_this(t, &this, &commit))
+            .map_err(map_err)?
+            .flatten()
+            .ok_or_else(|| SourceError::Other("Something went wrong with Flathub.".into()))?;
+        let (download_size, installed_size) = sizes(&update()?).map_err(map_err)?;
+        Ok(UpdatePlan {
+            plan: InstallPlan {
+                app: app.clone(),
+                name: installed_name(&here, &app.id),
+                download_size,
+                installed_size,
+                permissions: gained_in_words(&String::from_utf8_lossy(&old), &new),
+                answers: Vec::new(),
+                needs_snapd: false,
+                steps: vec!["Download the new version".to_string()],
+            },
+            pin: Pin {
+                from,
+                to,
+                grants: sha_hex(&grants_text(&new)),
+            },
         })
+    }
+
+    fn update(
+        &self,
+        app: &AppRef,
+        pin: &Pin,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(), SourceError> {
+        let want = pin.to.clone();
+        let (id, pin) = (app.id.clone(), pin.clone());
+        run_with_progress(
+            move |inst, t| {
+                // What it gains was told against the version that was here then.
+                let here = installed_here(inst, &id)?;
+                if here.commit().as_deref() != Some(pin.from.as_str()) {
+                    return Err(SourceError::Changed);
+                }
+                let rs = ref_string(&id);
+                t.add_update(&rs, &[], Some(&pin.to)).map_err(map_err)?;
+                // The last look, with everything worked out and nothing
+                // downloaded: go on only with exactly what was asked about.
+                let agreed = Rc::new(Cell::new(None));
+                let put = agreed.clone();
+                t.connect_ready(move |t| {
+                    let same = only_this(t, &rs, &pin.to)
+                        .is_some_and(|new| sha_hex(&grants_text(&new)) == pin.grants);
+                    put.set(Some(same));
+                    same
+                });
+                Ok(Box::new(move |e| match (agreed.get(), map_err(e)) {
+                    (Some(true), e) => e,
+                    // Before that look, only what trying again can mend is
+                    // said as it is; else the version isn't there any more.
+                    (
+                        None,
+                        e @ (SourceError::Offline
+                        | SourceError::Busy
+                        | SourceError::Denied
+                        | SourceError::DiskFull),
+                    ) => e,
+                    _ => SourceError::Changed,
+                }) as Explain)
+            },
+            progress,
+        )?;
+        // "Updated" is only said of the version that was asked about.
+        let here = installed_here(&installation()?, &app.id)?;
+        if here.commit().as_deref() == Some(want.as_str()) {
+            Ok(())
+        } else {
+            Err(SourceError::Changed)
+        }
+    }
+
+    /// The icon in the catalogue, else the one the app installed.
+    fn icon(&self, app: &AppRef) -> Option<PathBuf> {
+        let inst = installation().ok()?;
+        let name = format!("{}.png", app.id);
+        let exported = inst.path()?.path()?.join("exports/share/icons/hicolor");
+        let catalogue = catalogue(&inst).map(|c| c.icon_dir.join(&name));
+        catalogue
+            .into_iter()
+            .chain(
+                ["128x128", "256x256", "64x64"].map(|s| exported.join(s).join("apps").join(&name)),
+            )
+            .find(|p| p.is_file())
     }
 
     fn uninstall(&self, app: &AppRef) -> Result<(), SourceError> {
@@ -375,10 +618,7 @@ impl SourceBackend for FlatpakBackend {
             let Ok(app) = AppRef::parse(Source::Flatpak, &id) else {
                 continue;
             };
-            let name = r
-                .appdata_name()
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| id.to_string());
+            let name = installed_name(&r, &id);
             out.push(InstalledApp { app, name });
         }
         Ok(out)

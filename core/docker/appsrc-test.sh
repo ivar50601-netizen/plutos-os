@@ -66,6 +66,165 @@ AFTER=$($H installed | last | jq_py 'print(",".join(a["app"]["id"] for a in d["o
 if [ "$RC" = 0 ] && [ "$LISTED" = "$ID" ] && [ "$URC" = 0 ] && [ -z "$AFTER" ]; then ok install_then_listed_then_uninstall
 else fail install_then_listed_then_uninstall "rc=$RC listed=$LISTED urc=$URC after=$AFTER out=$OUT"; fi
 
+# Updates, against a copy of the fixture repo that newer versions are put into.
+OLD_URL=$PIKKO_FLATHUB_URL
+REF=app/$ID/$(flatpak --default-arch)/stable
+own_repo() {   # a clean installation with version 1, from a repo of its own
+  fresh
+  cp -r /opt/fixture "$W/fixture" && chmod -R u+w "$W/fixture"
+  sed -i "s|file:///opt/fixture|file://$W/fixture|" "$W/fixture/fixture.flatpakrepo"
+  export PIKKO_FLATHUB_URL=file://$W/fixture/fixture.flatpakrepo
+  $H refresh >/dev/null
+  $H install flatpak $ID >/dev/null
+}
+publish() {   # publish <name> [grant]: a newer version, which may also have this in [Context]
+  { ostree --repo="$W/fixture/repo" checkout -U "$REF" "$W/$1" \
+    && { [ -z "${2:-}" ] || sed -i "s|^\[Context\]\$|[Context]\n$2|" "$W/$1/metadata"; } \
+    && head -c 90000 /dev/urandom > "$W/$1/files/share/more.bin" \
+    && flatpak build-export --disable-sandbox "$W/fixture/repo" "$W/$1" stable \
+    && flatpak build-update-repo "$W/fixture/repo"; } >"$W/$1.txt" 2>&1 || cat "$W/$1.txt" >&2
+}
+newest() { ostree --repo="$W/fixture/repo" rev-parse "$REF"; }
+here() { flatpak info --user --show-commit $ID; }
+kind() { last | jq_py 'print(d["error"]["kind"])' 2>/dev/null; }
+pin() { $H plan-update flatpak $ID | last | jq_py 'print(d["ok"]["pin"])' 2>/dev/null; }
+gains() { $H plan-update flatpak $ID | last | jq_py 'print("; ".join(p["words"] for p in d["ok"]["permissions"]))' 2>/dev/null; }
+count() { $H updates | last | jq_py 'print(len(d["ok"]))' 2>/dev/null; }
+
+# update_finds_plans_and_gets_the_newer_version
+own_repo
+NONE=$(count)
+CURRENT=$($H plan-update flatpak $ID | kind)
+publish v2 'devices=all;'
+FOUND=$(count); GAINS=$(gains); PIN=$(pin); V2=$(newest)
+$H update flatpak $ID "$PIN" >"$W/update.txt"; URC=$?
+AFTER=$(count)
+if [ "$NONE" = 0 ] && [ "$CURRENT" = up_to_date ] && [ "$FOUND" = 1 ] && [ "$URC" = 0 ] && [ "$AFTER" = 0 ] \
+   && [ "$GAINS" = "Can use your camera, microphone and other devices" ] && [ "$(here)" = "$V2" ]; then
+  ok update_finds_plans_and_gets_the_newer_version
+else
+  fail update_finds_plans_and_gets_the_newer_version "none=$NONE current=$CURRENT found=$FOUND gains=$GAINS pin=$PIN urc=$URC after=$AFTER here=$(here) v2=$V2 update=$(cat "$W/update.txt")"
+fi
+
+# update_installs_only_the_version_asked_about: another is published between the question and
+# the yes, once with the same rights and once with more
+for GRANT in '' 'devices=all;'; do
+  own_repo
+  publish v2
+  PIN=$(pin); V2=$(newest)
+  publish v3 "$GRANT"
+  V3=$(newest)
+  $H update flatpak $ID "$PIN" >"$W/update.txt"; URC=$?
+  NOW=$(here); LEFT=$(count); GAINS=$(gains)
+  WANT=''; [ -z "$GRANT" ] || WANT='Can use your camera, microphone and other devices'
+  if [ "$URC" = 0 ] && [ "$V2" != "$V3" ] && [ "$NOW" = "$V2" ] && [ "$LEFT" = 1 ] && [ "$GAINS" = "$WANT" ]; then
+    ok "update_installs_only_the_version_asked_about (${GRANT:-same rights})"
+  else
+    fail update_installs_only_the_version_asked_about "grant=$GRANT urc=$URC now=$NOW v2=$V2 v3=$V3 left=$LEFT gains=$GAINS update=$(cat "$W/update.txt")"
+  fi
+done
+
+# update_installs_nothing_when_what_was_asked_about_is_gone_or_differs
+own_repo
+V1=$(here)
+publish v2 'devices=all;'
+PIN=$(pin); V2=$(newest)
+# The rights shown were others than the version's own.
+WRONG=${PIN%-*}-$(printf '0%.0s' $(seq 64))
+K1=$($H update flatpak $ID "$WRONG" | kind); H1=$(here)
+# It was asked about another version than the one here.
+WRONG=$V2-${PIN#*-}
+K2=$($H update flatpak $ID "$WRONG" | kind); H2=$(here)
+# The version is taken out of the repo.
+publish v3
+ostree --repo="$W/fixture/repo" prune --delete-commit="$V2" >"$W/prune.txt" 2>&1
+K3=$($H update flatpak $ID "$PIN" | kind); H3=$(here)
+if [ "$K1/$K2/$K3" = changed/changed/changed ] && [ "$H1" = "$V1" ] && [ "$H2" = "$V1" ] && [ "$H3" = "$V1" ]; then
+  ok update_installs_nothing_when_what_was_asked_about_is_gone_or_differs
+else
+  fail update_installs_nothing_when_what_was_asked_about_is_gone_or_differs "kinds=$K1/$K2/$K3 here=$H1/$H2/$H3 v1=$V1 v2=$V2 prune=$(cat "$W/prune.txt")"
+fi
+# what_comes_with_an_update_gives_the_app_nothing: the new version needs a runtime and has an
+# extension, and both ask for everything in their own metadata. The question names nothing new,
+# and when Flatpak starts the app it has only the app's own rights. What Flatpak would give it is
+# read where Flatpak hands it over: a stand-in for bwrap (the sandbox can't be made in this
+# container) keeps its arguments and the app's rights as Flatpak worked them out.
+own_repo
+A=$(flatpak --default-arch)
+R=$W/fixture/repo
+part() {   # part <id> <branch> <more metadata>: a runtime or extension that asks for everything
+  mkdir -p "$W/$1/usr/bin" "$W/$1/files/bin" "$W/$1/export"
+  echo x > "$W/$1/usr/part"; echo x > "$W/$1/files/part"
+  printf '%s\n' '[Runtime]' "name=$1" "$3" '[Context]' 'shared=network;ipc;' 'devices=all;' \
+    'sockets=x11;pulseaudio;session-bus;system-bus;' 'filesystems=host;' 'features=devel;' \
+    '[Session Bus Policy]' 'org.freedesktop.Flatpak=talk' \
+    '[Environment]' "FROM_${1##*.}=yes" > "$W/$1/metadata"
+  flatpak build-export --disable-sandbox --runtime "$R" "$W/$1" "$2"
+}
+{ part org.pikko.Platform 1 "runtime=org.pikko.Platform/$A/1
+sdk=org.pikko.Platform/$A/1"
+  part $ID.Extra stable "[ExtensionOf]
+ref=$REF"
+  ostree --repo="$R" checkout -U "$REF" "$W/v2" \
+    && sed -i -e "s|^runtime=.*|runtime=org.pikko.Platform/$A/1|" -e '/^sdk=/d' "$W/v2/metadata" \
+    && printf '\n[Extension %s]\ndirectory=extra\nversion=stable\n' "$ID.Extra" >> "$W/v2/metadata" \
+    && mkdir -p "$W/v2/files/extra" \
+    && flatpak build-export --disable-sandbox "$R" "$W/v2" stable \
+    && flatpak build-update-repo "$R"; } >"$W/parts.txt" 2>&1
+export PIKKO_FLATPAK_PARTS=1
+GAINS=$(gains); PIN=$(pin); V2=$(newest)
+$H update flatpak $ID "$PIN" >"$W/update.txt" 2>&1; URC=$?
+unset PIKKO_FLATPAK_PARTS
+CAME=$(flatpak list --user --runtime --columns=application 2>/dev/null | sort | tr '\n' ' ')
+cat > "$W/bwrap" <<PY
+#!/usr/bin/python3
+import glob, json, os, sys
+a, i = [], 1
+while i < len(sys.argv):
+    if sys.argv[i] == "--args":
+        with os.fdopen(int(sys.argv[i + 1]), "rb") as f:
+            a += [x.decode() for x in f.read().split(b"\0")]
+        i += 2
+    else:
+        a.append(sys.argv[i]); i += 1
+if any(x.endswith("ldconfig") for x in a):
+    # Flatpak first has a cache of libraries made; an empty one will do.
+    out = a[a.index("-C") + 1]
+    for k, x in enumerate(a):
+        if x == "--bind" and out.startswith(a[k + 2] + "/"):
+            open(a[k + 1] + out[len(a[k + 2]):], "w").close()
+else:
+    info = [open(p).read() for p in glob.glob("$W/run/.flatpak/*/info")]
+    json.dump({"args": a, "info": info}, open("$W/start.json", "w"))
+PY
+chmod +x "$W/bwrap"
+env -u DBUS_SESSION_BUS_ADDRESS FLATPAK_BWRAP="$W/bwrap" flatpak run --user $ID >"$W/run.txt" 2>&1
+RIGHTS=$(python3 - "$W/start.json" 2>&1 <<'PY'
+import configparser, json, sys
+d = json.load(open(sys.argv[1]))
+a = d["args"]
+assert len(d["info"]) == 1, "one start"
+c = configparser.RawConfigParser(delimiters=("=",), strict=False); c.optionxform = str
+c.read_string(d["info"][0])
+got = {k: sorted(filter(None, v.split(";"))) for k, v in c["Context"].items()}
+assert got == {"shared": ["network"], "sockets": ["x11"], "filesystems": ["home"]}, got
+assert not [s for s in c.sections() if "Policy" in s], c.sections()
+pairs = list(zip(a, a[1:], a[2:]))
+assert ("--dev-bind", "/dev", "/dev") not in pairs, "all devices"
+assert "--unshare-ipc" in a, "ipc"
+# The runtime's settings are there, so its metadata was read and only its rights were dropped.
+assert ("--setenv", "FROM_Platform", "yes") in pairs, "the runtime's metadata wasn't used"
+print("the app's own")
+PY
+)
+if [ "$URC" = 0 ] && [ -n "$PIN" ] && [ -z "$GAINS" ] && [ "$(here)" = "$V2" ] \
+   && [ "$CAME" = "$ID.Extra org.pikko.Platform " ] && [ "$RIGHTS" = "the app's own" ]; then
+  ok what_comes_with_an_update_gives_the_app_nothing
+else
+  fail what_comes_with_an_update_gives_the_app_nothing "urc=$URC pin=$PIN gains=$GAINS here=$(here) v2=$V2 came=$CAME rights=$RIGHTS update=$(cat "$W/update.txt") run=$(cat "$W/run.txt") parts=$(cat "$W/parts.txt")"
+fi
+export PIKKO_FLATHUB_URL=$OLD_URL
+
 # install_of_missing_ref_is_not_found
 fresh
 $H refresh >/dev/null

@@ -114,7 +114,7 @@ test("Slides: a change made while the deck is written is still unsaved", async (
 
 test("Slides: an undo made while the deck is written is still unsaved", async ({ page }) => {
   await mount(page, "presentation");
-  await slides(page).getByRole("button", { name: "Add slide" }).click();
+  await slides(page).getByRole("button", { name: "New slide" }).click();
   await expect(slides(page).locator(".sorter-item")).toHaveCount(2);
   await hold(page, "slides_save_end");
   await saveDeck(page);
@@ -152,7 +152,7 @@ test("Slides: New asks again when the deck changed while it was saved", async ({
   await title(page).fill("Two");
   await letGo(page);
   await expect(ask).toBeVisible();
-  await expect(title(page)).toHaveValue("Two");
+  await expect(title(page)).toHaveText("Two");
   expect(await count(page, "slides_new")).toBe(1);
 });
 
@@ -246,7 +246,7 @@ const EDITORS = [
     body: (text: string) => `window.__pikkoSlidesBody = ${JSON.stringify(deckOf(text))};`,
     frame: slides,
     editor: title,
-    shows: (page: Page, text: string) => expect(title(page)).toHaveValue(text),
+    shows: (page: Page, text: string) => expect(title(page)).toHaveText(text),
     refused: "Another deck is open here now, so nothing was saved.",
     gone: "That deck isn't available any more. Open a deck, or make a new one.",
     ending: "pikkoslides",

@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use pikko_agent::business::BusinessSetup;
+use pikko_agent::business::site::HttpFetcher;
 use pikko_agent::clock::Clock;
 use pikko_agent::computer::consent::GsettingsAccess;
 use pikko_agent::computer::service::{
@@ -287,6 +289,20 @@ fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
     }
 }
 
+/// How the business setup reads sites with --fake-system. Debug test builds
+/// only: PIKKO_TEST_SITE_ORIGIN (`http://127.0.0.1:PORT`) sends every read to
+/// a practice site on this computer.
+fn site_fetcher() -> Arc<dyn pikko_agent::business::site::Fetcher> {
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    if let Some(origin) = std::env::var("PIKKO_TEST_SITE_ORIGIN")
+        .ok()
+        .and_then(|o| pikko_agent::business::site::Url::parse(&o).ok())
+    {
+        return Arc::new(HttpFetcher::with_test_origin(origin));
+    }
+    Arc::new(HttpFetcher::new())
+}
+
 /// The service, and the staging folder to tidy (if any).
 fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option<PathBuf>)> {
     let cap: f64 = env_or("PIKKO_MONTHLY_CAP_USD", "5").parse().unwrap_or(5.0);
@@ -330,6 +346,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
                 files_write::Grant::for_home(&home, j.dir()),
             );
         }
+        pikko_agent::business::tool::register(&mut registry, home.clone());
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
@@ -396,6 +413,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
             .with_prefs_file(prefs_path)
             .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")));
         service.files_home = Some(home_for_files);
+        service = service.with_business(Arc::new(BusinessSetup::new(site_fetcher())));
         service.clock = clock;
         if let Some(j) = journal {
             service = service.with_journal(j);
@@ -469,6 +487,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         Arc::new(pikko_agent::appsrc_runner::HelperRunner::new());
     pikko_agent::tools::apps_install::register(&mut registry, app_sources.clone());
     if let Some(home) = home_dir.clone() {
+        pikko_agent::business::tool::register(&mut registry, home.clone());
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
@@ -542,7 +561,8 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     .with_prefs(prefs, Some(prefs_path))
     .with_never_show_file(config.join("never-show.toml"))
-    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));
+    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")))
+    .with_business(Arc::new(BusinessSetup::new(Arc::new(HttpFetcher::new()))));
     let service = match journal {
         Some(j) => service.with_journal(j),
         None => service,

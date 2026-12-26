@@ -103,6 +103,21 @@ pub trait Tool: Send + Sync {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError>;
     async fn apply(&self, plan: &ActionPlan, args: &Value) -> Result<Outcome, ToolError>;
+    /// [`plan`](Self::plan), with the exact thing the yes is for when the
+    /// words can't name it (one version of an app). The executor keeps it with
+    /// the question and gives it to [`apply_pinned`](Self::apply_pinned) and to
+    /// nobody else; it never comes from the caller.
+    async fn plan_pinned(&self, args: &Value) -> Result<(ActionPlan, Option<String>), ToolError> {
+        Ok((self.plan(args).await?, None))
+    }
+    async fn apply_pinned(
+        &self,
+        plan: &ActionPlan,
+        args: &Value,
+        _pin: Option<&str>,
+    ) -> Result<Outcome, ToolError> {
+        self.apply(plan, args).await
+    }
 }
 
 #[derive(Default)]

@@ -181,6 +181,34 @@ pub const TASK_SNAPSHOT_MAX_ENTRIES: usize = 20_000;
 pub const TASK_ACTION: &str = "screen.task";
 
 /// The actions whose changes the journal keeps (agent mode).
+/// The files a business starter kit made (`result.paths`): Undo removes
+/// them. Each must be a plain absolute path to a file that is there now.
+fn created_files_snapshot(plan: &ActionPlan, outcome: &Outcome) -> Option<Snapshot> {
+    let Outcome::Done {
+        result: Some(result),
+        ..
+    } = outcome
+    else {
+        return None;
+    };
+    let mut created = Vec::new();
+    for p in result.get("paths")?.as_array()? {
+        let path = PathBuf::from(p.as_str()?);
+        let plain =
+            path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir));
+        if !plain || !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        created.push(path);
+    }
+    (!created.is_empty()).then(|| Snapshot {
+        id: Uuid::new_v4().simple().to_string(),
+        label: format!("Before: {}", plan.summary),
+        created: SystemTime::now(),
+        kind: SnapshotKind::Created { created },
+    })
+}
+
 pub fn is_journal_action(action: &str) -> bool {
     matches!(action, "files.write" | "files.move" | "files.delete")
 }
@@ -676,6 +704,9 @@ impl UndoStore for FallbackUndo {
         }
         if is_journal_action(&plan.action) {
             return journal_snapshot(plan, outcome);
+        }
+        if plan.action == crate::business::tool::STARTER_KIT {
+            return created_files_snapshot(plan, outcome);
         }
         if !matches!(plan.action.as_str(), "docs.create" | "docs.export") {
             return None;

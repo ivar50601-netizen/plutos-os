@@ -739,12 +739,23 @@ pub fn reading_list_from(
 /// The Settings app's id: only its process may call `SetRights`.
 pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 
-/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
-/// Settings app's own unit, as the dock starts it:
-/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
-/// launcher word, or none). Any other app that `pikko-app` hosts is not
-/// Settings.
+/// The App store's id: only its process may call `LaunchApp`.
+pub const STORE_APP: &str = "org.pikkoos.AppStore";
+
+/// What another caller of `LaunchApp` is told.
+pub const STORE_ONLY: &str = "Only the App store may open an app this way.";
+
+/// [`app_scope`] for Settings.
 pub fn settings_scope(cgroup: &str) -> bool {
+    app_scope(cgroup, SETTINGS_APP)
+}
+
+/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
+/// built-in app `app`'s own unit, as the dock starts it:
+/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
+/// launcher word, or none). Any other app that `pikko-app` hosts, a made app
+/// or an outside one included, is not it.
+pub fn app_scope(cgroup: &str, app: &str) -> bool {
     cgroup
         .lines()
         .filter_map(|l| l.rsplit(':').next())
@@ -763,8 +774,8 @@ pub fn settings_scope(cgroup: &str) -> bool {
                 return false;
             }
             let name = name.replace("\\x2d", "-");
-            name == SETTINGS_APP
-                || name.strip_suffix(SETTINGS_APP).is_some_and(|launcher| {
+            name == app
+                || name.strip_suffix(app).is_some_and(|launcher| {
                     launcher
                         .strip_suffix('-')
                         .is_some_and(|w| !w.is_empty() && !w.contains('.') && !w.contains('-'))
