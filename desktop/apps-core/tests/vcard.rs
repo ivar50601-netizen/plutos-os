@@ -479,7 +479,9 @@ fn a_line_folded_many_times_is_read_in_one_pass() {
 fn a_file_with_too_many_cards_reads_the_first_ones() {
     let mut text = String::new();
     for i in 0..MAX_CARDS + 3 {
-        text.push_str(&format!("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:P{i}\r\nEND:VCARD\r\n"));
+        text.push_str(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:P{i}\r\nEND:VCARD\r\n"
+        ));
     }
     let r = read(text.as_bytes(), 100);
     assert_eq!(r.people.len(), MAX_CARDS);
