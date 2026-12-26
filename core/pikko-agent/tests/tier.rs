@@ -48,6 +48,20 @@ fn storage_delete_can_never_just_do_it() {
 }
 
 #[test]
+fn a_file_that_runs_at_sign_in_can_never_just_do_it() {
+    let mut p = Policy::defaults();
+    // It isn't a setting of its own, so it can't be set on its own...
+    assert!(p.set("files.startup", Tier::JustDoesIt).is_err());
+    assert_eq!(p.tier_for("files.startup"), Tier::AsksFirst);
+    // ...and letting all of files "just do it" still leaves it asking first.
+    p.set("files.*", Tier::JustDoesIt).unwrap();
+    assert_eq!(p.tier_for("files.startup"), Tier::AsksFirst);
+    // And a request to let it "just do it" is told that it always asks.
+    assert!(pikko_agent::tier::always_asks("files.startup"));
+    assert!(pikko_agent::tier::always_asks("files.*"));
+}
+
+#[test]
 fn wildcard_override_never_beats_a_more_specific_default() {
     let mut p = Policy::defaults();
     p.set("storage.*", Tier::Off).unwrap();

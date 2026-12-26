@@ -44,7 +44,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Parser)]
-#[command(name = "agentd", about = "The Pikko assistant")]
+#[command(name = "agentd", version, about = "The Pikko assistant")]
 struct Args {
     /// Socket to listen on. Defaults to $XDG_RUNTIME_DIR/pikko/agentd.sock.
     #[arg(long)]

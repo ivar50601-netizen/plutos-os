@@ -30,14 +30,14 @@ permissions:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') }}
-# Where jobs run (ADR-0046). The Linux x64 unit jobs (what a pull request and
-# main run) ask for hetzner, the three runners on the Hetzner computer, for a
-# pull request from a branch of this repository and for a push to main,
-# release/** or integration-*; everything else (a fork's pull request, the
-# schedule) gets GitHub's ubuntu-24.04, and so does packaging-scripts, which
-# needs sudo. Remote tests (remote-test.yml, started by hand by writers) ask
-# for the label remote, which only one of the three carries, so a pull
-# request always has two of them; no job here asks for remote. The full-run
+# Where jobs run (ADR-0046, ADR-0064). The Linux x64 unit jobs (what a pull
+# request and main run) ask for hetzner, the three runners on the Hetzner
+# computer, only for a push to main, release/** or integration-*; every pull
+# request (this repository's and a fork's) and the schedule get GitHub's
+# ubuntu-24.04, and so does packaging-scripts, which needs sudo. Remote
+# tests (remote-test.yml, started by hand by writers) ask for the label
+# remote, which only one of the three carries, so main always has two of
+# them; no job here asks for remote. The full-run
 # Docker jobs ask for integration (the home PC, dedicated to full runs; it has
 # KVM), only for a push to a release/** or integration-* branch; macOS and
 # arm64 stay on GitHub. The guards only stop honest mistakes: a fork's pull
@@ -60,7 +60,7 @@ jobs:
   # whose attribution check still runs) and full (every job). It only reads
   # git.
   changes:
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     outputs:
       code: ${{ steps.plan.outputs.code }}
       full: ${{ steps.plan.outputs.full }}
@@ -83,7 +83,7 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -124,7 +124,7 @@ jobs:
   test-hooks:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -167,7 +167,7 @@ jobs:
   core-clippy:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -268,7 +268,7 @@ jobs:
   # No tool attribution in commit messages or tracked files.
   no-attribution:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
       # job before left, its .git hooks and config included, survives).
@@ -315,7 +315,7 @@ jobs:
   notices:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -378,7 +378,7 @@ jobs:
       matrix:
         # macOS in a full run only.
         os: ${{ fromJSON(needs.changes.outputs.full == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || matrix.os }}
     timeout-minutes: 45
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -457,7 +457,7 @@ jobs:
   desktop-lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a
@@ -1013,7 +1013,7 @@ jobs:
   core-office:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     # A tag of this run's own (two runs on one computer).
     env:
@@ -1080,7 +1080,7 @@ jobs:
   core-appsrc:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     # A tag of this run's own (two runs on one computer).
     env:
@@ -1115,7 +1115,7 @@ jobs:
   pap:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))) && fromJSON('["self-hosted", "hetzner"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # Our runners keep their workspace: start from an empty one (nothing a

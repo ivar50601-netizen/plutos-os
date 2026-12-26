@@ -190,13 +190,14 @@ for f in "$wf" "$phase"; do
     grep -q 'build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs' "$f" || fail "$(basename "$f") does not build the testing suite"
 done
 # 10. The project's own runners. hetzner (the Hetzner computer) takes the
-#     unit jobs of this repository's pull requests and pushes, and (one of its
-#     runners, labelled remote) remote tests; integration (the home PC) the
-#     full runs. Neither ever runs anything for a fork's pull request, and
+#     unit jobs of pushes to main, release/** and integration-* (ADR-0064:
+#     pull requests run on GitHub's runners), and (one of its runners,
+#     labelled remote) remote tests; integration (the home PC) the full runs.
+#     Neither ever runs anything for a pull request, and
 #     nothing on them needs sudo, installs a toolchain or uses actions/cache.
 #     Every runs-on that names them is one of the guarded forms below, word
 #     for word, so a change to a guard has to change this test too.
-guard_box="(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-')))"
+guard_box="github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 guard_int="github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/integration-'))"
 own_runs_on() { # $1: line -> prints box or integration when it is a guarded form
     for pre in "" "matrix.arch == 'amd64' && " "matrix.os == 'ubuntu-24.04' && " "matrix.os == 'ubuntu-24.04' && needs.changes.outputs.code == 'true' && "; do
@@ -252,13 +253,12 @@ for f in "$root"/.github/workflows/*.yml; do
         END { check(); exit bad }
     ' "$f" || fail "$name: sudo or actions/cache on an own runner (above)"
 done
-# The guards as GitHub evaluates them: a fork's pull request and the schedule
-# get GitHub's runners; this repository's pull requests and pushes to main,
-# release/** and integration-* get hetzner (the unit jobs); release/** and
-# integration-* pushes get integration (the full-run jobs).
+# The guards as GitHub evaluates them: every pull request (a fork's and this
+# repository's, ADR-0064) and the schedule get GitHub's runners; pushes to
+# main, release/** and integration-* get hetzner (the unit jobs); release/**
+# and integration-* pushes get integration (the full-run jobs).
 eval_box() { # event repo-of-head ref
-    if { [ "$1" = pull_request ] && [ "$2" = plutos-operating-system/plutos-os ]; } ||
-        { [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; }; then echo box; else echo github; fi
+    if [ "$1" = push ] && case "$3" in refs/heads/main | refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; then echo box; else echo github; fi
 }
 eval_int() { # event ref
     if [ "$1" = push ] && case "$2" in refs/heads/release/* | refs/heads/integration-*) true ;; *) false ;; esac; then echo integration; else echo github; fi
@@ -270,7 +270,7 @@ eval_int() { # event ref
 [ "$(eval_int schedule refs/heads/main)" = github ] || fail "the schedule reaches integration"
 [ "$(eval_box push "" refs/heads/feature)" = github ] || fail "another branch reaches pikko-box"
 [ "$(eval_int push refs/heads/main)" = github ] || fail "main reaches integration"
-[ "$(eval_box pull_request plutos-operating-system/plutos-os refs/pull/1/merge)" = box ] || fail "this repository's pull request does not reach pikko-box"
+[ "$(eval_box pull_request plutos-operating-system/plutos-os refs/pull/1/merge)" = github ] || fail "this repository's pull request reaches pikko-box (ADR-0064: GitHub's runners)"
 [ "$(eval_box push "" refs/heads/main)" = box ] || fail "main does not reach pikko-box"
 [ "$(eval_int push refs/heads/release/0.5)" = integration ] || fail "a release branch does not reach integration"
 [ "$(eval_int push refs/heads/integration-0.4.0)" = integration ] || fail "an integration branch does not reach integration"
@@ -285,8 +285,9 @@ for job in desktop-ui desktop-session os-labwc core-package desktop-package desk
     [ "$(own_runs_on "$line")" = integration ] || fail "ci.yml: $job does not run on the integration runner"
 done
 # The Linux x64 unit jobs (what gates a merge) run on the hetzner runners for
-# this repository's pull requests and pushes (ADR-0046); packaging-scripts
-# needs sudo, so it stays on GitHub's runner.
+# pushes to main, release/** and integration-* (ADR-0046), and on GitHub's
+# for every pull request (ADR-0064); packaging-scripts needs sudo, so it
+# stays on GitHub's runner.
 for job in changes no-attribution test test-hooks core-clippy notices desktop-logic desktop-lint core-office core-appsrc pap; do
     line=$(job_text "$job" | sed -n 's/^    runs-on: /runs-on: /p')
     [ "$(own_runs_on "$line")" = box ] || fail "ci.yml: the unit job $job does not run on the hetzner runners"

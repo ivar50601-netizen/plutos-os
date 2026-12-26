@@ -1399,3 +1399,38 @@ async fn a_local_model_that_stops_answering_drops_the_feature() {
             .any(|f| f == "local_model")
     );
 }
+
+#[tokio::test]
+async fn letting_an_always_ask_action_just_do_it_is_not_called_saved() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![], &ran);
+    let said = |r: Response| match r {
+        Response::Done { message, .. } => message,
+        other => panic!("{other:?}"),
+    };
+    let set = |action: &str, tier| Request::SetTier {
+        action: action.into(),
+        tier,
+    };
+    for action in ["storage.delete", "apps.install", "online.send"] {
+        let m = said(svc.handle(set(action, pikko_agent::Tier::JustDoesIt)).await);
+        assert!(m.contains("always asks first"), "{action}: {m}");
+        assert!(!m.contains("Saved"), "{action}: {m}");
+    }
+    let m = said(
+        svc.handle(set("storage.*", pikko_agent::Tier::JustDoesIt))
+            .await,
+    );
+    assert!(m.contains("always ask first"), "{m}");
+    // Saying "off" or "asks first" is saved as asked, and so is an ordinary action.
+    let m = said(
+        svc.handle(set("storage.delete", pikko_agent::Tier::Off))
+            .await,
+    );
+    assert_eq!(m, "Saved.");
+    let m = said(
+        svc.handle(set("audio.volume", pikko_agent::Tier::JustDoesIt))
+            .await,
+    );
+    assert_eq!(m, "Saved.");
+}

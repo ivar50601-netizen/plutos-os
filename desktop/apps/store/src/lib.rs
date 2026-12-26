@@ -281,6 +281,11 @@ impl StoreModule {
             }
             AppCall::StoreUpdates => self.updates().await,
             AppCall::StorePicked => self.picked().await,
+            AppCall::StoreCharts { kind } => self.charts(&kind).await,
+            AppCall::StoreRating { source, id } => {
+                let app = parse(source, &id)?;
+                self.rating(&app).await
+            }
             AppCall::StoreOpen { source, id } => {
                 let app = parse(source, &id)?;
                 self.open(&app).await

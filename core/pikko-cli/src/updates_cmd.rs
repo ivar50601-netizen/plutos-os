@@ -81,6 +81,22 @@ pub fn channel(to: Option<updates::Channel>) -> u8 {
     0
 }
 
+/// What `pikko-snapup prepare` prints when there is nothing to update.
+const SNAPUP_NOTHING: &str = "Nothing to update.";
+
+/// What to say after `pikko-snapup prepare` succeeded. It also succeeds when
+/// it had nothing to prepare, and then no restart is needed.
+fn snapup_words(out: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&out.stdout);
+    if said.trim() == SNAPUP_NOTHING {
+        return SNAPUP_NOTHING.to_string();
+    }
+    format!(
+        "The update was prepared in a snapshot. Restart this computer to start it.\n{}",
+        tail(out)
+    )
+}
+
 /// The last few lines a program said, with control characters removed.
 fn tail(out: &std::process::Output) -> String {
     let text = format!(
@@ -168,10 +184,7 @@ pub fn now() -> u8 {
         return 1;
     }
     if via_snapup {
-        println!(
-            "The update was prepared in a snapshot. Restart this computer to start it.\n{}",
-            tail(&out)
-        );
+        println!("{}", snapup_words(&out));
         return 0;
     }
     match (before, installed_pikko_version()) {
@@ -299,4 +312,42 @@ fn mac(on: Option<bool>) -> u8 {
         None => println!("Last check: not yet"),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snapup_words;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn said(stdout: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn nothing_to_update_asks_for_no_restart() {
+        assert_eq!(
+            snapup_words(&said("Nothing to update.\n")),
+            "Nothing to update."
+        );
+    }
+
+    #[test]
+    fn a_prepared_update_asks_for_a_restart() {
+        for line in [
+            "Ready for the next restart: 7 (4 packages).",
+            "An update is already ready for the next restart: 7.",
+        ] {
+            let words = snapup_words(&said(&format!("{line}\n")));
+            assert!(
+                words.starts_with("The update was prepared in a snapshot."),
+                "{words}"
+            );
+            assert!(words.contains("Restart this computer"), "{words}");
+            assert!(words.ends_with(line), "{words}");
+        }
+    }
 }

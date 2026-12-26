@@ -3,6 +3,7 @@
 
 mod packagekit;
 mod protocol;
+mod ratings;
 mod shelf;
 mod snap;
 mod web;

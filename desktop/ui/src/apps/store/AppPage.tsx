@@ -7,9 +7,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
 import { Button } from "@plutos/app/components/Button";
 import { RemoveButton } from "./Library";
-import { AppButton, Blocks, Icon, Quiet, Rows, Section, Waiting } from "./parts";
+import { AppButton, averageText, Blocks, Icon, Quiet, RATED_BY, ratingsText, Rows, Section, Waiting } from "./parts";
 import { useStore } from "./state";
-import { dateText, type DetailView, type EntryView, type Loaded, type PageView, type PictureView, type RowView, type Source, sourceKey, words } from "./types";
+import { dateText, type DetailView, type EntryView, type Loaded, type PageView, type PictureView, type Rating, type RowView, type Source, sourceKey, words } from "./types";
 
 /** This many blocks of an app's own words, then "Show more". */
 const SHORT = 3;
@@ -199,6 +199,10 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
   const key = sourceKey(entry.source, entry.id);
   const about = useAnswer<PageView>(key, () => appCall({ call: "store_page", args }));
   const plan = useAnswer<DetailView>(key, () => appCall({ call: "store_detail", args }));
+  // Asked for on its own: the page doesn't wait for it, and without an answer
+  // there is just no rating. Only Flathub's apps can have one.
+  const stars = useAnswer<{ rating: Rating | null }>(key, entry.source === "flatpak" ? () => appCall({ call: "store_rating", args }) : null);
+  const rating = ok(stars)?.rating ?? null;
   const page = ok(about);
   const detail = ok(plan);
   const shown = page ?? entry;
@@ -209,6 +213,7 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
 
   const internet = detail?.answers?.find((a) => a.what === "Use the internet")?.answer;
   const facts: [string, string][] = [];
+  if (rating) facts.push([averageText(rating), `out of 5, ${ratingsText(rating)}`]);
   if (page && page.version !== "") facts.push([page.version, "version"]);
   if (page?.updated_unix) facts.push([dateText(page.updated_unix), "last update"]);
   const size = detail?.download_text || shown.size_text;
@@ -259,6 +264,7 @@ export function AppPage({ entry, row, onSource }: { entry: EntryView; row: RowVi
           ))}
         </dl>
       ) : null}
+      {rating ? <p class="hint rated-by">{RATED_BY}</p> : null}
 
       {page && page.picture_count > 0 ? <Pictures key={`shots:${key}`} entry={entry} count={page.picture_count} /> : null}
 

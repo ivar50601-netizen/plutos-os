@@ -30,8 +30,14 @@ pub fn strip_control(text: &str, keep_newlines: bool) -> String {
                         }
                     }
                 }
+                // Any other escape: intermediate characters (space to /), then
+                // one final character. `ESC ( B` is one of these.
                 Some(_) => {
-                    chars.next();
+                    for n in chars.by_ref() {
+                        if !('\u{20}'..='\u{2f}').contains(&n) {
+                            break;
+                        }
+                    }
                 }
                 None => {}
             },

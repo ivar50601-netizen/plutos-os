@@ -499,6 +499,20 @@ pub enum AppCall {
     /// Store: popular apps of the kinds already installed, chosen on this
     /// computer (what is installed is never sent anywhere).
     StorePicked,
+    /// Store: the most installed apps over the last month and the highest
+    /// rated among them, of games or of every other kind. Any other word is
+    /// refused.
+    StoreCharts {
+        #[ts(type = "\"games\" | \"apps\"")]
+        kind: String,
+    },
+    /// Store: one app's star average and how many rated it, or null. The
+    /// service is asked for every app's at once, never for this one's.
+    StoreRating {
+        #[ts(type = "\"apt\" | \"snap\" | \"flatpak\"")]
+        source: Source,
+        id: String,
+    },
     /// Store: ask to install. The question is shown on the shell's dock, never
     /// in this window; the outcome comes back as a store event.
     StoreInstall {
@@ -2416,6 +2430,8 @@ impl AppCall {
             | AppCall::StorePage { .. }
             | AppCall::StorePictures { .. }
             | AppCall::StorePicked
+            | AppCall::StoreCharts { .. }
+            | AppCall::StoreRating { .. }
             | AppCall::StoreInstall { .. }
             | AppCall::StoreUpdate { .. }
             | AppCall::StoreUpdates

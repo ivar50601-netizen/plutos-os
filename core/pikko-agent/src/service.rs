@@ -831,7 +831,18 @@ impl Service {
                     .collect(),
             ),
             Request::SetTier { action, tier } => match self.executor.set_tier(&action, tier) {
-                Ok(toml) => self.save_settings(&toml, "Saved."),
+                Ok(toml) => {
+                    let said = if tier != crate::tier::Tier::JustDoesIt
+                        || !crate::tier::always_asks(&action)
+                    {
+                        "Saved."
+                    } else if action.ends_with('*') {
+                        "I saved it, but actions that change or remove things always ask first, so those stay on \"asks first\"."
+                    } else {
+                        "This action always asks first, so I left it on \"asks first\"."
+                    };
+                    self.save_settings(&toml, said)
+                }
                 Err(e) => Response::Refused {
                     message: e.to_string(),
                     place: None,

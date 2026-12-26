@@ -9,6 +9,7 @@ import {
   type CardView,
   type EntryView,
   isSource,
+  type Rating,
   type Reach,
   type RowView,
   type Source,
@@ -131,20 +132,43 @@ export function AppButton({ entry, primary, busy, opens }: { entry: Pick<EntryVi
 }
 
 /** One app in a list: it opens the app's page, with what to do at the end. */
-export function Row({ entry, row, line, meta, end }: { entry: EntryView; row?: RowView | null; line?: string; meta?: boolean; end?: ComponentChildren }) {
+export function Row({
+  entry,
+  row,
+  line,
+  meta,
+  end,
+  rank,
+  place = "",
+  waits = true,
+}: {
+  entry: EntryView;
+  row?: RowView | null;
+  line?: ComponentChildren;
+  meta?: boolean;
+  end?: ComponentChildren;
+  /** Its number in a chart. */
+  rank?: number;
+  /** Tells the rows of one app in two lists apart. */
+  place?: string;
+  /** Says when a question about it waits; once is enough on a page. */
+  waits?: boolean;
+}) {
   const { open } = useStore();
   const key = sourceKey(entry.source, entry.id);
   const under = line ?? entry.summary;
   return (
     <li class="row">
-      <button type="button" class="row-main" data-open={key} data-pap-key={`store.app.${key}`} onClick={() => open(entry, row)}>
+      <button type="button" class="row-main" data-open={`${place}${key}`} data-pap-key={`store.app.${place}${key}`} onClick={() => open(entry, row)}>
+        {rank ? <span class="rank">{rank}</span> : null}
         <Icon src={entry.icon} />
         <span class="row-text">
           <span class="row-name" data-part="name" dir="auto">
             {entry.name}
           </span>
           {under !== "" ? (
-            <span class="row-sum" dir="auto">
+            // The app's own words go their own way; a line of ours goes the page's.
+            <span class="row-sum" dir={typeof under === "string" ? "auto" : undefined}>
               {under}
             </span>
           ) : null}
@@ -160,7 +184,7 @@ export function Row({ entry, row, line, meta, end }: { entry: EntryView; row?: R
         </span>
       </button>
       <span class="row-end">{end === undefined ? <AppButton entry={entry} /> : end}</span>
-      <Waiting id={key} />
+      {waits ? <Waiting id={key} /> : null}
       {row && row.others.length > 0 ? (
         <div class="also" role="group" aria-label={`${entry.name} is also in`}>
           <span class="also-label">Also in:</span>
@@ -174,6 +198,44 @@ export function Row({ entry, row, line, meta, end }: { entry: EntryView; row?: R
     </li>
   );
 }
+
+const STAR = "M12 2.6l2.9 6 6.5.9-4.7 4.6 1.1 6.5L12 17.5l-5.8 3.1 1.1-6.5L2.6 9.5l6.5-.9z";
+const FIVE = [0, 1, 2, 3, 4];
+
+/** Five stars, filled as far as the average goes. They only decorate: the
+    number beside them says it. */
+function Stars({ average }: { average: number }) {
+  const five = (
+    <svg viewBox="0 0 120 24" width="75" height="15" fill="currentColor">
+      {FIVE.map((i) => (
+        <path key={i} d={STAR} transform={`translate(${i * 24} 0)`} />
+      ))}
+    </svg>
+  );
+  return (
+    <span class="stars" aria-hidden="true">
+      {five}
+      <span class="stars-on" style={{ width: `${average * 20}%` }}>
+        {five}
+      </span>
+    </span>
+  );
+}
+
+/** One figure after the point, as the ratings are read: 4.0, not 4. */
+export const averageText = (r: Rating) => r.average.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+export const ratingsText = (r: Rating) => `${r.count.toLocaleString()} ${r.count === 1 ? "rating" : "ratings"}`;
+export const RATED_BY = "Ratings are from the Open Desktop Ratings Service. People on many Linux systems send them.";
+
+export const StarLine = ({ rating }: { rating: Rating }) => (
+  <span class="star-line">
+    <Stars average={rating.average} />
+    <span>{averageText(rating)}</span>
+    <span class="sr-only"> out of 5, </span>
+    {/* The number stays before its word on a right-to-left page. */}
+    <span dir="auto">{ratingsText(rating)}</span>
+  </span>
+);
 
 /** Apps in columns, as many as fit. */
 export const Rows = ({ label, apps }: { label: string; apps: EntryView[] }) => (

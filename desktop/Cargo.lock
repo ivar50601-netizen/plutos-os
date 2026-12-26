@@ -2377,6 +2377,7 @@ dependencies = [
  "prost",
  "serde",
  "unicode-normalization",
+ "unicode-segmentation",
 ]
 
 [[package]]

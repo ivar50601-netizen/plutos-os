@@ -7,8 +7,9 @@
 //! (and has checked the signature of), so looking at a Flathub app asks nobody
 //! anything except for its pictures.
 
+use crate::ratings::{Rating, Ratings};
 use crate::snap::{STORE_FIELDS, STORE_FIND_URL, installable_from_store};
-use crate::web::{Answer, Ask, FetchError, Web};
+use crate::web::{Answer, Ask, FetchError, LIST, Web};
 use pikko_appsrc::details::{POPULAR, is_list, main_category};
 use pikko_appsrc::{AppRef, Details, Source, SourceBackend, SourceError};
 use serde_json::{Value, json};
@@ -23,9 +24,12 @@ const CATEGORY_PAGE: usize = 60;
 const PICKED_MAX: usize = 12;
 /// The lists that open with pictures, how many, and how many apps are tried
 /// for them: at most that many requests, however long the list is.
-const WITH_CARDS: [&str; 2] = ["game", POPULAR];
+const WITH_CARDS: [&str; 2] = [GAME, POPULAR];
 const CARDS_MAX: usize = 3;
 const CARD_TRIES: usize = 6;
+/// The rows of a chart.
+const CHART_MAX: usize = 10;
+const GAME: &str = "game";
 /// How wide the pictures at the top of the page are drawn, on a sharp screen.
 const WIDE: u32 = 1248;
 /// And the ones on an app's page.
@@ -159,6 +163,7 @@ impl Shelf {
                 key: "app-of-the-day",
                 fresh: &|v, _| v["day"] == day.as_str(),
                 good: &|v| flathub_id(v).is_some() && v["day"].is_string(),
+                limits: LIST,
             }),
         );
         let week = lists.take(
@@ -169,6 +174,7 @@ impl Shelf {
                 key: "apps-of-the-week",
                 fresh: &|_, age| age < DAY / 2,
                 good: &|v| v["apps"].is_array(),
+                limits: LIST,
             }),
         );
         let snaps = lists.take(
@@ -179,6 +185,7 @@ impl Shelf {
                 key: "snap-featured",
                 fresh: &|_, age| age < DAY,
                 good: &|v| v["results"].is_array(),
+                limits: LIST,
             }),
         );
 
@@ -257,6 +264,12 @@ impl Shelf {
         backends: &[Box<dyn SourceBackend>],
         word: &str,
     ) -> Result<(bool, Vec<Details>), SourceError> {
+        let a = self.hits(word)?;
+        let ids = ids_in(&a.value["hits"], CATEGORY_PAGE);
+        Ok((a.old, lookup(backends, Source::Flatpak, &ids)?))
+    }
+
+    fn hits(&self, word: &str) -> Result<Answer, SourceError> {
         if !is_list(word) {
             return Err(SourceError::NotFound);
         }
@@ -265,15 +278,75 @@ impl Shelf {
         } else {
             format!("category/{word}")
         };
-        let a = self.web.json(&Ask {
+        self.web.json(&Ask {
             source: Source::Flatpak,
             url: &format!("{FLATHUB}/collection/{place}?page=1&per_page={CATEGORY_PAGE}"),
             key: &format!("category-{word}"),
             fresh: &|_, age| age < DAY,
             good: &|v| v["hits"].is_array(),
-        })?;
-        let ids = ids_in(&a.value["hits"], CATEGORY_PAGE);
-        Ok((a.old, lookup(backends, Source::Flatpak, &ids)?))
+            limits: LIST,
+        })
+    }
+
+    /// The most installed games, or apps that aren't games, over the last
+    /// month, and the highest rated among them. The lists are those of the
+    /// Games and Apps pages. `rated` is null when there are no ratings to be
+    /// had; the installs are shown all the same.
+    pub fn charts(
+        &self,
+        backends: &[Box<dyn SourceBackend>],
+        games: bool,
+    ) -> Result<Value, SourceError> {
+        let a = self.hits(if games { GAME } else { POPULAR })?;
+        let mut ids: Vec<String> = Vec::new();
+        let mut installs: HashMap<String, u64> = HashMap::new();
+        for hit in a.value["hits"].as_array().into_iter().flatten() {
+            let (Some(id), Some(n)) = (flathub_id(hit), hit["installs_last_month"].as_u64()) else {
+                continue;
+            };
+            let is_game = hit["main_categories"] == GAME;
+            if ids.len() < CATEGORY_PAGE && (games || !is_game) && !installs.contains_key(&id) {
+                ids.push(id.clone());
+                installs.insert(id, n);
+            }
+        }
+        // The sort is stable: with as many installs Flathub's order stays.
+        ids.sort_by_key(|id| std::cmp::Reverse(installs[id]));
+        let apps = lookup(backends, Source::Flatpak, &ids)?;
+        let ratings = Ratings::load(&self.web).ok();
+        let rated = ratings.as_ref().map(|r| {
+            let mut rated: Vec<(Rating, &Details)> = apps
+                .iter()
+                .filter_map(|d| Some((r.of(&d.entry.app.id)?, d)))
+                .collect();
+            rated.sort_by(|(a, _), (b, _)| {
+                let by_stars = b.average.total_cmp(&a.average);
+                by_stars.then(b.count.cmp(&a.count))
+            });
+            let rows = rated.iter().take(CHART_MAX);
+            rows.map(|(r, d)| json!({"entry": d.entry, "rating": r.json()}))
+                .collect::<Vec<_>>()
+        });
+        let most = apps.iter().take(CHART_MAX);
+        Ok(json!({
+            "old": a.old || ratings.is_some_and(|r| r.old()),
+            "installed": most
+                .map(|d| json!({"entry": d.entry, "installs": installs[&d.entry.app.id]}))
+                .collect::<Vec<_>>(),
+            "rated": rated,
+        }))
+    }
+
+    /// An app's stars, or null. Only Flathub's ids are the service's own: an
+    /// Ubuntu app's id has lost its ending here, and a snap is filed under a
+    /// number. For those nothing is asked.
+    pub fn rating(&self, app: &AppRef) -> Result<Value, SourceError> {
+        if app.source != Source::Flatpak {
+            return Ok(Value::Null);
+        }
+        Ok(json!(
+            Ratings::load(&self.web)?.of(&app.id).map(|r| r.json())
+        ))
     }
 
     /// Popular apps of the kinds the person already has, most shared kind

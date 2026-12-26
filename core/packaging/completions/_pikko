@@ -1,0 +1,1023 @@
+#compdef pikko
+
+autoload -U is-at-least
+
+_pikko() {
+    typeset -A opt_args
+    typeset -a _arguments_options
+    local ret=1
+
+    if is-at-least 5.2; then
+        _arguments_options=(-s -S -C)
+    else
+        _arguments_options=(-s -C)
+    fi
+
+    local context curcontext="$curcontext" state line
+    _arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'-V[Print version]' \
+'--version[Print version]' \
+":: :_pikko_commands" \
+"*::: :->pikko" \
+&& ret=0
+    case $state in
+    (pikko)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-command-$line[1]:"
+        case $line[1] in
+            (ask)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::text:_default' \
+&& ret=0
+;;
+(approve)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'--always[Keep the yes (an app'\''s first-use question\: "Always")]' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+&& ret=0
+;;
+(decline)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':id:_default' \
+&& ret=0
+;;
+(undo)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(empty-staging)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(device-only)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':state:(on off)' \
+&& ret=0
+;;
+(tiers)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pikko__subcmd__tiers_commands" \
+"*::: :->tiers" \
+&& ret=0
+
+    case $state in
+    (tiers)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-tiers-command-$line[1]:"
+        case $line[1] in
+            (ok)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':action:_default' \
+'*::tier:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__tiers__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-tiers-help-command-$line[1]:"
+        case $line[1] in
+            (ok)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(updates)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pikko__subcmd__updates_commands" \
+"*::: :->updates" \
+&& ret=0
+
+    case $state in
+    (updates)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-updates-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(on)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(channel)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::name -- Leave out to show the channel:(stable testing)' \
+&& ret=0
+;;
+(now)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__updates__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-updates-help-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(on)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(channel)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(now)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(look)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Only this window]:WINDOW:_default' \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(do)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'--even-while-sharing[Allow this even while the screen is shared or a call is on]' \
+'--show-me[Do it yourself\: Pikko points at each step and waits for you to do it. It never clicks or types]' \
+'-h[Print help]' \
+'--help[Print help]' \
+'*::goal:_default' \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(pending)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'--ids[Print only the ids, one per line]' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(screen-access)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+'::state:(on off status)' \
+&& ret=0
+;;
+(pap)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pikko__subcmd__pap_commands" \
+"*::: :->pap" \
+&& ret=0
+
+    case $state in
+    (pap)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-pap-command-$line[1]:"
+        case $line[1] in
+            (dump)
+_arguments "${_arguments_options[@]}" : \
+'--window=[Only the window with this title]:WINDOW:_default' \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__pap__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-pap-help-command-$line[1]:"
+        case $line[1] in
+            (dump)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(models)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+":: :_pikko__subcmd__models_commands" \
+"*::: :->models" \
+&& ret=0
+
+    case $state in
+    (models)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-models-command-$line[1]:"
+        case $line[1] in
+            (set)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':key:_default' \
+':id:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__models__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-models-help-command-$line[1]:"
+        case $line[1] in
+            (set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+'--socket=[Where the assistant is listening (normally found automatically)]:SOCKET:_files' \
+'-h[Print help]' \
+'--help[Print help]' \
+':shell:(bash zsh fish)' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-command-$line[1]:"
+        case $line[1] in
+            (ask)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(approve)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(decline)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(undo)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(history)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(empty-staging)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(device-only)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(tiers)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help__subcmd__tiers_commands" \
+"*::: :->tiers" \
+&& ret=0
+
+    case $state in
+    (tiers)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-tiers-command-$line[1]:"
+        case $line[1] in
+            (ok)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(updates)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help__subcmd__updates_commands" \
+"*::: :->updates" \
+&& ret=0
+
+    case $state in
+    (updates)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-updates-command-$line[1]:"
+        case $line[1] in
+            (status)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(on)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(off)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(channel)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(now)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(look)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(do)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(stop)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pending)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(screen-access)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(pap)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help__subcmd__pap_commands" \
+"*::: :->pap" \
+&& ret=0
+
+    case $state in
+    (pap)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-pap-command-$line[1]:"
+        case $line[1] in
+            (dump)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(models)
+_arguments "${_arguments_options[@]}" : \
+":: :_pikko__subcmd__help__subcmd__models_commands" \
+"*::: :->models" \
+&& ret=0
+
+    case $state in
+    (models)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:pikko-help-models-command-$line[1]:"
+        case $line[1] in
+            (set)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+(completions)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+}
+
+(( $+functions[_pikko_commands] )) ||
+_pikko_commands() {
+    local commands; commands=(
+'ask:Ask for something, for example\: pikko ask "brightness up"' \
+'approve:Say yes to something that is waiting for your OK' \
+'decline:Say no to something that is waiting for your OK' \
+'undo:Put back the last change' \
+'history:Show what has been done' \
+'empty-staging:Permanently empty the area where cleaned-up files wait (asks first)' \
+'device-only:Turn "This device only" on or off\: on means nothing goes to the cloud' \
+'tiers:Show or change what the assistant may do on its own' \
+'updates:Show whether Pikko updates itself, or turn that on or off' \
+'look:Look at the screen and say what is there' \
+'do:Ask Pikko to do something on the screen, for example\: pikko do "open the calculator"' \
+'stop:Stop what Pikko is doing on the screen' \
+'pending:Show what is waiting for your answer' \
+'screen-access:Let Pikko see and use the screen, or stop it. Without a word\: show which' \
+'pap:See what the assistant sees on the screen' \
+'models:Show or choose the model that reads your screen' \
+'completions:Print tab completion for your shell, for example\: pikko completions bash > ~/.local/share/bash-completion/completions/pikko' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__approve_commands] )) ||
+_pikko__subcmd__approve_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko approve commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__ask_commands] )) ||
+_pikko__subcmd__ask_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko ask commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__completions_commands] )) ||
+_pikko__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko completions commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__decline_commands] )) ||
+_pikko__subcmd__decline_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko decline commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__device-only_commands] )) ||
+_pikko__subcmd__device-only_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko device-only commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__do_commands] )) ||
+_pikko__subcmd__do_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko do commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__empty-staging_commands] )) ||
+_pikko__subcmd__empty-staging_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko empty-staging commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help_commands] )) ||
+_pikko__subcmd__help_commands() {
+    local commands; commands=(
+'ask:Ask for something, for example\: pikko ask "brightness up"' \
+'approve:Say yes to something that is waiting for your OK' \
+'decline:Say no to something that is waiting for your OK' \
+'undo:Put back the last change' \
+'history:Show what has been done' \
+'empty-staging:Permanently empty the area where cleaned-up files wait (asks first)' \
+'device-only:Turn "This device only" on or off\: on means nothing goes to the cloud' \
+'tiers:Show or change what the assistant may do on its own' \
+'updates:Show whether Pikko updates itself, or turn that on or off' \
+'look:Look at the screen and say what is there' \
+'do:Ask Pikko to do something on the screen, for example\: pikko do "open the calculator"' \
+'stop:Stop what Pikko is doing on the screen' \
+'pending:Show what is waiting for your answer' \
+'screen-access:Let Pikko see and use the screen, or stop it. Without a word\: show which' \
+'pap:See what the assistant sees on the screen' \
+'models:Show or choose the model that reads your screen' \
+'completions:Print tab completion for your shell, for example\: pikko completions bash > ~/.local/share/bash-completion/completions/pikko' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__approve_commands] )) ||
+_pikko__subcmd__help__subcmd__approve_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help approve commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__ask_commands] )) ||
+_pikko__subcmd__help__subcmd__ask_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help ask commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__completions_commands] )) ||
+_pikko__subcmd__help__subcmd__completions_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help completions commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__decline_commands] )) ||
+_pikko__subcmd__help__subcmd__decline_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help decline commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__device-only_commands] )) ||
+_pikko__subcmd__help__subcmd__device-only_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help device-only commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__do_commands] )) ||
+_pikko__subcmd__help__subcmd__do_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help do commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__empty-staging_commands] )) ||
+_pikko__subcmd__help__subcmd__empty-staging_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help empty-staging commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__history_commands] )) ||
+_pikko__subcmd__help__subcmd__history_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help history commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__look_commands] )) ||
+_pikko__subcmd__help__subcmd__look_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help look commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__models_commands] )) ||
+_pikko__subcmd__help__subcmd__models_commands() {
+    local commands; commands=(
+'set:For example\: pikko models set cloud_vision_model <id>' \
+    )
+    _describe -t commands 'pikko help models commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__models__subcmd__set_commands] )) ||
+_pikko__subcmd__help__subcmd__models__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help models set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__pap_commands] )) ||
+_pikko__subcmd__help__subcmd__pap_commands() {
+    local commands; commands=(
+'dump:Print the screen as the assistant reads it, as JSON. Passwords and private windows are left out. Nothing leaves this computer' \
+    )
+    _describe -t commands 'pikko help pap commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__pap__subcmd__dump_commands] )) ||
+_pikko__subcmd__help__subcmd__pap__subcmd__dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help pap dump commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__pending_commands] )) ||
+_pikko__subcmd__help__subcmd__pending_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help pending commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__screen-access_commands] )) ||
+_pikko__subcmd__help__subcmd__screen-access_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help screen-access commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__stop_commands] )) ||
+_pikko__subcmd__help__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help stop commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__tiers_commands] )) ||
+_pikko__subcmd__help__subcmd__tiers_commands() {
+    local commands; commands=(
+'ok:Confirm your settings after I found them damaged' \
+'set:For example\: pikko tiers set display.brightness asks first' \
+    )
+    _describe -t commands 'pikko help tiers commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__tiers__subcmd__ok_commands] )) ||
+_pikko__subcmd__help__subcmd__tiers__subcmd__ok_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help tiers ok commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__tiers__subcmd__set_commands] )) ||
+_pikko__subcmd__help__subcmd__tiers__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help tiers set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__undo_commands] )) ||
+_pikko__subcmd__help__subcmd__undo_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help undo commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates_commands] )) ||
+_pikko__subcmd__help__subcmd__updates_commands() {
+    local commands; commands=(
+'status:Show whether automatic updates are on, this version and the last check' \
+'on:Let Pikko install its own updates (the default)' \
+'off:Stop automatic updates. On Ubuntu this needs\: sudo pikko updates off' \
+'channel:Show or change the update channel (Ubuntu)\: stable, or testing for builds to try before a release. Changing it needs\: sudo pikko updates channel testing' \
+'now:Update Pikko right now and say what happened (Ubuntu). Needs\: sudo pikko updates now' \
+    )
+    _describe -t commands 'pikko help updates commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates__subcmd__channel_commands] )) ||
+_pikko__subcmd__help__subcmd__updates__subcmd__channel_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help updates channel commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates__subcmd__now_commands] )) ||
+_pikko__subcmd__help__subcmd__updates__subcmd__now_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help updates now commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates__subcmd__off_commands] )) ||
+_pikko__subcmd__help__subcmd__updates__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help updates off commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates__subcmd__on_commands] )) ||
+_pikko__subcmd__help__subcmd__updates__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help updates on commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__help__subcmd__updates__subcmd__status_commands] )) ||
+_pikko__subcmd__help__subcmd__updates__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko help updates status commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__history_commands] )) ||
+_pikko__subcmd__history_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko history commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__look_commands] )) ||
+_pikko__subcmd__look_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko look commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__models_commands] )) ||
+_pikko__subcmd__models_commands() {
+    local commands; commands=(
+'set:For example\: pikko models set cloud_vision_model <id>' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko models commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__models__subcmd__help_commands] )) ||
+_pikko__subcmd__models__subcmd__help_commands() {
+    local commands; commands=(
+'set:For example\: pikko models set cloud_vision_model <id>' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko models help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__models__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__models__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko models help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__models__subcmd__help__subcmd__set_commands] )) ||
+_pikko__subcmd__models__subcmd__help__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko models help set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__models__subcmd__set_commands] )) ||
+_pikko__subcmd__models__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko models set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pap_commands] )) ||
+_pikko__subcmd__pap_commands() {
+    local commands; commands=(
+'dump:Print the screen as the assistant reads it, as JSON. Passwords and private windows are left out. Nothing leaves this computer' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko pap commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pap__subcmd__dump_commands] )) ||
+_pikko__subcmd__pap__subcmd__dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko pap dump commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pap__subcmd__help_commands] )) ||
+_pikko__subcmd__pap__subcmd__help_commands() {
+    local commands; commands=(
+'dump:Print the screen as the assistant reads it, as JSON. Passwords and private windows are left out. Nothing leaves this computer' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko pap help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pap__subcmd__help__subcmd__dump_commands] )) ||
+_pikko__subcmd__pap__subcmd__help__subcmd__dump_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko pap help dump commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pap__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__pap__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko pap help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__pending_commands] )) ||
+_pikko__subcmd__pending_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko pending commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__screen-access_commands] )) ||
+_pikko__subcmd__screen-access_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko screen-access commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__stop_commands] )) ||
+_pikko__subcmd__stop_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko stop commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers_commands] )) ||
+_pikko__subcmd__tiers_commands() {
+    local commands; commands=(
+'ok:Confirm your settings after I found them damaged' \
+'set:For example\: pikko tiers set display.brightness asks first' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko tiers commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__help_commands] )) ||
+_pikko__subcmd__tiers__subcmd__help_commands() {
+    local commands; commands=(
+'ok:Confirm your settings after I found them damaged' \
+'set:For example\: pikko tiers set display.brightness asks first' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko tiers help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__tiers__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko tiers help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__help__subcmd__ok_commands] )) ||
+_pikko__subcmd__tiers__subcmd__help__subcmd__ok_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko tiers help ok commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__help__subcmd__set_commands] )) ||
+_pikko__subcmd__tiers__subcmd__help__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko tiers help set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__ok_commands] )) ||
+_pikko__subcmd__tiers__subcmd__ok_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko tiers ok commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__tiers__subcmd__set_commands] )) ||
+_pikko__subcmd__tiers__subcmd__set_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko tiers set commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__undo_commands] )) ||
+_pikko__subcmd__undo_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko undo commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates_commands] )) ||
+_pikko__subcmd__updates_commands() {
+    local commands; commands=(
+'status:Show whether automatic updates are on, this version and the last check' \
+'on:Let Pikko install its own updates (the default)' \
+'off:Stop automatic updates. On Ubuntu this needs\: sudo pikko updates off' \
+'channel:Show or change the update channel (Ubuntu)\: stable, or testing for builds to try before a release. Changing it needs\: sudo pikko updates channel testing' \
+'now:Update Pikko right now and say what happened (Ubuntu). Needs\: sudo pikko updates now' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko updates commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__channel_commands] )) ||
+_pikko__subcmd__updates__subcmd__channel_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates channel commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help_commands] )) ||
+_pikko__subcmd__updates__subcmd__help_commands() {
+    local commands; commands=(
+'status:Show whether automatic updates are on, this version and the last check' \
+'on:Let Pikko install its own updates (the default)' \
+'off:Stop automatic updates. On Ubuntu this needs\: sudo pikko updates off' \
+'channel:Show or change the update channel (Ubuntu)\: stable, or testing for builds to try before a release. Changing it needs\: sudo pikko updates channel testing' \
+'now:Update Pikko right now and say what happened (Ubuntu). Needs\: sudo pikko updates now' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'pikko updates help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__channel_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__channel_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help channel commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__help_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help help commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__now_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__now_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help now commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__off_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help off commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__on_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help on commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__help__subcmd__status_commands] )) ||
+_pikko__subcmd__updates__subcmd__help__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates help status commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__now_commands] )) ||
+_pikko__subcmd__updates__subcmd__now_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates now commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__off_commands] )) ||
+_pikko__subcmd__updates__subcmd__off_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates off commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__on_commands] )) ||
+_pikko__subcmd__updates__subcmd__on_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates on commands' commands "$@"
+}
+(( $+functions[_pikko__subcmd__updates__subcmd__status_commands] )) ||
+_pikko__subcmd__updates__subcmd__status_commands() {
+    local commands; commands=()
+    _describe -t commands 'pikko updates status commands' commands "$@"
+}
+
+if [ "$funcstack[1]" = "_pikko" ]; then
+    _pikko "$@"
+else
+    compdef _pikko pikko
+fi
