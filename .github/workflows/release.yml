@@ -20,7 +20,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: check
         run: sh core/packaging/release/check-tag.sh "$GITHUB_REF_NAME" core/Cargo.toml > "$RUNNER_TEMP/tag.out" && cat "$RUNNER_TEMP/tag.out" >> "$GITHUB_OUTPUT"
 
@@ -32,8 +32,8 @@ jobs:
       run:
         working-directory: core
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           components: clippy
       # The same system libraries as ci.yml's core job (glib comes with libflatpak-dev).
@@ -51,6 +51,7 @@ jobs:
           sh core/packaging/release/phase-percent-test.sh
           sh core/packaging/release/phase-packages-test.sh
           sh core/packaging/release/build-apt-site-test.sh
+          sh core/packaging/release/debs-list-test.sh
           sh core/packaging/release/phase-fetch-test.sh
           sh core/packaging/release/testing-channel-test.sh
           sh core/packaging/release/workflow-test.sh
@@ -69,7 +70,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: This commit has a green full run on a release branch
@@ -106,7 +107,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The apt site's public keyring (a full release cannot go out without it)
         id: keyring
         env:
@@ -153,7 +154,7 @@ jobs:
           # One copy of the Architecture: all packages, from the amd64 leg.
           if [ "${{ matrix.arch }}" != amd64 ]; then rm -f debs/*_all.deb; fi
           ls -1 debs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb-${{ matrix.arch }}
           path: debs/*.deb
@@ -162,8 +163,8 @@ jobs:
     needs: version
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.93.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
           components: clippy
@@ -186,7 +187,7 @@ jobs:
             tar -C "$stage" -czf "../dist/pikko-$version-$target.tar.gz" .
           done
           cd ../dist && shasum -a 256 ./*.tar.gz | tee SHA256SUMS-macos.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mac
           path: |
@@ -209,13 +210,13 @@ jobs:
       group: pikko-pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: deb-*
           merge-multiple: true
           path: debs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: mac
           path: mac
@@ -252,6 +253,15 @@ jobs:
         env:
           PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
         run: sh core/packaging/release/build-apt-site.sh site site/pool "$RUNNER_TEMP/phase-table" testing-debs
+      # Later site builds (phase.yml, testing.yml, the next release) take this release's
+      # debs only if they are the ones listed here: the debs this run's build jobs made.
+      - name: Sign the list of this release's packages
+        if: needs.version.outputs.prerelease == 'false'
+        env:
+          PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
+        run: |
+          mkdir -p list
+          sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$GITHUB_REF_NAME" debs/*.deb
       - name: Verify the site, or deploy nothing
         if: needs.version.outputs.prerelease == 'false'
         env:
@@ -259,13 +269,13 @@ jobs:
         run: |
           sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --require-version "$VERSION"
           if [ -d site/dists/testing ]; then sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --suite testing; fi
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: needs.version.outputs.prerelease == 'false'
         with:
           path: site
       - id: deployment
         if: needs.version.outputs.prerelease == 'false'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
       - name: Attach the packages to the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,7 +288,10 @@ jobs:
           else
             notes="Ubuntu: sudo apt install pikko (see the README). Mac: brew install plutos-operating-system/plutos/pikko. Contains the Plutos AI core (agentd) and the pikko command. pikko-os is a metapackage that brings in every part of Plutos OS at one version; it changes nothing until you run pikko-convert. Plutos now updates itself automatically. If you installed 0.2.x, update once by hand (sudo apt update && sudo apt upgrade, or brew update && brew upgrade pikko) to start getting updates automatically."
           fi
-          gh release create "$GITHUB_REF_NAME" debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt \
+          files=(debs/*.deb mac/*.tar.gz mac/SHA256SUMS-macos.txt)
+          # A full release carries the signed list of its debs (a pre-release is never in the apt site).
+          if [ "$kind" = --latest ]; then files+=(list/SHA256SUMS-debs.asc); fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "Plutos $GITHUB_REF_NAME" \
             "$kind" \
@@ -298,14 +311,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The signing key and its public half must exist
         env:
           PIKKO_IMAGE_SIGNING_KEY: ${{ secrets.PIKKO_IMAGE_SIGNING_KEY }}
         run: |
           [ -n "$PIKKO_IMAGE_SIGNING_KEY" ] || { echo "::error::The secret PIKKO_IMAGE_SIGNING_KEY is not set. See os/keys/PIKKO-IMAGE-KEY-PLACEHOLDER.md."; exit 1; }
           [ -s os/keys/pikko-image.pub ] || { echo "::error::os/keys/pikko-image.pub is not committed. See os/keys/PIKKO-IMAGE-KEY-PLACEHOLDER.md."; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: deb-amd64
           path: os/target/work/debs
@@ -334,14 +347,16 @@ jobs:
           done
           [ -s "$RUNNER_TEMP/trim" ] || { echo "::error::no trim level produced an ISO"; exit 1; }
           ls -l "$out"
-      - name: Boot the result to the greeter and take screenshots
+      - name: Boot the result to the greeter and take screenshots (and the desktop's journal)
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: os/docker/os-run.sh --role run bash os/image/boot-screenshot.sh "/work/iso/pikko-os-$VERSION-amd64.iso" /work/shots
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-screenshots
-          path: os/target/work/shots/*.png
+          path: |
+            os/target/work/shots/*.png
+            os/target/work/shots/shell-journal.txt
       - name: Sign the checksums and check the signature before anything is uploaded
         env:
           PIKKO_IMAGE_SIGNING_KEY: ${{ secrets.PIKKO_IMAGE_SIGNING_KEY }}
@@ -383,9 +398,9 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
             echo "::notice::HOMEBREW_TAP_DEPLOY_KEY is not set, so the Homebrew tap was not updated. Update Formula/pikko.rb in plutos-operating-system/homebrew-plutos by hand for this release."
           fi
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.key.outputs.present == 'true'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: steps.key.outputs.present == 'true'
         with:
           name: mac

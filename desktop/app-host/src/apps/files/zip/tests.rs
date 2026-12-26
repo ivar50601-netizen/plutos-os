@@ -80,13 +80,14 @@ impl DriveSource for Sticks {
     }
 }
 
-/// Files with a home folder of its own, and a window that has no page.
-struct Desk {
-    root: PathBuf,
-    home: PathBuf,
+/// Files with a home folder of its own, and a window that has no page. The
+/// tests of copy and move use it too.
+pub(crate) struct Desk {
+    pub(crate) root: PathBuf,
+    pub(crate) home: PathBuf,
     sticks: Rc<Sticks>,
     files: Files,
-    ctx: AppCtx,
+    pub(crate) ctx: AppCtx,
     /// How often a page would have heard that its jobs changed.
     told: Rc<Cell<u32>>,
     /// The notifications.
@@ -96,7 +97,7 @@ struct Desk {
 }
 
 impl Desk {
-    fn new() -> Desk {
+    pub(crate) fn new() -> Desk {
         Desk::after(|_| {})
     }
 
@@ -141,14 +142,14 @@ impl Desk {
     }
 
     /// What the page gets for `call`.
-    fn call<T: DeserializeOwned>(&mut self, call: AppCall) -> Result<T, String> {
+    pub(crate) fn call<T: DeserializeOwned>(&mut self, call: AppCall) -> Result<T, String> {
         let drives = self.ctx.shared.drives.borrow().clone();
         self.ctx.roots = self.ctx.roots.with_drives(drives);
         let reply = self.main.block_on(self.files.handle(call, &self.ctx))?;
         Ok(serde_json::from_value(reply).unwrap())
     }
 
-    fn token(&self, at: &Path) -> String {
+    pub(crate) fn token(&self, at: &Path) -> String {
         let target = TokenTarget::Path(at.to_path_buf());
         self.ctx.tokens.borrow_mut().issue(target)
     }
@@ -180,7 +181,7 @@ impl Desk {
     }
 
     /// Everything under `folder`, as paths in it.
-    fn tree(&self, folder: &str) -> Vec<String> {
+    pub(crate) fn tree(&self, folder: &str) -> Vec<String> {
         fn add(top: &Path, at: &Path, all: &mut Vec<String>) {
             for entry in fs::read_dir(at).unwrap() {
                 let entry = entry.unwrap();
@@ -415,7 +416,7 @@ impl Desk {
     }
 
     /// What Undo says, and how much it took back.
-    fn undo(&mut self, call: AppCall) -> (String, u32) {
+    pub(crate) fn undo(&mut self, call: AppCall) -> (String, u32) {
         let undone: FilesDone = self.call(call).unwrap();
         (undone.message, undone.count)
     }

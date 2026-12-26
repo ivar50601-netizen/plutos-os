@@ -396,6 +396,13 @@ impl FileId {
     }
 }
 
+/// A copy a paste made: where it is, and which file or folder it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub path: PathBuf,
+    pub id: FileId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UndoStep {
     MoveBack {
@@ -405,8 +412,10 @@ pub enum UndoStep {
     Restore {
         bin_uri: String,
     },
+    /// The copies a paste made go to the Bin: only those, never something
+    /// else that has one's name by then.
     TrashCopies {
-        paths: Vec<PathBuf>,
+        copies: Vec<Copied>,
     },
     /// What a job made, a zip or the folder that came out of one, goes to the
     /// Bin: only that one, never something else that has its name now.
@@ -432,7 +441,7 @@ impl UndoStep {
         let on_it = |p: &PathBuf| p.starts_with(drive);
         let gone = match self {
             UndoStep::MoveBack { from, to } => on_it(from) || on_it(to),
-            UndoStep::TrashCopies { paths } => paths.iter().any(on_it),
+            UndoStep::TrashCopies { copies } => copies.iter().any(|c| on_it(&c.path)),
             UndoStep::TrashMade { path, .. } | UndoStep::RemoveEmptyFolder { path } => on_it(path),
             UndoStep::Batch(steps) => {
                 steps.iter_mut().for_each(|step| step.drive_gone(drive));
@@ -462,13 +471,13 @@ impl UndoStep {
                 *at = Some(before);
                 !itself
             }
-            UndoStep::TrashCopies { paths } => {
-                let all = paths.len();
-                paths.retain(|p| p != now);
-                if paths.len() < all {
+            UndoStep::TrashCopies { copies } => {
+                let all = copies.len();
+                copies.retain(|c| c.path != *now);
+                if copies.len() < all {
                     *at = None;
                 }
-                !paths.is_empty()
+                !copies.is_empty()
             }
             UndoStep::TrashMade { path, .. } => {
                 let itself = path == now;

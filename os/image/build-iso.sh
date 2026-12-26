@@ -17,6 +17,8 @@
 #   --trim-plan K                     prints the names of trim steps 1..K
 #   --trim-apply-step NAME ROOT       applies one trim step to ROOT
 #   --trim-report ROOT                measures each trim step on ROOT, read-only
+#   --grub-live-cfg THEME OUT         writes the live menu (grub.cfg) for a theme folder, or "" for
+#                                     none (os/docker/image-tests/t_grub_menu.sh boots it)
 # Extra build options: --sp6-debs DIR, --stub-debs DIR (use these instead of building),
 # --keep-rootfs PATH, --keep-squashfs PATH (keep them for the image tests).
 # TEMPORARY, until the sign-in track's greeter (SP3 M2) and Task 19 Part B land:
@@ -339,6 +341,42 @@ stage_squash() { # ROOT SQUASHFS
   mksquashfs "$r" "$sq" -noappend -quiet -no-progress ${opts[@]+"${opts[@]}"} -e 'boot/initrd.img-*' >&2
 }
 
+# The live menu: grub-live.cfg with Task 3's command line, the live guards and, for THEME (a
+# theme folder with theme.txt and its .pf2 fonts, copied to /boot/grub/themes/pikko on the
+# medium; "" for none), the lines that load it. Under Secure Boot, signed GRUB refuses every
+# font file that is not built in ("prohibited by secure boot policy": shim_lock allows
+# configs, themes and pictures, not fonts) and sets shim_lock=y (lockdown=y too): the theme
+# is then left out, so the menu is plain text with no error. Elsewhere it is used only when
+# its fonts load. t_grub_menu.sh boots this on Ubuntu's signed shim and GRUB.
+grub_live_cfg() { # THEME OUT
+  local th="$1" out="$2" tf f
+  tf="$(mktemp)"
+  if [ -n "$th" ]; then
+    {
+      printf '# The theme, but not under Secure Boot (GRUB refuses its fonts there).\n'
+      printf 'set pikko_theme=y\n'
+      printf 'if [ "${shim_lock}" = y ]; then set pikko_theme=n; fi\n'
+      printf 'if [ "${lockdown}" = y ]; then set pikko_theme=n; fi\n'
+      printf 'if [ "${pikko_theme}" = y ]; then\n'
+      # No all_video: signed EFI GRUB has its video drivers built in and no module folder on
+      # the medium ("all_video.mod not found"); the BIOS core image (below) has it built in.
+      printf '  insmod gfxterm\n  insmod gfxmenu\n  insmod png\n'
+      for f in "$th"/*.pf2; do
+        printf '  if loadfont /boot/grub/themes/pikko/%s; then set pikko_font=y; else set pikko_theme=n; fi\n' "$(basename "$f")"
+      done
+      printf 'fi\n'
+      printf 'if [ "${pikko_theme}" = y ]; then\n'
+      printf '  set gfxmode=auto\n  set gfxpayload=keep\n  terminal_output gfxterm\n  set theme=/boot/grub/themes/pikko/theme.txt\n'
+      printf 'fi\n'
+    } >"$tf"
+  fi
+  awk -v cmd="$CMDLINE" -v live="$LIVE_GUARDS" -v tf="$tf" '
+    /^@THEME@$/ { while ((getline l < tf) > 0) print l; next }
+    /^[[:space:]]*linux / { gsub(/@CMDLINE@/, cmd); gsub(/@LIVE@/, live) }
+    { print }' "$HERE/grub-live.cfg" >"$out"
+  rm -f "$tf"
+}
+
 stage_iso() { # ROOT SQUASHFS ISO
   local r="$1" sq="$2" iso="$3" isodir="$BUILD/iso" efi="$BUILD/efi.img" sh gr mm
   log "ISO (Task 3 ISO_LAYOUT)"
@@ -349,24 +387,18 @@ stage_iso() { # ROOT SQUASHFS ISO
   ln "$sq" "$isodir/casper/filesystem.squashfs" 2>/dev/null || cp "$sq" "$isodir/casper/filesystem.squashfs"
   du -sxb --exclude=boot "$r" | cut -f1 >"$isodir/casper/filesystem.size"
   chroot "$r" dpkg-query -W >"$isodir/casper/filesystem.manifest"
-  # casper takes the live user's name from the first word: "pikko" (Task 3 CMDLINE).
-  echo "Pikko OS $VERSION amd64" >"$isodir/.disk/info"
+  # What the medium is called. casper would take the live user's name from its first word;
+  # pikko-live's casper.conf sets FLAVOUR, so the live user stays pikko (Task 3 CMDLINE).
+  echo "Plutos OS $VERSION amd64" >"$isodir/.disk/info"
   # SP3's GRUB theme, when the image has it with its fonts (a stub has no fonts).
-  local th="$r/usr/share/grub/themes/pikko" f
-  : >"$BUILD/theme.cfg"
+  local th="$r/usr/share/grub/themes/pikko"
   if [ -f "$th/theme.txt" ] && ls "$th"/*.pf2 >/dev/null 2>&1; then
     mkdir -p "$isodir/boot/grub/themes"
     cp -r "$th" "$isodir/boot/grub/themes/pikko"
-    {
-      printf 'insmod all_video\ninsmod gfxterm\ninsmod gfxmenu\ninsmod png\nset gfxmode=auto\nset gfxpayload=keep\n'
-      for f in "$th"/*.pf2; do echo "loadfont /boot/grub/themes/pikko/$(basename "$f")"; done
-      printf 'terminal_output gfxterm\nset theme=/boot/grub/themes/pikko/theme.txt\n'
-    } >"$BUILD/theme.cfg"
+  else
+    th=""
   fi
-  awk -v cmd="$CMDLINE" -v live="$LIVE_GUARDS" -v tf="$BUILD/theme.cfg" '
-    /^@THEME@$/ { while ((getline l < tf) > 0) print l; next }
-    /^[[:space:]]*linux / { gsub(/@CMDLINE@/, cmd); gsub(/@LIVE@/, live) }
-    { print }' "$HERE/grub-live.cfg" >"$isodir/boot/grub/grub.cfg"
+  grub_live_cfg "$th" "$isodir/boot/grub/grub.cfg"
   cat >"$BUILD/stub.cfg" <<'G'
 search --no-floppy --set=root --file /.disk/info
 set prefix=($root)/boot/grub
@@ -403,7 +435,7 @@ G
     -b boot/grub/i386-pc/eltorito.img -no-emul-boot -boot-load-size 4 -boot-info-table --grub2-boot-info \
     -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot \
     "$isodir" >"$BUILD/xorriso.log" 2>&1 || { tail -n 20 "$BUILD/xorriso.log" >&2; die "xorriso failed"; }
-  rm -rf "$isodir" "$efi" "$BUILD/theme.cfg"
+  rm -rf "$isodir" "$efi"
 }
 
 main_build() {
@@ -536,6 +568,7 @@ main() {
     --trim-plan) [ "$#" -eq 2 ] || usage; trim_plan "$2"; return ;;
     --trim-apply-step) [ "$#" -eq 3 ] || usage; trim_apply_step "$2" "$3"; return ;;
     --trim-report) [ "$#" -eq 2 ] || usage; trim_report "$2"; return ;;
+    --grub-live-cfg) [ "$#" -eq 3 ] || usage; grub_live_cfg "$2" "$3"; return ;;
   esac
   while [ "$#" -gt 0 ]; do
     case "$1" in

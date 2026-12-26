@@ -24,7 +24,7 @@ use crate::menubar::plain_text;
 use crate::toplevel::Toplevel;
 
 /// The built-in never-show apps, by id.
-pub const BUILT_IN_IDS: [&str; 10] = [
+pub const BUILT_IN_IDS: [&str; 16] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -36,9 +36,16 @@ pub const BUILT_IN_IDS: [&str; 10] = [
     // Plutos Browser's private windows and fill choice (Task 45e).
     "org.pikkoos.Browser.Private",
     "org.pikkoos.Browser.Fill",
+    // The ids these apps' Linux packages use, beside the names.
+    "com.onepassword.OnePassword",
+    "org.gnome.Seahorse",
+    "org.kde.kwalletmanager",
+    "org.kde.kwalletmanager5",
+    "keepass",
+    "KeePass2",
 ];
 /// The built-in never-show apps, by name.
-pub const BUILT_IN_NAMES: [&str; 7] = [
+pub const BUILT_IN_NAMES: [&str; 9] = [
     "1Password",
     "Bitwarden",
     "KeePassXC",
@@ -46,6 +53,8 @@ pub const BUILT_IN_NAMES: [&str; 7] = [
     "Passwords",
     "Passwords and Keys",
     "Secrets",
+    "KeePass Password Safe",
+    "KWalletManager",
 ];
 /// The file is small; a bigger one isn't read (and hides every app).
 pub const MAX_FILE: u64 = 64 * 1024;
@@ -133,11 +142,14 @@ impl NeverShow {
     }
 
     /// Whether the app with id `id` (a `.desktop` id or an app id) is on
-    /// the list.
+    /// the list: by id, or by name ("bitwarden", "1Password"), as the
+    /// helper matches a window's app id.
     pub fn hides_id(&self, id: &str) -> bool {
         let lower = id.trim().to_lowercase();
         let id = lower.strip_suffix(".desktop").unwrap_or(&lower);
-        self.all || (!id.is_empty() && self.ids.iter().any(|b| b.eq_ignore_ascii_case(id)))
+        self.all
+            || (!id.is_empty()
+                && (self.ids.iter().any(|b| b.eq_ignore_ascii_case(id)) || self.hides_name(id)))
     }
 
     /// Whether the app named `name` is on the list: the name, or the name
@@ -379,6 +391,19 @@ mod tests {
         assert!(!l.hides_app(Some("firefox_firefox.desktop"), "Firefox"));
         assert!(!l.hides_id(""));
         assert!(!l.hides_name(""));
+        // A window's app id that is the app's name, as the helper matches it.
+        for id in [
+            "bitwarden",
+            "Bitwarden",
+            "1Password",
+            "keepassxc",
+            "kwalletmanager.desktop",
+        ] {
+            assert!(l.hides_id(id), "{id}");
+        }
+        assert!(l.hides_id("org.gnome.Seahorse"));
+        assert!(l.hides_id("com.onepassword.OnePassword.desktop"));
+        assert!(!l.hides_id("bitwardenish"));
     }
 
     #[test]

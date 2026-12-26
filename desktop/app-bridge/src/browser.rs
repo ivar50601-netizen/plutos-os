@@ -67,6 +67,15 @@ pub struct TabView {
     /// that Plutos Browser doesn't have yet ("drm" or "calls"): the bar
     /// offers Open in Firefox.
     pub needs_firefox: Option<String>,
+    /// The assistant may be told what the tab shows (Task 45h): the site of
+    /// the page it committed is one the person allowed. Otherwise the tab
+    /// strip leaves its title out of what the assistant reads.
+    #[serde(default)]
+    pub readable: bool,
+    /// Nothing was opened in the tab yet: the chrome's new tab page shows
+    /// where the page would be.
+    #[serde(default)]
+    pub blank: bool,
 }
 
 /// The `browser_state` event, and the reply to `BrowserReady`.
@@ -138,6 +147,36 @@ pub enum TabOp {
 pub enum Suggestion {
     Open { url: String, title: String },
     Search { words: String },
+}
+
+/// What the new tab page shows (`browser_start`'s answer), from this
+/// computer's history and bookmarks only.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct BrowserStart {
+    pub sites: Vec<StartSite>,
+    pub reading: Vec<StartRead>,
+}
+
+/// A site on the new tab page: a bookmark, or one opened often.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct StartSite {
+    pub url: String,
+    pub name: String,
+}
+
+/// A page under "Carry on reading".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct StartRead {
+    pub url: String,
+    pub title: String,
+    /// Its site's host.
+    pub site: String,
+    /// When it was read last (Unix time, in milliseconds).
+    #[ts(type = "number")]
+    pub last_ms: i64,
 }
 
 /// A search engine offered at first run.

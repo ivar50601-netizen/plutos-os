@@ -19,7 +19,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
         run: sh core/packaging/release/testing-version.sh core/Cargo.toml > "$RUNNER_TEMP/v.out" && cat "$RUNNER_TEMP/v.out" >> "$GITHUB_OUTPUT"
 
@@ -36,7 +36,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The apt site's public keyring must be committed
         run: |
           keyring=core/packaging/release/pikko-archive-keyring.gpg
@@ -55,7 +55,7 @@ jobs:
           # One copy of the Architecture: all packages, from the amd64 leg.
           if [ "${{ matrix.arch }}" != amd64 ]; then rm -f debs/*_all.deb; fi
           ls -1 debs
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: testing-deb-${{ matrix.arch }}
           path: debs/*.deb
@@ -76,19 +76,28 @@ jobs:
       group: pikko-pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: testing-deb-*
           merge-multiple: true
           path: debs
+      # Later site builds take this build's debs only if they are the ones listed here:
+      # the debs this run's build jobs made.
+      - name: Sign the list of this build's packages
+        env:
+          PIKKO_APT_SIGNING_KEY: ${{ secrets.PIKKO_APT_SIGNING_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir -p list
+          sh core/packaging/release/debs-list.sh sign list/SHA256SUMS-debs.asc "$TAG" debs/*.deb
       - name: Keep this build as a pre-release, so later site builds can include it
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          gh release create "$TAG" debs/*.deb --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" debs/*.deb list/SHA256SUMS-debs.asc --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --prerelease --title "Test build $VERSION" \
             --notes "Test build of the next release for the testing update channel (sudo pikko updates channel testing). Not a release: it is never Latest, and the next full release replaces it."
       - name: The last few test builds, and the full releases the stable suite needs
@@ -117,11 +126,11 @@ jobs:
           . "$RUNNER_TEMP/latest.env"
           sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --require-version "${latest#v}"
           sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --suite testing --require-version "$VERSION"
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
       - name: Remove test builds older than the last few
         env:
           GH_TOKEN: ${{ github.token }}

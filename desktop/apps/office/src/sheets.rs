@@ -36,7 +36,8 @@ use pikko_apps_core::drafts::{DraftStore, MAX_DRAFT_BYTES, pid_alive, scan_orpha
 use pikko_calc::{CalcError, Changed, Engine, Value as CalcValue};
 use pikko_doc::{
     Body, CellEntry, Chart, ChartKind, Container, FORMAT_VERSION, Kind, MAX_BODY_BYTES,
-    MAX_UNPACKED_BYTES, NumFmt, Series, Sheet, Workbook, load, save, validate, validate_cell_input,
+    MAX_UNPACKED_BYTES, NumFmt, Series, Sheet, Workbook, free_chart_spot, load, save,
+    settle_charts, validate, validate_cell_input,
 };
 use pikko_ipc::Request;
 use pikko_ooxml::XlsxFile;
@@ -49,6 +50,7 @@ use crate::docs::{
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
+pub use pikko_doc::ChartSpot;
 use pikko_doc::editing::Outside;
 
 /// The extension of Pikko's own workbook files.
@@ -68,6 +70,10 @@ const MAX_ROWS: u32 = 1_048_576;
 const MAX_COLS: u32 = 16_384;
 /// The most cells one chart reads from a range.
 const MAX_CHART_CELLS: u64 = 10_000;
+/// The most charts on a sheet (the format's limit).
+const MAX_CHARTS: usize = 50;
+/// The most charts taken off that are kept: more than the page can undo.
+const MAX_REMOVED: usize = 200;
 /// The longest suggested cell text kept, in characters.
 const MAX_INPUT_CHARS: usize = 32_767;
 const MAX_EXPORT_NAMES: u32 = 99;
@@ -79,6 +85,7 @@ const NO_SUCH_CELL: &str = "That cell doesn't exist.";
 /// Said (and matched by the page) when edits name a workbook the window no longer holds.
 const ANOTHER_BOOK: &str = "Another workbook is open in this window now, so I left it as it is.";
 const NO_SUCH_SHEET: &str = "That sheet doesn't exist.";
+const NO_SUCH_CHART: &str = "That chart isn't there any more.";
 const TOO_BIG_TO_SAVE: &str =
     "This workbook is too big to save. Remove some of it or split it into two workbooks.";
 const HANDOFF: &str =
@@ -134,7 +141,17 @@ struct SheetData {
     name: String,
     col_widths: Vec<u16>,
     cells: BTreeMap<(u32, u32), Cell>,
-    charts: Vec<Chart>,
+    /// Each with its number, which stays the same while the workbook is open.
+    charts: Vec<(u32, Chart)>,
+}
+
+/// A chart taken off its sheet, kept so that it can be put back.
+struct Removed {
+    sheet: u32,
+    /// Its place among the sheet's charts.
+    at: usize,
+    id: u32,
+    chart: Chart,
 }
 
 struct Session {
@@ -143,6 +160,9 @@ struct Session {
     title: String,
     sheets: Vec<SheetData>,
     engine: Engine,
+    /// The number the next chart gets.
+    next_chart: u32,
+    removed: Vec<Removed>,
     /// The file the workbook lives in; `None` until the first save.
     target: Option<PathBuf>,
     /// Where `SheetsSaveAs` chose; becomes `target` once a save succeeds.
@@ -164,13 +184,14 @@ struct Origin {
     baseline: Workbook,
 }
 
-fn today_days() -> i32 {
+pub(crate) fn today_days() -> i32 {
     (now_unix().div_euclid(86_400)) as i32
 }
 
 impl Session {
     fn from_workbook(wb: &Workbook, title: &str) -> Session {
         let engine = Engine::new(wb, today_days());
+        let mut next_chart = 0;
         let sheets = wb
             .sheets
             .iter()
@@ -191,7 +212,17 @@ impl Session {
                         )
                     })
                     .collect(),
-                charts: s.charts.clone(),
+                charts: {
+                    let mut charts = s.charts.clone();
+                    settle_charts(&s.cells, &mut charts);
+                    charts
+                        .into_iter()
+                        .map(|c| {
+                            next_chart += 1;
+                            (next_chart, c)
+                        })
+                        .collect()
+                },
             })
             .collect();
         Session {
@@ -199,6 +230,8 @@ impl Session {
             title: title.to_owned(),
             sheets,
             engine,
+            next_chart: next_chart + 1,
+            removed: Vec::new(),
             target: None,
             pending: None,
             dirty: false,
@@ -236,7 +269,7 @@ impl Session {
                             bold: c.bold,
                         })
                         .collect(),
-                    charts: s.charts.clone(),
+                    charts: s.charts.iter().map(|(_, c)| c.clone()).collect(),
                 })
                 .collect(),
         }
@@ -411,12 +444,12 @@ fn calc_words(e: CalcError) -> Value {
 }
 
 /// A cell range of one sheet: sheet index and inclusive 0-based corners.
-struct Area {
-    sheet: usize,
-    r0: u32,
-    c0: u32,
-    r1: u32,
-    c1: u32,
+pub(crate) struct Area {
+    pub sheet: usize,
+    pub r0: u32,
+    pub c0: u32,
+    pub r1: u32,
+    pub c1: u32,
 }
 
 /// `A1` as (row, col), 0-based.
@@ -438,7 +471,7 @@ fn parse_ref(s: &str) -> Option<(u32, u32)> {
 }
 
 /// `A1:B9`, `B2` or `Sheet2!A1:A9` (a quoted sheet name too).
-fn parse_area(range: &str, names: &[&str], here: usize) -> Option<Area> {
+pub(crate) fn parse_area(range: &str, names: &[&str], here: usize) -> Option<Area> {
     let (sheet, area) = match range.rsplit_once('!') {
         Some((s, a)) => {
             let s = s.trim_matches('\'');
@@ -466,7 +499,7 @@ fn kind_of(k: SheetChartKind) -> ChartKind {
     }
 }
 
-fn kind_word(k: ChartKind) -> &'static str {
+pub(crate) fn kind_word(k: ChartKind) -> &'static str {
     match k {
         ChartKind::Bar => "bar",
         ChartKind::Line => "line",
@@ -957,7 +990,7 @@ impl SheetsModule {
             let charts: Vec<Value> = data
                 .charts
                 .iter()
-                .map(|ch| {
+                .map(|(id, ch)| {
                     let series: Vec<Value> = ch
                         .series
                         .iter()
@@ -981,13 +1014,16 @@ impl SheetsModule {
                                         .collect::<Vec<_>>()
                                 })
                                 .unwrap_or_default();
-                            json!({ "name": se.name, "values": values, "labels": labels })
+                            json!({ "name": se.name, "range": se.values, "values": values, "labels": labels })
                         })
                         .collect();
+                    let at = ch.spot();
                     json!({
+                        "id": id,
                         "kind": kind_word(ch.kind),
                         "title": ch.title,
-                        "anchor": [ch.anchor.0, ch.anchor.1],
+                        "anchor": [at.row, at.col],
+                        "size": [at.rows, at.cols],
                         "series": series,
                     })
                 })
@@ -1023,7 +1059,19 @@ impl SheetsModule {
                     return Err(bad.clone());
                 }
             }
-            let rows = data.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0);
+            let cells: Vec<CellEntry> = data
+                .cells
+                .iter()
+                .map(|((row, col), c)| CellEntry {
+                    row: *row,
+                    col: *col,
+                    input: c.input.clone(),
+                    fmt: c.fmt,
+                    bold: c.bold,
+                })
+                .collect();
+            let taken: Vec<ChartSpot> = data.charts.iter().map(|(_, c)| c.spot()).collect();
+            let at = free_chart_spot(&cells, &taken);
             let chart = Chart {
                 kind: kind_of(kind),
                 title: if title.trim().is_empty() {
@@ -1042,7 +1090,8 @@ impl SheetsModule {
                         .map(|l| l.trim().to_owned())
                         .filter(|l| !l.is_empty()),
                 }],
-                anchor: ((rows + 1).min(MAX_ROWS - 1), 0),
+                anchor: (at.row, at.col),
+                size: Some((at.rows, at.cols)),
             };
             // The format's own check, on a small workbook with the same sheet names.
             let probe = Workbook {
@@ -1056,7 +1105,8 @@ impl SheetsModule {
                         col_widths: Vec::new(),
                         cells: Vec::new(),
                         charts: if d.name == data.name {
-                            let mut c = d.charts.clone();
+                            let mut c: Vec<Chart> =
+                                d.charts.iter().map(|(_, c)| c.clone()).collect();
                             c.push(chart.clone());
                             c
                         } else {
@@ -1071,11 +1121,98 @@ impl SheetsModule {
                 assets: BTreeMap::new(),
             })
             .map_err(|e| e.to_string())?;
-            s.sheets[sheet as usize].charts.push(chart);
+            let id = s.next_chart;
+            s.next_chart += 1;
+            s.sheets[sheet as usize].charts.push((id, chart));
+            s.changed();
+            Ok(id)
+        })
+        .and_then(|id| {
+            let mut r = self.charts(win, sheet)?;
+            r["added"] = json!(id);
+            Ok(r)
+        })
+    }
+
+    /// Moves or resizes a chart: it covers the cells `spot` names, or the nearest it may.
+    pub fn chart_place(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+        spot: ChartSpot,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            s.sheet(sheet)?;
+            let ch = s.sheets[sheet as usize]
+                .charts
+                .iter_mut()
+                .find(|(id, _)| *id == chart)
+                .map(|(_, c)| c)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let at = spot.fitted();
+            ch.anchor = (at.row, at.col);
+            ch.size = Some((at.rows, at.cols));
             s.changed();
             Ok(Value::Null)
         })
-        .and_then(|_| self.charts(win, sheet))
+    }
+
+    /// Takes a chart off its sheet. It is kept, for [`Self::chart_restore`], while the workbook
+    /// is open.
+    pub fn chart_remove(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            s.sheet(sheet)?;
+            let charts = &mut s.sheets[sheet as usize].charts;
+            let at = charts
+                .iter()
+                .position(|(id, _)| *id == chart)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let (id, chart) = charts.remove(at);
+            if s.removed.len() >= MAX_REMOVED {
+                s.removed.remove(0);
+            }
+            s.removed.push(Removed {
+                sheet,
+                at,
+                id,
+                chart,
+            });
+            s.changed();
+            Ok(Value::Null)
+        })
+    }
+
+    /// Puts back a chart that was taken off, as it was: in its place among the others too.
+    pub fn chart_restore(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            if s.sheet(sheet)?.charts.len() >= MAX_CHARTS {
+                return Err("This sheet has as many charts as it can hold.".to_owned());
+            }
+            let i = s
+                .removed
+                .iter()
+                .position(|r| r.id == chart && r.sheet == sheet)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let r = s.removed.remove(i);
+            let charts = &mut s.sheets[sheet as usize].charts;
+            charts.insert(r.at.min(charts.len()), (r.id, r.chart));
+            s.changed();
+            Ok(Value::Null)
+        })
     }
 
     // ------------------------------------------------- the file changing outside
@@ -1376,7 +1513,10 @@ impl SheetsModule {
         format: SheetExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let (target, dirty) = self.with_book(win, book, |s| Ok((s.target.clone(), s.dirty)))?;
+        let (target, dirty, charts) = self.with_book(win, book, |s| {
+            let charts = s.sheets.iter().any(|d| !d.charts.is_empty());
+            Ok((s.target.clone(), s.dirty, charts))
+        })?;
         let target = target.ok_or_else(|| SAVE_FIRST.to_owned())?;
         if dirty {
             return Err(
@@ -1429,7 +1569,9 @@ impl SheetsModule {
         if !status.success() {
             return Err("I couldn't make that copy. Your workbook wasn't changed.".to_owned());
         }
-        Ok(json!({ "name": name, "format": word }))
+        // The PDF has the cells only: the page says so when there are charts.
+        let left_out = charts && word == "pdf";
+        Ok(json!({ "name": name, "format": word, "charts_left_out": left_out }))
     }
 
     // --------------------------------------------------------------- the ask

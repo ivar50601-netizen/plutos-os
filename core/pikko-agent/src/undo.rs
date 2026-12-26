@@ -613,7 +613,9 @@ impl UndoStore for FallbackUndo {
             a if a.starts_with("audio.") => {
                 let argv = self.platform.volume_get();
                 let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-                let out = run_command(self.runner()?, &refs).await?;
+                let out = run_command(self.runner()?, &refs)
+                    .await
+                    .map_err(|e| self.explain_missing(e))?;
                 let (percent, muted) = self.platform.parse_volume(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current volume".into())
                 })?;
@@ -778,8 +780,12 @@ impl UndoStore for FallbackUndo {
                 } else if key.starts_with("audio.") {
                     let muted = previous.ends_with(" muted");
                     let percent: u32 = previous.trim_end_matches(" muted").parse().unwrap_or(0);
-                    run(self.platform.volume_set(percent)).await?;
-                    run(self.platform.mute_set(muted)).await?;
+                    run(self.platform.volume_set(percent))
+                        .await
+                        .map_err(|e| self.explain_missing(e))?;
+                    run(self.platform.mute_set(muted))
+                        .await
+                        .map_err(|e| self.explain_missing(e))?;
                 }
                 Ok(())
             }

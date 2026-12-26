@@ -83,6 +83,11 @@ sources_hash() {
     LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1
 }
 STAMP="$PWD/core/target/pap-offline.stamp"
+# The online pass's own copies of what it built. Other tests between the two
+# passes rebuild the same binaries in target/ with other features (agentd
+# without test hooks, for one), so the offline pass never runs those.
+KEEP="$PWD/core/target/pap-offline"
+KEPT="pikko agentd pikko-input-helper probe drive pikko-shell pikko-app"
 
 if [ "$(interfaces)" != lo ]; then
   export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
@@ -91,20 +96,32 @@ if [ "$(interfaces)" != lo ]; then
   cargo build --quiet --manifest-path core/Cargo.toml -p agentd --features test-hooks
   shell_build
   app_build
+  rm -rf "$KEEP"
+  mkdir -p "$KEEP"
+  cp core/target/debug/pikko core/target/debug/agentd core/target/debug/pikko-input-helper \
+    core/target/debug/examples/probe core/target/debug/examples/drive "$SHELL_BIN" "$APP_BIN" "$KEEP/"
   sources_hash >"$STAMP"
   echo "SKIP pap_offline: this container has a network ($(interfaces)). Built; now run it with RIG_NETWORK=none." >&2
   exit 77
 fi
 [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$(sources_hash)" ] ||
   fail "pap_offline: the build is missing or older than the sources; run it once with the network first (it builds, then skips)"
-# Offline nothing is built: what the online pass built is used as it is.
+for b in $KEPT; do
+  [ -x "$KEEP/$b" ] || fail "pap_offline: the online pass kept no $b; run it once with the network first"
+done
+# Offline nothing is built: what the online pass built and kept is used as it is.
 cargo() { :; }
 pap_build "$TMP/pap"
 shell_build
 app_build
-APP_BIN="$(pap_app_bin "$APP_BIN")"
-PIKKO="$PWD/core/target/debug/pikko"
-AGENTD_BIN="$PWD/core/target/debug/agentd"
+cp "$KEEP/probe" "$PAP_DIR/bin/pikko-shell"
+cp "$KEEP/probe" "$PAP_DIR/bin/pap-conformance"
+cp "$KEEP/drive" "$PAP_DIR/bin/agentd"
+export PIKKO_INPUT_HELPER="$KEEP/pikko-input-helper"
+SHELL_BIN="$KEEP/pikko-shell"
+APP_BIN="$(pap_app_bin "$KEEP/pikko-app")"
+PIKKO="$KEEP/pikko"
+AGENTD_BIN="$KEEP/agentd"
 for b in "$PIKKO" "$AGENTD_BIN" "$PIKKO_INPUT_HELPER" "$SHELL_BIN"; do
   [ -x "$b" ] || fail "pap_offline: $b was not built"
 done

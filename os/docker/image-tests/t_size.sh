@@ -76,10 +76,11 @@ menu_offers_try_then_install() {
   titles="$(sed -n 's/^menuentry "\([^"]*\)".*/\1/p' "$IMG_WORK/grub.cfg" | head -n 2 | tr '\n' '|')"
   [ "$titles" = 'Try Plutos OS|Install Plutos OS|' ] || { bad $t "first entries are: $titles"; return; }
   grep -q '^set default=0$' "$IMG_WORK/grub.cfg" || { bad $t "default is not the first entry"; return; }
-  [ "$(grep -c 'pikko.install=1' "$IMG_WORK/grub.cfg")" = 1 ] || { bad $t "pikko.install=1 is not on exactly one boot line"; return; }
+  # Boot lines only: the menu's comments name the argument too.
+  [ "$(grep -c '^[[:space:]]*linux .*pikko.install=1' "$IMG_WORK/grub.cfg")" = 1 ] || { bad $t "pikko.install=1 is not on exactly one boot line"; return; }
   install="$(awk '/^menuentry "Install Plutos OS"/{f=1} f&&/^[[:space:]]*linux /{print; exit}' "$IMG_WORK/grub.cfg")"
   case "$install" in *' boot=casper '*' pikko.install=1 '*) ;; *) bad $t "install entry: $install"; return ;; esac
-  grep -qi 'pikko os' <(sed -n 's/^menuentry "\([^"]*\)".*/\1/p' "$IMG_WORK/grub.cfg") && { bad $t "a menu title still says Plutos OS"; return; }
+  grep -qi 'pikko os' <(sed -n 's/^menuentry "\([^"]*\)".*/\1/p' "$IMG_WORK/grub.cfg") && { bad $t "a menu title still says Pikko OS"; return; }
   ok $t
 }
 

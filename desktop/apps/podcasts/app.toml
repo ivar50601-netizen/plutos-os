@@ -1,0 +1,9 @@
+id = "org.pikkoos.Podcasts"
+name = "Podcasts"
+command = "podcasts"
+comment = "Follow shows, listen, and keep episodes for when you're offline"
+window = { width = 960, height = 680 }
+targets = false
+categories = ["AudioVideo", "Audio", "Player"]
+keywords = ["podcast", "episodes", "shows", "listen", "rss", "opml"]
+owns = ["podcasts"]

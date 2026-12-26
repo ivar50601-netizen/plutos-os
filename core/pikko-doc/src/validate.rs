@@ -24,8 +24,8 @@ const REFUSED_WORDS: &[&str] = &[
 
 const MAX_FORMULA_CHARS: usize = 8192;
 const MAX_INPUT_CHARS: usize = 32_767;
-const MAX_ROWS: u32 = 1_048_576;
-const MAX_COLS: u32 = 16_384;
+pub(crate) const MAX_ROWS: u32 = 1_048_576;
+pub(crate) const MAX_COLS: u32 = 16_384;
 
 fn refused(why: impl Into<String>) -> DocError {
     DocError::Refused(why.into())

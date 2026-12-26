@@ -161,6 +161,12 @@ export function onAppMenu(cb: (item: string) => void): () => void {
  * the page stops sending until the host next says it is observed. */
 const MAX_PAP_RESYNCS = 3;
 
+/** A new page token: 32 hex digits from the system's random source. */
+function newPageToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * Starts this page's PAP provider (packages/app/src/pap) on its bridge: frames go to
  * the host as `pap_frame` calls, and the host's `pap_invoke` and
@@ -171,8 +177,16 @@ const MAX_PAP_RESYNCS = 3;
  * until the page opens again, so the page sends `pap_open` and a fresh
  * snapshot. Replies come back in the order the calls went, so a reply to a
  * frame sent before that `pap_open` is ignored.
+ *
+ * Every `pap_open` carries this page's own token, and the host sends each
+ * invoke with the token its page last opened with. One with another token
+ * was meant for the page here before a reload, sent before the host had this
+ * page's `pap_open`: its ids may name other nodes here, so it is refused and
+ * never runs.
  */
 export function startAppProvider(opts: Omit<ProviderOptions, "send"> = {}): Provider {
+  const token = newPageToken();
+  const open = () => appCall({ call: "pap_open", args: { token } });
   let on = false;
   /** Bumped with every `pap_open`: replies to older frames are stale. */
   let epoch = 0;
@@ -208,12 +222,12 @@ export function startAppProvider(opts: Omit<ProviderOptions, "send"> = {}): Prov
     }
     resyncs++;
     // pap_open and the snapshot go in this order, before any other frame.
-    void appCall({ call: "pap_open" }).catch(() => undefined);
+    void open().catch(() => undefined);
     if (on) provider.snapshot();
   };
 
   const stopEvents = onHostEvent((e) => {
-    const ev = e as (PapHostEvent & { tab?: unknown }) | null;
+    const ev = e as (PapHostEvent & { tab?: unknown; token?: unknown }) | null;
     // Office's own page hears its tabs' events too, tagged with their tab
     // for it to hand on: they are never its own (a tab's invoke names a node
     // in that tab's ids). An editor inside a tab gets its own with the tag.
@@ -222,15 +236,21 @@ export function startAppProvider(opts: Omit<ProviderOptions, "send"> = {}): Prov
       if (ev.data.on && !on) {
         // Opening again clears a page the host had stopped listening to.
         epoch++;
-        void appCall({ call: "pap_open" }).catch(() => undefined);
+        void open().catch(() => undefined);
       }
       setObserved(ev.data.on);
     } else if (ev?.event === "pap_resync") {
       // The host dropped a change this page never finished: start over.
       epoch++;
-      void appCall({ call: "pap_open" }).catch(() => undefined);
+      void open().catch(() => undefined);
       if (on) provider.snapshot();
     } else if (ev?.event === "pap_invoke" && ev.data && typeof ev.data === "object") {
+      if (ev.token !== token) {
+        // Meant for the page here before this one loaded.
+        const result = { requestId: ev.data.requestId, status: "refused", resultSeq: 0, message: "That page has changed. Read it again." } as const;
+        void appCall({ call: "pap_result", args: { result } }).catch(() => undefined);
+        return;
+      }
       provider
         .invoke(ev.data)
         .then((result) => appCall({ call: "pap_result", args: { result } }))
@@ -239,7 +259,7 @@ export function startAppProvider(opts: Omit<ProviderOptions, "send"> = {}): Prov
   });
 
   epoch++;
-  appCall({ call: "pap_open" }).then(
+  open().then(
     (r) => setObserved((r as { on?: unknown } | null)?.on === true),
     () => undefined,
   );

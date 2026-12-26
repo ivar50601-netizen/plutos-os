@@ -43,7 +43,10 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gtk4::{gio, glib};
-use pikko_app_bridge::{BrowserFirstRun, BrowserState, EngineView, Security, Suggestion, TabView};
+use pikko_app_bridge::{
+    BrowserFirstRun, BrowserStart, BrowserState, EngineView, Security, StartRead, StartSite,
+    Suggestion, TabView,
+};
 use pikko_browser_core::bookmarks::Bookmarks;
 use pikko_browser_core::handoff::{Needs, known_site};
 use pikko_browser_core::history::History;
@@ -51,6 +54,7 @@ use pikko_browser_core::omnibox::{self, Input, Omnibox};
 use pikko_browser_core::search::{self, ENGINES, read_choice, search_url, write_choice};
 use pikko_browser_core::session::{SavedSession, SessionFile};
 use pikko_browser_core::sleep::{MemoryUse, memory_use};
+use pikko_browser_core::start;
 use pikko_browser_core::tabs::{TabId, TabState, Tabs};
 use pikko_browser_core::{Origin, Profile, SleepPolicy, read_memory};
 use serde_json::{Value, json};
@@ -170,6 +174,10 @@ pub struct PageTabs {
     save_queued: Cell<bool>,
     /// The address each tab was last asked to load (by us or by the page).
     requested: RefCell<HashMap<TabId, String>>,
+    /// Tabs opened empty that have shown no page yet: the chrome's new tab
+    /// page stands where theirs would be. Never a popup, whose page may be
+    /// written into it with no address of its own.
+    fresh: RefCell<HashSet<TabId>>,
     /// Tabs whose last load failed (kept out of history).
     failed: RefCell<HashSet<TabId>>,
     /// Scroll to put back once a restored page has loaded.
@@ -238,6 +246,7 @@ impl PageTabs {
             last_input: Cell::new(Instant::now()),
             save_queued: Cell::new(false),
             requested: RefCell::new(HashMap::new()),
+            fresh: RefCell::new(HashSet::new()),
             failed: RefCell::new(HashSet::new()),
             pending_scroll: RefCell::new(HashMap::new()),
             resend: RefCell::new(None),
@@ -316,7 +325,9 @@ impl PageTabs {
         let id = self.tabs.borrow_mut().open(url, after);
         let view = self.views.create();
         self.attach(id, &view);
-        if !url.is_empty() {
+        if url.is_empty() {
+            self.fresh.borrow_mut().insert(id);
+        } else {
             self.load(id, &view, url);
         }
         if front || self.tabs.borrow().front() == id {
@@ -396,6 +407,7 @@ impl PageTabs {
             return;
         }
         self.slept.borrow_mut().remove(&id);
+        self.fresh.borrow_mut().remove(&id);
         self.notes.borrow_mut().remove(&id);
         let removed = self.pages.borrow_mut().remove(&id);
         if let Some(page) = removed {
@@ -436,6 +448,7 @@ impl PageTabs {
     /// scroll back once it has loaded.
     fn load_restored(&self, id: TabId, view: &WebView, url: &str, scroll: u32) {
         if !is_web(url) {
+            self.fresh.borrow_mut().insert(id);
             return;
         }
         if scroll > 0 {
@@ -611,6 +624,32 @@ impl PageTabs {
             .collect()
     }
 
+    /// What a new tab shows: this computer's history and bookmarks, and
+    /// nothing in a private window, which reads neither.
+    pub fn start_page(&self) -> BrowserStart {
+        let found = start::start(self.history.as_ref(), self.bookmarks.as_ref());
+        BrowserStart {
+            sites: found
+                .sites
+                .into_iter()
+                .map(|s| StartSite {
+                    url: s.url,
+                    name: s.name,
+                })
+                .collect(),
+            reading: found
+                .reading
+                .into_iter()
+                .map(|r| StartRead {
+                    url: r.url,
+                    title: r.title,
+                    site: r.site,
+                    last_ms: r.last_ms,
+                })
+                .collect(),
+        }
+    }
+
     /// The engine chosen at first run, else the default.
     pub fn engine(&self) -> &'static search::SearchEngine {
         read_choice(&self.engine_path).unwrap_or_else(search::default_engine)
@@ -683,6 +722,12 @@ impl PageTabs {
     /// a tab that has shown nothing yet (restored, asleep) shows its saved
     /// address.
     pub fn state(&self) -> BrowserState {
+        self.state_with(&|_| false)
+    }
+
+    /// [`state`](Self::state), each tab `readable` when `readable` says so
+    /// of the address its page committed (its saved one while it has none).
+    pub fn state_with(&self, readable: &dyn Fn(&str) -> bool) -> BrowserState {
         let tabs = self.tabs.borrow();
         let pages = self.pages.borrow();
         let notes = self.notes.borrow();
@@ -715,7 +760,13 @@ impl PageTabs {
                                 Needs::Drm => "drm".to_string(),
                                 Needs::Calls => "calls".to_string(),
                             });
+                    let committed = page
+                        .map(|p| p.shown.committed.borrow().0.clone())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| record.url.clone());
                     TabView {
+                        blank: self.is_blank(s.id),
+                        readable: readable(&committed),
                         id: s.id.0,
                         pinned: record.pinned,
                         muted: record.muted,
@@ -766,6 +817,17 @@ impl PageTabs {
 
     pub fn front(&self) -> TabId {
         self.tabs.borrow().front()
+    }
+
+    /// The tab was opened empty, has shown no page yet, and none is on its
+    /// way.
+    pub fn is_blank(&self, id: TabId) -> bool {
+        self.fresh.borrow().contains(&id)
+            && self
+                .pages
+                .borrow()
+                .get(&id)
+                .is_none_or(|p| p.shown.typed.borrow().is_none() && !p.shown.provisional.get())
     }
 
     pub fn view(&self, id: TabId) -> Option<WebView> {
@@ -1062,6 +1124,9 @@ impl PageTabs {
                     // The page on screen changed: its own address and lock.
                     let url = shown_uri(v);
                     let lock = security(&s, v, &url);
+                    if !url.is_empty() {
+                        t.fresh.borrow_mut().remove(&id);
+                    }
                     s.committed.replace((url.clone(), lock));
                     s.typed.replace(None);
                     s.provisional.set(false);
@@ -1125,6 +1190,7 @@ impl PageTabs {
         // A certificate error: the browser's own page, no way on.
         let w = weak.clone();
         let s = shown.clone();
+        let private = self.private;
         view.connect_load_failed_with_tls_errors(move |v, uri, _certificate, _errors| {
             s.typed.replace(None);
             s.failed_tls.replace(Some(uri.to_owned()));
@@ -1133,7 +1199,7 @@ impl PageTabs {
                 t.failed.borrow_mut().insert(id);
                 t.host.changed();
             }
-            v.load_alternate_html(&error_page(LoadError::Tls, uri), uri, None);
+            v.load_alternate_html(&error_page(LoadError::Tls, uri, private), uri, None);
             // Handled: the site never loads, and nothing offers to go on.
             true
         });
@@ -1163,7 +1229,7 @@ impl PageTabs {
                 if !quiet {
                     s.alternate.set(true);
                     v.load_alternate_html(
-                        &error_page(LoadError::Network, failing_uri),
+                        &error_page(LoadError::Network, failing_uri, private),
                         failing_uri,
                         None,
                     );

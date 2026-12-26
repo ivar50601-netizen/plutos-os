@@ -20,12 +20,15 @@ use pikko_shell_core::menubar::{
     ClockFormat, FrontApp, FrontTracker, LocalTime, clock_text, front_app,
 };
 use pikko_shell_core::nevershow::{NeverShow, NeverShowFile, never_show_names};
-use pikko_shell_core::pap_rights::ReadingApp;
+use pikko_shell_core::pap_rights::{CompositorReading, ReadingApp, reading_list_from};
 use pikko_shell_core::toplevel::Toplevel;
 use pikko_web_host::layer::{Edges, LayerSpec};
 
 use crate::native::wallpaper::MENU_BAR_HEIGHT;
 use crate::services::status::Status;
+
+/// How many of the dot's past lists are kept for the test hooks.
+const READING_SEEN: usize = 32;
 
 /// The layer-shell namespace of every menu bar.
 pub const NAMESPACE: &str = "pikko-menubar";
@@ -82,9 +85,20 @@ pub struct MenuBarState {
     recording: bool,
     /// Another program is sharing the screen (reason `Shared`); same dot.
     shared: bool,
-    /// The apps Plutos's screen session reads now (Task 25): the same dot,
-    /// whose card offers "Stop reading" for each.
+    /// The apps being read now (Task 25): the same dot, whose card offers
+    /// "Stop reading" for each. Made from the two below.
     reading: Vec<ReadingApp>,
+    /// More apps are read than `reading` names.
+    reading_more: bool,
+    /// What agentd's screen session says it reads (`PapReading`), made
+    /// plain.
+    reading_agentd: Vec<ReadingApp>,
+    /// What the compositor says is read (`reading`, version 3); `None` when
+    /// it doesn't say (older, or gone).
+    reading_compositor: Option<CompositorReading>,
+    /// The names the dot listed, each list as it was shown, newest last (at
+    /// most [`READING_SEEN`]; the test hooks read it).
+    reading_seen: Vec<Vec<String>>,
     /// A screen session runs: the dot is on from its start to its end.
     session: bool,
     /// The never-show list: a front app on it is marked, so the page leaves
@@ -111,7 +125,8 @@ impl MenuBarState {
         }
     }
 
-    /// The `pap_reading` event: the apps the looking dot's card lists.
+    /// The `pap_reading` event: the apps the looking dot's card lists,
+    /// whether it names them all, and whether a screen session reads.
     pub fn reading_event(&self) -> Event {
         Event::PapReading {
             apps: self
@@ -123,6 +138,8 @@ impl MenuBarState {
                     site: a.site.clone(),
                 })
                 .collect(),
+            more: self.reading_more.then_some(true),
+            job: self.session.then_some(true),
         }
     }
 
@@ -136,11 +153,64 @@ impl MenuBarState {
         self.reading.iter().any(|a| a.app_id == app_id)
     }
 
-    /// What the screen session reads changed; true when the bar's list did.
-    pub fn set_reading(&mut self, reading: Vec<ReadingApp>) -> bool {
-        let changed = reading != self.reading;
-        self.reading = reading;
-        changed
+    /// The lists the dot showed, by name, newest last (test hooks).
+    pub fn reading_seen(&self) -> &[Vec<String>] {
+        &self.reading_seen
+    }
+
+    /// What agentd's screen session reads changed; true when the bar's list
+    /// did.
+    pub fn set_agentd_reading(&mut self, reading: Vec<ReadingApp>) -> bool {
+        self.reading_agentd = reading;
+        self.update_reading()
+    }
+
+    /// What the compositor says is read changed (`None`: it says nothing
+    /// any more); true when the bar's list did.
+    pub fn set_compositor_reading(&mut self, reading: Option<CompositorReading>) -> bool {
+        self.reading_compositor = reading;
+        self.update_reading()
+    }
+
+    /// "Stop reading <App>" took the app's sight: it leaves the list now,
+    /// before either side says so. True when the bar's list changed.
+    pub fn stop_listing(&mut self, app_id: &str) -> bool {
+        self.reading_agentd.retain(|a| a.app_id != app_id);
+        if let Some(c) = &mut self.reading_compositor {
+            c.apps.retain(|a| a != app_id);
+        }
+        self.update_reading()
+    }
+
+    /// The list from what each side says: the compositor's apps, named by
+    /// their desktop entries, then agentd's others.
+    fn update_reading(&mut self) -> bool {
+        let never_show = self.never_show.current();
+        let apps = self
+            .apps
+            .get_or_insert_with(crate::services::apps::installed);
+        let list = reading_list_from(
+            self.reading_compositor.as_ref(),
+            &self.reading_agentd,
+            |id| {
+                let desktop = format!("{id}.desktop");
+                apps.iter()
+                    .find(|a| a.id == desktop)
+                    .map(|a| a.name.clone())
+            },
+            &never_show,
+        );
+        if list.apps == self.reading && list.more == self.reading_more {
+            return false;
+        }
+        self.reading = list.apps;
+        self.reading_more = list.more;
+        if self.reading_seen.len() >= READING_SEEN {
+            self.reading_seen.remove(0);
+        }
+        self.reading_seen
+            .push(self.reading.iter().map(|a| a.name.clone()).collect());
+        true
     }
 
     /// A screen session started or ended; true when that changed.

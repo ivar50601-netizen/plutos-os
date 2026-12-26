@@ -26,6 +26,34 @@ Name:
   de: Falsche App
 Summary:
   C: A fake app for tests
+ProjectLicense: MIT
+Developer:
+  name:
+    C: Fake makers
+Description:
+  C: >-
+    <p>Does   nothing &amp; does it well.</p>
+    <ul><li>Quickly</li></ul>
+  de: <p>Nichts</p>
+Screenshots:
+  - default: true
+    caption:
+      C: The window
+    thumbnails:
+      - url: org/example/fake/image-1_752x423.png
+        width: 752
+        height: 423
+    source-image:
+      url: org/example/fake/image-1_orig.png
+      width: 1600
+      height: 900
+Releases:
+  - version: '1.1'
+    unix-timestamp: 1700000000
+  - version: '1.10'
+    unix-timestamp: 1766016000
+    description:
+      C: <p>Even less.</p>
 Categories:
   - Utility
   - Office
@@ -425,5 +453,50 @@ fn no_packagekit_on_the_bus_says_unavailable() {
     assert_eq!(
         none.search("fake", 5).unwrap_err(),
         SourceError::Unavailable(Source::Apt)
+    );
+}
+
+#[test]
+fn details_come_from_the_catalogue_without_asking_packagekit() {
+    let d = write_catalogue(true);
+    let backend = PackageKitBackend::with_config(Config {
+        bus_address: "unix:path=/nonexistent/bus".into(),
+        p2p: false,
+        catalogue_roots: vec![d.path().to_path_buf()],
+        stock_icon_roots: vec![],
+    });
+    let ids = ["installedapp".to_string(), "fakeapp".into(), "gone".into()];
+    let found = backend.details(&ids).unwrap();
+    let names: Vec<&str> = found.iter().map(|d| d.entry.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Installed App", "Fake App"],
+        "in the order asked for"
+    );
+    let f = &found[1];
+    let text: Vec<&str> = f.description.iter().map(|b| b.text.as_str()).collect();
+    assert_eq!(text, ["Does nothing & does it well.", "Quickly"]);
+    assert_eq!(f.entry.publisher.as_deref(), Some("Fake makers"));
+    assert_eq!(f.license.as_deref(), Some("MIT"));
+    assert_eq!(f.releases[0].version, "1.10");
+    assert_eq!(f.releases[0].notes[0].text, "Even less.");
+    assert_eq!(
+        f.pictures[0].best(700).unwrap().url,
+        "https://example.invalid/media/org/example/fake/image-1_752x423.png"
+    );
+    assert_eq!(f.pictures[0].caption, "The window");
+}
+
+#[test]
+fn details_with_no_catalogue_say_the_source_is_unavailable() {
+    let backend = PackageKitBackend::with_config(Config {
+        bus_address: "unix:path=/nonexistent/bus".into(),
+        p2p: false,
+        catalogue_roots: vec!["/nonexistent".into()],
+        stock_icon_roots: vec![],
+    });
+    assert_eq!(
+        backend.details(&["fakeapp".to_string()]),
+        Err(SourceError::Unavailable(Source::Apt))
     );
 }

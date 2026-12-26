@@ -101,22 +101,8 @@ textarea:focus-visible {
 .quiet:hover {
   background: var(--press);
 }
-/* A pinned note's Pin button: blue on the chosen fill. */
-.quiet[aria-pressed="true"] {
-  background: var(--chosen-fill);
-  color: var(--brand);
-  font-weight: var(--fw-semibold);
-}
-.quiet[aria-busy="true"] {
-  opacity: 0.7;
-}
 [data-hc] .quiet {
   border-color: var(--ink);
-}
-/* High contrast wants 7:1: --brand on the chosen fill is 6.1:1, so the
-   pressed button's words turn ink there. */
-[data-hc] .quiet[aria-pressed="true"] {
-  color: var(--ink);
 }
 
 /* The search field: --soft-fill with a hairline edge (ink in high contrast). */
@@ -268,6 +254,33 @@ textarea:focus-visible {
   flex: none;
 }
 
+/* The note, with what can be done to it at the end of its first line: a
+   column of its own, so it never covers the words. */
+.note-page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+  gap: 8px;
+}
+.acts {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  display: flex;
+  gap: 8px;
+}
+.note {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
 /* The note itself, on the white page: no box around it. High contrast gives
    it an ink edge, so the field is still seen. */
 .body {
@@ -293,7 +306,7 @@ textarea:focus-visible {
 /* A note with checklist lines, as drawn (PvNotes): on the white page, its
    first line a heading (600, the headline size), other lines body text, and
    each checklist line a row: a 17px box with 5px corners, --brand with a
-   white tick when done (its words then --quiet, not struck), an empty box
+   white tick when done (its words then --quiet and struck through), an empty box
    with a --quiet edge when not. The real check box is under the drawn one,
    so keys, screen readers and the agent use it as before. */
 .sheet {
@@ -365,6 +378,9 @@ textarea:focus-visible {
 }
 .tick.done {
   color: var(--quiet);
+}
+.tick.done > span[dir] {
+  text-decoration-line: line-through;
 }
 @media (forced-colors: active) {
   .tick .box {

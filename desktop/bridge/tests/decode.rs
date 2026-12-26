@@ -256,9 +256,21 @@ fn the_menu_bar_can_ask_to_stop_reading_one_app() {
                 name: "Mail".into(),
                 site: None,
             }],
+            more: None,
+            job: None,
         })
         .unwrap(),
         serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"org.example.Mail","name":"Mail"}]}})
+    );
+    // More apps read than named, during a job.
+    assert_eq!(
+        serde_json::to_value(Event::PapReading {
+            apps: vec![],
+            more: Some(true),
+            job: Some(true),
+        })
+        .unwrap(),
+        serde_json::json!({"event":"pap_reading","data":{"apps":[],"more":true,"job":true}})
     );
     // A browser's entry names the page's site (Task 44a).
     assert_eq!(
@@ -268,6 +280,8 @@ fn the_menu_bar_can_ask_to_stop_reading_one_app() {
                 name: "Firefox".into(),
                 site: Some("mail.example.com".into()),
             }],
+            more: None,
+            job: None,
         })
         .unwrap(),
         serde_json::json!({"event":"pap_reading","data":{"apps":[{"app_id":"firefox","name":"Firefox","site":"mail.example.com"}]}})

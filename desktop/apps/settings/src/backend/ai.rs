@@ -68,7 +68,7 @@ const MAX_INSTALLED: usize = 1000;
 /// The built-in never-show apps, as the assistant's screen helper has them
 /// (`NeverShow::default` in pikko-agent). Shown by name, and never written to
 /// the file: the helper adds them again whatever the file holds.
-pub const DEFAULT_IDS: [&str; 10] = [
+pub const DEFAULT_IDS: [&str; 16] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -80,8 +80,15 @@ pub const DEFAULT_IDS: [&str; 10] = [
     // Plutos Browser's private windows and fill choice (Task 45e).
     "org.pikkoos.Browser.Private",
     "org.pikkoos.Browser.Fill",
+    // The ids these apps' Linux packages use, beside the names.
+    "com.onepassword.OnePassword",
+    "org.gnome.Seahorse",
+    "org.kde.kwalletmanager",
+    "org.kde.kwalletmanager5",
+    "keepass",
+    "KeePass2",
 ];
-pub const DEFAULT_NAMES: [&str; 7] = [
+pub const DEFAULT_NAMES: [&str; 9] = [
     "1Password",
     "Bitwarden",
     "KeePassXC",
@@ -89,6 +96,8 @@ pub const DEFAULT_NAMES: [&str; 7] = [
     "Passwords",
     "Passwords and Keys",
     "Secrets",
+    "KeePass Password Safe",
+    "KWalletManager",
 ];
 
 /// agentd, as the AI page uses it. Errors are plain words (agentd not

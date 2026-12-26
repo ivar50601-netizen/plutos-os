@@ -49,6 +49,8 @@ fn tab_calls_decode_for_the_browser() {
     assert_eq!(env.body, AppCall::BrowserResend { send: false });
     let env = decode(AppId::Browser, &envelope("browser_restart", None)).unwrap();
     assert_eq!(env.body, AppCall::BrowserRestart);
+    let env = decode(AppId::Browser, &envelope("browser_start", None)).unwrap();
+    assert_eq!(env.body, AppCall::BrowserStart);
     let env = decode(
         AppId::Browser,
         &envelope("browser_first_run", Some(json!({"engine": "duckduckgo"}))),

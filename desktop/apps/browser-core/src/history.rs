@@ -48,6 +48,16 @@ pub(crate) fn open_private(path: &Path, schema: &str) -> rusqlite::Result<Connec
     Ok(db)
 }
 
+/// A row of `url, title, visits, last_ms`.
+fn visit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Visit> {
+    Ok(Visit {
+        url: r.get(0)?,
+        title: r.get(1)?,
+        visits: r.get::<_, i64>(2)?.clamp(0, u32::MAX as i64) as u32,
+        last_ms: r.get(3)?,
+    })
+}
+
 impl History {
     pub fn open(path: &Path) -> rusqlite::Result<History> {
         Ok(History {
@@ -88,14 +98,7 @@ impl History {
         let Ok(mut stmt) = rows else {
             return Vec::new();
         };
-        let found = stmt.query_map(params![like_anywhere(&text), CANDIDATES as i64], |r| {
-            Ok(Visit {
-                url: r.get(0)?,
-                title: r.get(1)?,
-                visits: r.get::<_, i64>(2)?.clamp(0, u32::MAX as i64) as u32,
-                last_ms: r.get(3)?,
-            })
-        });
+        let found = stmt.query_map(params![like_anywhere(&text), CANDIDATES as i64], visit_row);
         let mut out: Vec<Visit> = match found {
             Ok(rows) => rows.filter_map(Result::ok).collect(),
             Err(_) => return Vec::new(),
@@ -104,6 +107,21 @@ impl History {
         out.sort_by_key(|v| rank(&text, &v.url, &v.title));
         out.truncate(limit);
         out
+    }
+
+    /// The addresses visited last, newest first.
+    pub fn latest(&self, limit: usize) -> Vec<Visit> {
+        let Ok(mut stmt) = self.db.prepare_cached(
+            "SELECT url, title, visits, last_ms FROM visits
+             ORDER BY last_ms DESC, url LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        match stmt.query_map(params![limit], visit_row) {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Forgets every visit, leaving nothing of them in the file.

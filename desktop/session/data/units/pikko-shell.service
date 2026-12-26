@@ -2,13 +2,23 @@
 # trusted.env (layer shell, screencopy), not the apps' restricted one.
 # No remote web inspector: the unit unsets WebKit's inspector variables, and
 # pikko-shell itself removes them again at start (builds without test hooks).
-# Restarted on failure; after three starts in 60 seconds systemd gives up
+# Restarted on failure; after three starts in 5 minutes systemd gives up
 # and the safe desktop (pikko-safe.service) takes over (design 9.5.6).
+# RestartMode=direct: a failure systemd is about to retry starts nothing, so
+# the card shows only once it gives up (without it, OnFailure= fired on the
+# first failure).
+# The numbers come from the live image on a slow computer (one CPU, no KVM):
+# the shell took 18 to 29 s to say READY=1, and 30 s was killing starts that
+# were still on their way (plutos-os boot test, shell-journal.txt). 90 s is
+# three times the slowest good start. After three hung starts the next one
+# comes at 3 x (90 s + 1 s) = 273 s, inside the window, so systemd refuses it
+# and the card shows; desktop/session/tests/shell-restart.sh checks both on a
+# real systemd.
 [Unit]
 Description=Pikko shell
 PartOf=graphical-session.target
 After=graphical-session.target
-StartLimitIntervalSec=60
+StartLimitIntervalSec=300
 StartLimitBurst=3
 OnFailure=pikko-safe.service
 
@@ -19,10 +29,11 @@ NotifyAccess=main
 # the 20 s window and systemd kills it (SIGABRT), then Restart= applies.
 WatchdogSec=20
 WatchdogSignal=SIGABRT
-TimeoutStartSec=30
+TimeoutStartSec=90
 EnvironmentFile=%t/pikko/trusted.env
 UnsetEnvironment=WEBKIT_INSPECTOR_SERVER WEBKIT_INSPECTOR_HTTP_SERVER
 ExecStart=/usr/bin/pikko-shell
 Restart=on-failure
+RestartMode=direct
 RestartSec=1
 Slice=session.slice

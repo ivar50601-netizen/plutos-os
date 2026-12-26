@@ -4,8 +4,9 @@ use std::path::PathBuf;
 
 use pikko_shell_core::nevershow::NeverShow;
 use pikko_shell_core::pap_rights::{
-    AdminOp, BUILTIN_APPS, DAMAGED, GrantUntil, NEVER_READABLE, NEVER_SHOWN, Rights, RightsFile,
-    RightsTable, defaults_for, load, parse, save, to_toml,
+    AdminOp, BUILTIN_APPS, DAMAGED, GrantUntil, MAX_SITES_BYTES, NEVER_READABLE, NEVER_SHOWN,
+    Rights, RightsFile, RightsTable, SITE_READERS, SITES_CHUNK_BYTES, SavedSite, chunks,
+    defaults_for, load, parse, save, to_toml,
 };
 
 const MAIL: &str = "org.example.Mail";
@@ -394,11 +395,12 @@ fn a_site_always_is_saved_under_sites_with_its_browser() {
         None
     );
     assert_eq!(t.site_rights(MAIL_SITE), Some(yes));
-    assert!(
-        t.sync()
-            .iter()
-            .all(|op| !format!("{op:?}").contains("mail.example.com"))
-    );
+    // No app's rights change: only the list Plutos Browser is told of
+    // (Task 45h) names the site.
+    assert!(t.sync().iter().all(|op| match op {
+        AdminOp::Sites { app_id, .. } => app_id == BROWSER,
+        op => !format!("{op:?}").contains("mail.example.com"),
+    }));
     t.end_session();
     assert_eq!(t.site_rights(MAIL_SITE), None, "asked again next session");
     // Always: saved, with the browser it was allowed in.
@@ -545,4 +547,377 @@ fn the_looking_dot_takes_a_site_shown_as_xn() {
     let sites: Vec<Option<String>> = list.iter().map(|a| a.site.clone()).collect();
     let shown = Some(look_alike.shown_host());
     assert_eq!(sites, vec![shown.clone(), shown]);
+}
+
+// ---- Task 45h: the sites Plutos Browser may read ----------------------------
+
+const BROWSER: &str = "org.pikkoos.Browser";
+
+/// The list a `Sites` op for `app` in `ops` makes, from its chunks.
+fn told(ops: &[AdminOp], app: &str) -> Option<Vec<String>> {
+    ops.iter().find_map(|op| match op {
+        AdminOp::Sites { app_id, chunks } if app_id == app => Some(rebuild(chunks)),
+        _ => None,
+    })
+}
+
+/// The list `chunks` make (what the browser's `SiteList` does), checking
+/// their flags on the way.
+fn rebuild(chunks: &[(Vec<u8>, u32)]) -> Vec<String> {
+    assert!(!chunks.is_empty(), "a list is at least one chunk");
+    let n = chunks.len();
+    let mut out = Vec::new();
+    for (i, (bytes, flags)) in chunks.iter().enumerate() {
+        assert_eq!(flags & 1 != 0, i == 0, "first only on the first chunk");
+        assert_eq!(flags & 2 != 0, i + 1 == n, "last only on the last chunk");
+        assert!(bytes.len() <= SITES_CHUNK_BYTES, "{} bytes", bytes.len());
+        out.extend(
+            bytes
+                .split(|b| *b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8(s.to_vec()).unwrap()),
+        );
+    }
+    out
+}
+
+fn site_list(t: &RightsTable, app: &str) -> Vec<String> {
+    t.sites_for(app)
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect()
+}
+
+fn saved_site(rights: Rights) -> SavedSite {
+    SavedSite {
+        rights,
+        browser: Some(FIREFOX.into()),
+    }
+}
+
+#[test]
+fn only_plutos_browser_reads_sites() {
+    assert_eq!(SITE_READERS, &[BROWSER]);
+}
+
+#[test]
+fn sites_for_lists_sites_with_see_saved_and_this_sessions() {
+    let mut saved = RightsFile::default();
+    saved
+        .sites
+        .insert("https://a.example".into(), saved_site(Rights::SEE));
+    // Text without see is no see.
+    saved
+        .sites
+        .insert("https://b.example".into(), saved_site(Rights::SEE_TEXT));
+    saved.sites.insert(
+        "https://c.example".into(),
+        saved_site(Rights::SEE | Rights::ACT),
+    );
+    let mut t = table(saved);
+    assert_eq!(
+        site_list(&t, BROWSER),
+        ["https://a.example", "https://c.example"]
+    );
+    // This session's answers: a new site, and a no to a saved one.
+    t.grant_site(
+        "https://d.example",
+        BROWSER,
+        Rights::SEE,
+        GrantUntil::Session,
+    );
+    t.grant_site(
+        "https://c.example",
+        BROWSER,
+        Rights::NONE,
+        GrantUntil::Session,
+    );
+    assert_eq!(
+        site_list(&t, BROWSER),
+        ["https://a.example", "https://d.example"]
+    );
+    // Wherever it was allowed: a site's rights are its own (agentd's too).
+    t.grant_site(
+        "http://localhost:8080",
+        FIREFOX,
+        Rights::SEE,
+        GrantUntil::Session,
+    );
+    assert!(site_list(&t, BROWSER).contains(&"http://localhost:8080".to_string()));
+    // Only a site reader is told any.
+    for app in [
+        FIREFOX,
+        MAIL,
+        "org.pikkoos.Notes",
+        "org.pikkoos.Browser.Private",
+    ] {
+        assert!(t.sites_for(app).is_empty(), "{app}");
+    }
+    t.end_session();
+    assert_eq!(
+        site_list(&t, BROWSER),
+        ["https://a.example", "https://c.example"],
+        "this session's answers end with it"
+    );
+}
+
+#[test]
+fn sites_for_leaves_out_never_show_and_damaged() {
+    let mut saved = RightsFile::default();
+    saved
+        .sites
+        .insert("https://a.example".into(), saved_site(Rights::ALL));
+    saved
+        .sites
+        .insert("https://intranet.example".into(), saved_site(Rights::ALL));
+    let ns = NeverShow::from_read(Ok("sites = [\"https://intranet.example\"]\n".into()));
+    let t = RightsTable::new(saved.clone(), ns);
+    assert_eq!(site_list(&t, BROWSER), ["https://a.example"]);
+    // A never-show list that can't be read: no site at all.
+    let t = RightsTable::new(saved.clone(), NeverShow::everything());
+    assert!(t.sites_for(BROWSER).is_empty());
+    // A damaged file counts for nothing; this session's answers still do.
+    let mut damaged = saved;
+    damaged.damaged = true;
+    let mut t = table(damaged);
+    assert!(t.sites_for(BROWSER).is_empty());
+    t.grant_site(
+        "https://e.example",
+        BROWSER,
+        Rights::SEE,
+        GrantUntil::Session,
+    );
+    assert_eq!(site_list(&t, BROWSER), ["https://e.example"]);
+}
+
+#[test]
+fn sites_for_is_empty_while_the_browser_may_not_be_read() {
+    let mut saved = RightsFile::default();
+    saved
+        .sites
+        .insert("https://a.example".into(), saved_site(Rights::ALL));
+    let mut t = table(saved);
+    assert_eq!(site_list(&t, BROWSER), ["https://a.example"]);
+    // The looking dot's "Stop reading Plutos Browser": both locks, the
+    // browser's first.
+    assert!(t.stop_reading(BROWSER));
+    assert!(t.sites_for(BROWSER).is_empty());
+}
+
+#[test]
+fn chunks_fit_a_wayland_message() {
+    assert_eq!(
+        chunks(&[]),
+        vec![(Vec::new(), 3)],
+        "no site: one empty chunk, first and last"
+    );
+    let one = vec![pap_tree::Site::parse("https://a.example").unwrap()];
+    assert_eq!(chunks(&one), vec![(b"https://a.example".to_vec(), 3)]);
+    // Long sites (near the 255-byte cap), many of them.
+    let long: Vec<pap_tree::Site> = (0..400)
+        .map(|i| {
+            let host = format!("{i:03}{}", "a".repeat(60));
+            pap_tree::Site::parse(&format!("https://{host}.{host}.{host}.example")).unwrap()
+        })
+        .collect();
+    let c = chunks(&long);
+    assert!(c.len() > 10, "{} chunks", c.len());
+    for (bytes, _) in &c {
+        assert!(bytes.len() <= SITES_CHUNK_BYTES);
+        // A site is never cut between two chunks.
+        assert!(!bytes.starts_with(&[0]) && !bytes.ends_with(&[0]));
+    }
+    let back = rebuild(&c);
+    let want: Vec<String> = long.iter().map(|s| s.as_str().to_string()).collect();
+    assert_eq!(back, want, "the chunks make the same list");
+}
+
+#[test]
+fn sites_are_capped_in_bytes() {
+    let mut saved = RightsFile::default();
+    for i in 0..4000 {
+        let host = format!("{i:04}{}", "b".repeat(56));
+        saved.sites.insert(
+            format!("https://{host}.{host}.{host}.example"),
+            saved_site(Rights::SEE),
+        );
+    }
+    let t = table(saved);
+    let list = t.sites_for(BROWSER);
+    let bytes: usize = list.iter().map(|s| s.as_str().len() + 1).sum();
+    assert!(bytes <= MAX_SITES_BYTES, "{bytes}");
+    assert!(list.len() > 100, "as many as fit: {}", list.len());
+}
+
+#[test]
+fn the_browser_hears_of_every_grant_and_revoke() {
+    let dir = folder("browser-sites");
+    let path = dir.join("pap-rights.toml");
+    let mut t = table(RightsFile::default());
+    // At start: the whole list, empty, so a list a shell before this one
+    // set is gone.
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![]));
+    assert_eq!(told(&t.sync(), BROWSER), None, "told once");
+    // A yes this time: told at once, and taken back with the session.
+    t.grant_site(MAIL_SITE, BROWSER, Rights::SEE, GrantUntil::Session);
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![MAIL_SITE.to_string()]));
+    t.end_session();
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![]));
+    // Always: saved, and still told after the session.
+    let file = t
+        .grant_site(MAIL_SITE, BROWSER, Rights::SEE, GrantUntil::Always)
+        .unwrap();
+    save(&path, &file).unwrap();
+    t.set_saved(load(&path));
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![MAIL_SITE.to_string()]));
+    t.end_session();
+    assert_eq!(told(&t.sync(), BROWSER), None, "a saved site stays");
+    // Settings takes it away: the file changes, and the browser is told.
+    let file = t.set_site_rights(MAIL_SITE, Rights::NONE).unwrap();
+    t.set_saved(file);
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![]));
+    // The compositor was started again: everything is told again.
+    t.forget_pushed();
+    assert_eq!(told(&t.sync(), BROWSER), Some(vec![]));
+}
+
+// ---- The looking dot from the compositor (admin version 3) ------------------
+
+fn app(id: &str, name: &str, site: Option<&str>) -> pikko_shell_core::pap_rights::ReadingApp {
+    pikko_shell_core::pap_rights::ReadingApp {
+        app_id: id.into(),
+        name: name.into(),
+        site: site.map(Into::into),
+    }
+}
+
+#[test]
+fn the_compositors_reading_is_its_ids_once() {
+    use pikko_shell_core::pap_rights::{CompositorReading, compositor_reading};
+    assert_eq!(compositor_reading(b"", 0), CompositorReading::default());
+    let got = compositor_reading(
+        b"org.example.Mail\0papsnap\0org.example.Mail\0\0an app\0\xff\xfe\0org.pikkoos.Notes\0",
+        0,
+    );
+    assert_eq!(
+        got,
+        CompositorReading {
+            apps: vec![
+                "org.example.Mail".into(),
+                "papsnap".into(),
+                "org.pikkoos.Notes".into()
+            ],
+            more: false,
+        }
+    );
+    // The last id with no NUL after it still counts; flags' more.
+    let got = compositor_reading(b"org.example.Mail\0papsnap", 1 | 4);
+    assert_eq!(got.apps, vec!["org.example.Mail", "papsnap"]);
+    assert!(got.more);
+}
+
+#[test]
+fn the_looking_dot_lists_what_the_compositor_says_is_read() {
+    use pikko_shell_core::pap_rights::{CompositorReading, ReadingList, reading_list_from};
+    let names = |id: &str| (id == "org.example.Notes").then(|| "Field\u{202e} Notes".to_string());
+    let compositor = CompositorReading {
+        apps: vec![
+            "org.example.Notes".into(),
+            "firefox".into(),
+            KEEPASS.into(),
+            "org.example.Offscreen".into(),
+        ],
+        more: false,
+    };
+    // agentd's session reads Firefox (with its site) and an app read only
+    // by pictures, which the compositor can't see.
+    let agentd = vec![
+        app("firefox", "Firefox", Some("mail.example.com")),
+        app("org.example.Pictured", "Pictured", None),
+    ];
+    let got = reading_list_from(Some(&compositor), &agentd, names, &NeverShow::default());
+    assert_eq!(
+        got,
+        ReadingList {
+            apps: vec![
+                // Its desktop entry's name, made plain.
+                app("org.example.Notes", "Field Notes", None),
+                // agentd's name and site.
+                app("firefox", "Firefox", Some("mail.example.com")),
+                // A never-show app never; an app with no entry by its id.
+                app("org.example.Offscreen", "Offscreen", None),
+                app("org.example.Pictured", "Pictured", None),
+            ],
+            more: false,
+        }
+    );
+    // Nothing read by anyone: nothing listed.
+    let none = reading_list_from(
+        Some(&CompositorReading::default()),
+        &[],
+        |_| None,
+        &NeverShow::default(),
+    );
+    assert_eq!(none, ReadingList::default());
+    // A dump outside a session: the compositor's word alone.
+    let dump = CompositorReading {
+        apps: vec![MAIL.into()],
+        more: false,
+    };
+    let got = reading_list_from(Some(&dump), &[], |_| None, &NeverShow::default());
+    assert_eq!(got.apps, vec![app(MAIL, "Mail", None)]);
+    // A never-show list that can't be read shows none.
+    let got = reading_list_from(Some(&dump), &[], |_| None, &NeverShow::everything());
+    assert!(got.apps.is_empty());
+}
+
+#[test]
+fn without_the_compositors_word_the_dot_is_agentds() {
+    use pikko_shell_core::pap_rights::reading_list_from;
+    let agentd = vec![app(MAIL, "Mail", None)];
+    let got = reading_list_from(
+        None,
+        &agentd,
+        |_| Some("Other".into()),
+        &NeverShow::default(),
+    );
+    assert_eq!(got.apps, agentd);
+    assert!(!got.more);
+}
+
+#[test]
+fn the_looking_dot_says_when_more_apps_are_read_than_it_names() {
+    use pikko_shell_core::pap_rights::{CompositorReading, MAX_READING, reading_list_from};
+    // The compositor cut its list.
+    let cut = CompositorReading {
+        apps: vec![MAIL.into()],
+        more: true,
+    };
+    assert!(reading_list_from(Some(&cut), &[], |_| None, &NeverShow::default()).more);
+    // More than the dot names.
+    let many = CompositorReading {
+        apps: (0..MAX_READING + 2)
+            .map(|i| format!("org.example.App{i}"))
+            .collect(),
+        more: false,
+    };
+    let got = reading_list_from(Some(&many), &[], |_| None, &NeverShow::default());
+    assert_eq!(got.apps.len(), MAX_READING);
+    assert!(got.more);
+    // Exactly as many: nothing more.
+    let full = CompositorReading {
+        apps: (0..MAX_READING)
+            .map(|i| format!("org.example.App{i}"))
+            .collect(),
+        more: false,
+    };
+    let got = reading_list_from(Some(&full), &[], |_| None, &NeverShow::default());
+    assert!(!got.more);
+    // agentd's apps past the cap are counted too, its repeats not.
+    let agentd = vec![app("org.example.App0", "App 0", None)];
+    let got = reading_list_from(Some(&full), &agentd, |_| None, &NeverShow::default());
+    assert!(!got.more);
+    let agentd = vec![app("org.example.Pictured", "Pictured", None)];
+    let got = reading_list_from(Some(&full), &agentd, |_| None, &NeverShow::default());
+    assert!(got.more);
 }

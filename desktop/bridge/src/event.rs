@@ -867,13 +867,24 @@ pub enum Event {
     Phone {
         names: Vec<String>,
     },
-    /// The apps Plutos's screen session reads now, for the menu bar's
-    /// looking dot (Task 25): it shows while this isn't empty, and its card
-    /// offers "Stop reading <App>" for each (`ShellStopReading`). Names are
+    /// The apps being read now, for the menu bar's looking dot (Task 25):
+    /// every app whose tree the compositor says is read (a screen session, a
+    /// local dump, off-screen windows too), and what else Plutos's screen
+    /// session reads. It shows while this isn't empty, and its card offers
+    /// "Stop reading <App>" for each (`ShellStopReading`). Names are
     /// outside text, made plain and short by the host; at most 16. Sent to
     /// the menu bar when its page is ready and on every change.
     PapReading {
         apps: Vec<PapReadingView>,
+        /// More apps are read than `apps` names. Left out otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        more: Option<bool>,
+        /// A screen session (a job) is running. Left out otherwise: the
+        /// apps are read for something else, such as a local dump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        job: Option<bool>,
     },
     /// Wi-Fi on or off, and the networks in range (strongest first, the
     /// one in use at the top). Joined with `NetWifiConnect` by token.

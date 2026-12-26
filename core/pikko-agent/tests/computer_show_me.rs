@@ -268,6 +268,7 @@ fn the_lesson_offers_nothing_that_acts() {
         "computer__node__act",
         "computer__app__verb",
         "computer__node__read_text",
+        "computer__node__read_children",
     ] {
         assert!(!show_me::offered(wire), "{wire}");
         assert!(!names.iter().any(|n| n == wire), "{wire}");

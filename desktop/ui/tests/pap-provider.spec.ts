@@ -1454,7 +1454,7 @@ test("a request id is forgotten once its deadline has passed", async ({ page }) 
 
 interface BridgeCall {
   call: string;
-  args?: { frame?: PapPageFrame; result?: PapPageResult };
+  args?: { frame?: PapPageFrame; result?: PapPageResult; token?: string };
 }
 
 /** The calls the page made on its bridge, in order. */
@@ -1464,9 +1464,18 @@ function bridgeCalls(page: Page): Promise<BridgeCall[]> {
 
 const sentFrames = (cs: BridgeCall[]) => cs.filter((c) => c.call === "pap_frame").map((c) => c.args!.frame!);
 
-/** An event from the host, as JSON text, the way the host sends one. */
+/** An event from the host, as JSON text, the way the host sends one: an
+ * invoke carries the token of the page's last `pap_open`, unless it names
+ * its own. */
 function hostEvent(page: Page, e: unknown) {
-  return page.evaluate((ev) => window.__pikko!.onEvent(JSON.stringify(ev)), e);
+  return page.evaluate((ev) => {
+    const inv = ev as { event?: unknown; token?: unknown };
+    if (inv.event === "pap_invoke" && !("token" in inv)) {
+      const opens = (window.__mockBridge!.calls as unknown as { call: string; args?: { token?: string } }[]).filter((c) => c.call === "pap_open");
+      inv.token = opens.at(-1)?.args?.token ?? "";
+    }
+    window.__pikko!.onEvent(JSON.stringify(inv));
+  }, e);
 }
 
 /** The host's answer to every pap_frame from now on: refused, or taken. */
@@ -1558,6 +1567,66 @@ test("app provider talks to its host through the bridge", async ({ page }) => {
   await page.locator("[data-pap-key=count]").evaluate((b) => (b.textContent = "Unseen"));
   await settled(page);
   expect(await bridgeCalls(page)).toEqual([]);
+});
+
+test("an invoke sent just before a reload never runs on the reloaded page", async ({ page }) => {
+  await mount(page, "testpage", [], {
+    query: "?probe=pap&fixture=actions&carrier=app",
+    replies: { pap_open: { ok: { on: true } } } as never,
+  });
+  const opened = async () => (await bridgeCalls(page)).filter((c) => c.call === "pap_open").map((c) => c.args?.token);
+  const snapshot = async () => {
+    await expect.poll(async () => sentFrames(await bridgeCalls(page)).some((f) => f.kind === "snapshot" && !f.more)).toBe(true);
+    return keyed(sentFrames(await bridgeCalls(page)), "count");
+  };
+  const before = await snapshot();
+  const [old] = await opened();
+  expect(old).toMatch(/^[0-9a-f]{32}$/);
+
+  // The page reloads. Its tree numbers its nodes from the start again, so
+  // the same button has the same id; the host may still send an invoke
+  // meant for the page before, with that page's token.
+  await page.reload();
+  await page.waitForFunction(() => window.__mockBridge!.calls.some((c) => c.call === "surface_ready"));
+  const count = await snapshot();
+  expect(count.id).toBe(before.id);
+  const [now] = await opened();
+  expect(now).toMatch(/^[0-9a-f]{32}$/);
+  expect(now).not.toBe(old);
+  const press = (requestId: number, token?: string) => ({
+    event: "pap_invoke",
+    ...(token === undefined ? {} : { token }),
+    data: { requestId, node: count.id, action: V.press, params: {}, deadlineUnixMs: "18446744073709551615" },
+  });
+  const result = async (requestId: number) => {
+    let got: PapPageResult | undefined;
+    await expect
+      .poll(async () => {
+        got = (await bridgeCalls(page)).find((c) => c.call === "pap_result" && c.args?.result?.requestId === requestId)?.args?.result;
+        return got !== undefined;
+      })
+      .toBe(true);
+    return got!;
+  };
+
+  // The old page's, and one with no token: refused, and nothing is clicked.
+  await hostEvent(page, press(41, old));
+  expect(await result(41)).toMatchObject({ requestId: 41, status: "refused" });
+  // (No token at all: an undefined one is left out of the JSON.)
+  await hostEvent(page, { ...press(42), token: undefined });
+  expect(await result(42)).toMatchObject({ requestId: 42, status: "refused" });
+  await settled(page);
+  expect(await log(page)).toEqual([]);
+
+  // Its own token: it runs.
+  await hostEvent(page, press(43, now));
+  expect(await result(43)).toMatchObject({ requestId: 43, status: "done" });
+  expect(await log(page)).toEqual(["count clicked"]);
+
+  // Opening again (refused, observed again) keeps the page's token.
+  await hostEvent(page, { event: "pap_resync" });
+  await expect.poll(async () => (await opened()).length).toBe(2);
+  expect(new Set(await opened())).toEqual(new Set([now]));
 });
 
 // ---------------------------------------------------------------------------

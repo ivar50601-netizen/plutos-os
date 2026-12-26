@@ -192,3 +192,83 @@ fn events_are_recorded() {
         ]
     );
 }
+
+/// One call whose answer takes `polls` polls to come (`u32::MAX`: never).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "call",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum WaitCall {
+    WaitAnswer,
+}
+
+impl Call for WaitCall {
+    fn namespace(&self) -> &'static str {
+        "wait"
+    }
+}
+
+struct Waiting {
+    polls: u32,
+}
+
+/// Pending until it has been polled `left` more times.
+struct Later {
+    left: u32,
+}
+
+impl Future for Later {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(());
+        }
+        self.left = self.left.saturating_sub(1);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+impl App for Waiting {
+    type Call = WaitCall;
+
+    async fn handle(&self, _call: WaitCall, _ctx: &AppCtx) -> Result<Value, String> {
+        if self.polls == u32::MAX {
+            std::future::pending::<()>().await;
+        }
+        Later { left: self.polls }.await;
+        Ok(json!("done"))
+    }
+}
+
+const WAIT: &str = r#"{"id":1,"body":{"call":"wait_answer"}}"#;
+
+#[test]
+fn a_slow_answer_is_waited_for() {
+    let h = Harness::new(Waiting { polls: 50 }, &["wait"]);
+    assert_eq!(h.call(WAIT), json!({"id": 1, "ok": "done", "err": null}));
+}
+
+#[test]
+fn a_hung_call_fails_the_test_instead_of_stalling_it() {
+    let limit = std::time::Duration::from_millis(300);
+    let h = Harness::new(Waiting { polls: u32::MAX }, &["wait"]).with_time_limit(limit);
+    let started = std::time::Instant::now();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.call(WAIT)))
+        .expect_err("a call that never answers must fail the test");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let message = panicked
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    assert!(message.contains("wait_answer"), "{message}");
+    assert!(message.contains("300ms"), "{message}");
+}

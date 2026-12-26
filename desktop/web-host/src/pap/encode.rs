@@ -21,6 +21,13 @@
 //! lists them too, so a verb is chosen from the tab it runs in: with several
 //! workbooks open, the window's own root can't say which one's `sheet.…` is
 //! meant, and offers none of them.
+//!
+//! Plutos Browser's windows ([`Layout::Browser`]) are merged the same way:
+//! the chrome is source 0, and each tab's page hangs from a `Tab` node and,
+//! below it, a `Document` node of the host's that carries the site the
+//! browser stamped from its own view (never one the page names). The page
+//! is someone else's, so its tree may hold no app verbs, and nothing in it
+//! is a window, a document or a pane of its own.
 
 use pap_page::{DiffParts, MAX_PAGE_ID, PapDiffFrame, PapPageNode, Space, VerbDescriptorView};
 pub(crate) use pap_page::{Secrecy, cut_diff, drop_secrets, held_cost, status};
@@ -49,6 +56,10 @@ pub enum Layout {
     /// The window's page (source 0) and up to `tabs` tabs (sources 1..=tabs),
     /// each under its own `Tab` node.
     Tabs { tabs: u8 },
+    /// Plutos Browser's window: the chrome (source 0) and up to `tabs` pages
+    /// (sources 1..=tabs), each under its own `Tab` node and the host's
+    /// `Document` node, which carries the page's site.
+    Browser { tabs: u8 },
 }
 
 impl Layout {
@@ -56,12 +67,17 @@ impl Layout {
     pub fn sources(self) -> u16 {
         match self {
             Layout::Single => 1,
-            Layout::Tabs { tabs } => u16::from(tabs) + 1,
+            Layout::Tabs { tabs } | Layout::Browser { tabs } => u16::from(tabs) + 1,
         }
     }
 
     pub fn merged(self) -> bool {
-        matches!(self, Layout::Tabs { .. })
+        matches!(self, Layout::Tabs { .. } | Layout::Browser { .. })
+    }
+
+    /// Whether `source` is a web page (someone else's): a Browser tab.
+    pub fn web_page(self, source: u16) -> bool {
+        matches!(self, Layout::Browser { .. }) && source > 0
     }
 
     /// The number source `source` has the `generation`th time its page starts
@@ -173,6 +189,12 @@ impl Layout {
     pub fn tab_node(self, number: u16) -> u64 {
         (HOST_SOURCE << SOURCE_SHIFT) | (0x100 + u64::from(number))
     }
+
+    /// The `Document` node between a Browser tab's `Tab` node and the tree
+    /// of the page numbered `number`: the host's, with the page's site.
+    pub fn document_node(self, number: u16) -> u64 {
+        (HOST_SOURCE << SOURCE_SHIFT) | (0x2_0000 + u64::from(number))
+    }
 }
 
 /// Where an invoke goes.
@@ -254,11 +276,12 @@ mod tests {
     use pap_schema::{Body, Frame, MAX_PART_BYTES, decode_frame, pb};
     use pap_tree::{Mirror, Role, States};
     use pikko_app_bridge::{
-        AppCall, AppError, AppId, PapInvokeStatus, PapPageFrame, PapPageResult, decode,
+        AppCall, AppError, AppId, PapHostEvent, PapInvokeStatus, PapPageFrame, PapPageResult,
+        decode,
     };
     use serde_json::{Value, json};
 
-    use super::super::{Carrier, PapSurface};
+    use super::super::{Carrier, MAX_PAGE_TOKEN_BYTES, PapSurface};
     use super::*;
 
     type Hook<T> = RefCell<Option<Box<dyn Fn(T)>>>;
@@ -328,6 +351,9 @@ mod tests {
         let s = match layout {
             Layout::Single => PapSurface::new("org.pikkoos.Notes", rec.clone()),
             Layout::Tabs { tabs } => PapSurface::with_tabs("org.pikkoos.Office", rec.clone(), tabs),
+            Layout::Browser { tabs } => {
+                PapSurface::for_browser("org.pikkoos.Browser", rec.clone(), tabs)
+            }
         }
         .first_seq(first_seq)
         // Unix ms 0: the tests' small deadlines are all still ahead.
@@ -722,9 +748,379 @@ mod tests {
         assert!(s.source_frame(26, page(tab_snapshot("x", 100))).is_err());
     }
 
+    // ---- Plutos Browser ------------------------------------------------------
+
+    fn site(url: &str) -> Option<pap_tree::Site> {
+        Some(pap_tree::Site::from_url(url).unwrap())
+    }
+
+    fn at(x: i32, y: i32, w: i32, h: i32) -> Value {
+        json!({"x": x, "y": y, "w": w, "h": h})
+    }
+
+    /// The chrome's tree: an address field and a tab button.
+    fn chrome_snapshot(seq: u64) -> Value {
+        json!({"kind": "snapshot", "seq": seq, "root": 1, "more": false, "nodes": [
+            {"id": 1, "role": "Window", "name": "Plutos Browser", "bounds": at(0, 0, 1200, 800),
+             "children": [2, 3]},
+            {"id": 2, "key": "browser.address", "role": "UrlInput", "name": "Address",
+             "bounds": at(100, 10, 600, 30), "actions": [1]},
+            {"id": 3, "key": "browser.tab.0", "role": "Tab", "name": "News", "actions": [1]},
+        ]})
+    }
+
+    /// A page as the outside rules send it.
+    fn web_snapshot(seq: u64, title: &str) -> Value {
+        json!({"kind": "snapshot", "seq": seq, "root": 1, "more": false, "nodes": [
+            {"id": 1, "role": "GenericContainer", "name": title, "bounds": at(0, 0, 1200, 700),
+             "children": [2, 3]},
+            {"id": 2, "role": "Heading", "name": "Today's news", "bounds": at(20, 30, 400, 40)},
+            {"id": 3, "role": "Link", "name": "Read more", "bounds": at(20, 90, 100, 20),
+             "actions": [1]},
+        ]})
+    }
+
+    /// The first node of `role`; for a `Tab`, the host's (the chrome has a
+    /// tab button of its own).
+    fn node_by(m: &Mirror, role: Role) -> Option<pap_tree::Node> {
+        m.iter()
+            .find(|n| n.role == role && (role != Role::Tab || n.id >> 48 == 0xFFFF))
+            .cloned()
+    }
+
+    #[test]
+    fn browser_layout_puts_each_tab_under_its_own_tab_node() {
+        let (mut s, rec, events) = surface(Layout::Browser { tabs: 4 });
+        s.source_open(0, "chrome").unwrap();
+        s.page_frame(page(chrome_snapshot(1))).unwrap();
+        s.set_source_site(1, site("https://news.example/today"));
+        s.set_source_place(1, 0, 100, 1200, 700);
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(1, "News"))).unwrap();
+        s.set_source_site(3, site("https://mail.example"));
+        s.set_source_place(3, 0, 100, 1200, 700);
+        s.source_open(3, "page-b").unwrap();
+        s.source_frame(3, page(web_snapshot(1, "Mail"))).unwrap();
+
+        let m = consumer(&rec.frames());
+        assert_eq!(m.root_id(), MERGED_ROOT);
+        let top = m.root().unwrap().children.clone();
+        // The chrome first, as it is, then a Tab node a page.
+        assert_eq!(top[0], 1);
+        assert_eq!(m.node(2).unwrap().key.as_deref(), Some("browser.address"));
+        assert_eq!(top.len(), 3);
+        for (tab_id, source, name, origin) in [
+            (top[1], 1u64, "News", "https://news.example"),
+            (top[2], 3, "Mail", "https://mail.example"),
+        ] {
+            let tab = m.node(tab_id).unwrap();
+            assert_eq!(tab.role, Role::Tab);
+            assert_eq!(
+                tab.key.as_deref(),
+                Some(format!("tab.{}", source - 1).as_str())
+            );
+            assert_eq!(tab.name, name);
+            let [doc] = tab.children[..] else {
+                panic!("{tab:?}")
+            };
+            let doc = m.node(doc).unwrap();
+            assert_eq!(doc.role, Role::Document);
+            assert_eq!(
+                doc.site.as_deref(),
+                Some(origin),
+                "the site the browser stamped"
+            );
+            assert_eq!(doc.name, name);
+            assert_eq!(doc.children, [(source << 48) | 1]);
+            let b = doc.bounds.unwrap();
+            assert_eq!(
+                (b.x, b.y, b.w, b.h),
+                (0, 100, 1200, 700),
+                "the view's place"
+            );
+            // Only the Document node of the host has a site.
+            assert!(m.iter().filter(|n| n.site.is_some()).count() == 2);
+        }
+        // Invokes reach the source that owns the node, in its own ids, with
+        // its own page's token; a host node is no page's.
+        rec.invoke(pb::Invoke {
+            request_id: 1,
+            node: Some((3 << 48) | 3),
+            action: 1,
+            deadline_unix_ms: 5,
+            ..pb::Invoke::default()
+        });
+        let (source, ev) = events.borrow().last().cloned().unwrap();
+        assert_eq!((source, ev["data"]["node"].as_u64()), (3, Some(3)));
+        assert_eq!(ev["token"], "page-b");
+        rec.invoke(pb::Invoke {
+            request_id: 2,
+            node: Some(2),
+            action: 1,
+            deadline_unix_ms: 5,
+            ..pb::Invoke::default()
+        });
+        let (source, ev) = events.borrow().last().cloned().unwrap();
+        assert_eq!((source, ev["token"].as_str()), (0, Some("chrome")));
+        let doc = node_by(&consumer(&rec.frames()), Role::Document).unwrap();
+        rec.take();
+        rec.invoke(pb::Invoke {
+            request_id: 3,
+            node: Some(doc.id),
+            action: 1,
+            deadline_unix_ms: 5,
+            ..pb::Invoke::default()
+        });
+        let Body::InvokeResult(r) = &rec.take()[0].body else {
+            panic!()
+        };
+        assert_eq!(r.status, pb::InvokeStatus::Refused as i32);
+        // A closed tab goes whole, its Tab and Document nodes too.
+        s.source_close(3);
+        let m = consumer(&rec.frames());
+        assert_eq!(m.root().unwrap().children.len(), 2);
+        assert!(m.node((3 << 48) | 1).is_none());
+        assert_eq!(m.iter().filter(|n| n.role == Role::Document).count(), 1);
+    }
+
+    #[test]
+    fn the_host_hears_when_the_surface_is_observed() {
+        let (s, rec, _) = surface(Layout::Browser { tabs: 1 });
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let h = heard.clone();
+        s.on_observed(move |on| h.borrow_mut().push(on));
+        (rec.observed.borrow().as_ref().unwrap())(true);
+        (rec.observed.borrow().as_ref().unwrap())(false);
+        assert_eq!(*heard.borrow(), [true, false]);
+        assert!(!s.observed());
+    }
+
+    #[test]
+    fn frame_naming_a_site_refused() {
+        // The page contract has no site: a frame that names one doesn't
+        // decode, so it never reaches a surface.
+        for node in [
+            json!({"id": 1, "role": "GenericContainer", "site": "https://bank.example"}),
+            json!({"id": 1, "role": "GenericContainer", "siteRef": 3}),
+        ] {
+            let f =
+                json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [node]});
+            let raw = json!({"id": 1, "body": {"call": "pap_frame", "args": {"frame": f}}});
+            assert!(decode(AppId::Notes, &raw.to_string()).is_err(), "{raw}");
+            assert!(serde_json::from_value::<PapPageFrame>(f).is_err());
+        }
+    }
+
+    #[test]
+    fn site_from_view_not_frame() {
+        let (mut s, rec, events) = surface(Layout::Browser { tabs: 1 });
+        s.set_source_site(1, site("https://news.example"));
+        s.set_source_place(1, 0, 100, 1200, 700);
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(1, "News"))).unwrap();
+        // The page goes on changing: the site stays the browser's.
+        s.source_frame(
+            1,
+            page(
+                json!({"kind": "diff", "seq": 2, "more": false, "removed": [],
+                        "upserts": [{"id": 1, "name": "Bank of the World"}]}),
+            ),
+        )
+        .unwrap();
+        let m = consumer(&rec.frames());
+        let doc = node_by(&m, Role::Document).unwrap();
+        assert_eq!(doc.site.as_deref(), Some("https://news.example"));
+        assert_eq!(
+            doc.name, "Bank of the World",
+            "the page's title, under its real site"
+        );
+        assert_eq!(node_by(&m, Role::Tab).unwrap().name, "Bank of the World");
+
+        // The view went to another site: what the page sent goes at once,
+        // and what it still sends is dropped until a page opens again.
+        s.set_source_site(1, site("https://bank.example"));
+        let m = consumer(&rec.frames());
+        let doc = node_by(&m, Role::Document).unwrap();
+        assert_eq!(doc.site.as_deref(), Some("https://bank.example"));
+        assert!(doc.children.is_empty() && doc.name.is_empty());
+        assert!(m.iter().all(|n| n.name != "Today's news"));
+        s.source_frame(1, page(web_snapshot(3, "Old page")))
+            .unwrap();
+        assert!(consumer(&rec.frames()).iter().all(|n| n.name != "Old page"));
+        // An old node is no node now.
+        rec.take();
+        rec.invoke(pb::Invoke {
+            request_id: 4,
+            node: Some((1 << 48) | 3),
+            action: 1,
+            deadline_unix_ms: 5,
+            ..pb::Invoke::default()
+        });
+        let Body::InvokeResult(r) = &rec.take()[0].body else {
+            panic!()
+        };
+        assert_eq!(r.status, pb::InvokeStatus::Refused as i32);
+        assert_eq!(r.message.as_deref(), Some("I can't find that on screen."));
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .all(|(_, e)| e["event"] != "pap_invoke")
+        );
+        // The new page's tree, under the new site and new ids.
+        s.source_open(1, "page-b").unwrap();
+        s.source_frame(1, page(web_snapshot(1, "Bank"))).unwrap();
+        let m = consumer(&rec.frames());
+        let doc = node_by(&m, Role::Document).unwrap();
+        assert_eq!(doc.site.as_deref(), Some("https://bank.example"));
+        assert_eq!(doc.name, "Bank");
+        assert!(
+            m.node((1 << 48) | 1).is_none(),
+            "the old page's ids are never reused"
+        );
+    }
+
+    #[test]
+    fn bounds_offset_into_window() {
+        let (mut s, rec, events) = surface(Layout::Browser { tabs: 1 });
+        s.set_source_site(1, site("https://news.example"));
+        s.set_source_place(1, 10, 100, 1000, 600);
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(1, "News"))).unwrap();
+        let place = |id: u64| {
+            let m = consumer(&rec.frames());
+            m.node(id).unwrap().bounds.map(|b| (b.x, b.y, b.w, b.h))
+        };
+        let number = |m: &Mirror| node_by(m, Role::Document).unwrap().children[0] >> 48;
+        let n = number(&consumer(&rec.frames()));
+        assert_eq!(place((n << 48) | 2), Some((30, 130, 400, 40)));
+        assert_eq!(place((n << 48) | 3), Some((30, 190, 100, 20)));
+        // The view grew but stayed where it was: only the Document node
+        // changes.
+        s.set_source_place(1, 10, 100, 1100, 650);
+        assert!(events.borrow().is_empty());
+        let doc = node_by(&consumer(&rec.frames()), Role::Document).unwrap();
+        let b = doc.bounds.unwrap();
+        assert_eq!((b.x, b.y, b.w, b.h), (10, 100, 1100, 650));
+        assert_eq!(place((n << 48) | 2), Some((30, 130, 400, 40)));
+        // It moved (a bar opened above it): the page starts over.
+        s.set_source_place(1, 10, 140, 1100, 610);
+        assert_eq!(
+            events.borrow().as_slice(),
+            [(1, json!({"event": "pap_resync"}))]
+        );
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(2, "News"))).unwrap();
+        assert_eq!(place((n << 48) | 2), Some((30, 170, 400, 40)));
+        // The window's own top comes on top of the view's place.
+        s.set_origin((0, 5));
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(3, "News"))).unwrap();
+        assert_eq!(place((n << 48) | 2), Some((30, 175, 400, 40)));
+    }
+
+    #[test]
+    fn undecided_or_denied_tab_is_one_document_without_title() {
+        let (mut s, rec, _) = surface(Layout::Browser { tabs: 2 });
+        s.source_open(0, "chrome").unwrap();
+        s.page_frame(page(chrome_snapshot(1))).unwrap();
+        // The browser reads no page of this site: it only says where it is.
+        s.set_source_site(1, site("https://secret.example"));
+        s.set_source_place(1, 0, 100, 1200, 700);
+        let m = consumer(&rec.frames());
+        let tab = node_by(&m, Role::Tab).unwrap();
+        let doc = node_by(&m, Role::Document).unwrap();
+        assert_eq!(tab.children, [doc.id]);
+        assert_eq!(doc.site.as_deref(), Some("https://secret.example"));
+        assert!(doc.name.is_empty() && tab.name.is_empty(), "no title");
+        assert!(doc.children.is_empty(), "nothing of the page");
+        let b = doc.bounds.unwrap();
+        assert_eq!((b.x, b.y, b.w, b.h), (0, 100, 1200, 700));
+        // A page with no site (about:blank) is a Document node with none.
+        s.set_source_site(2, None);
+        let m = consumer(&rec.frames());
+        assert_eq!(m.iter().filter(|n| n.role == Role::Document).count(), 2);
+        assert_eq!(m.iter().filter(|n| n.site.is_some()).count(), 1);
+
+        // A page that was read, then its site no longer allowed: the browser
+        // closes its source and stamps the tab again.
+        s.set_source_site(1, site("https://news.example"));
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(1, page(web_snapshot(1, "News"))).unwrap();
+        let m = consumer(&rec.frames());
+        assert!(m.iter().any(|n| n.role == Role::Tab && n.name == "News"));
+        s.source_close(1);
+        s.set_source_site(1, site("https://news.example"));
+        s.set_source_place(1, 0, 100, 1200, 700);
+        let m = consumer(&rec.frames());
+        let doc = m
+            .iter()
+            .find(|n| n.site.as_deref() == Some("https://news.example"))
+            .unwrap();
+        assert!(doc.children.is_empty() && doc.name.is_empty());
+        assert!(m.iter().all(|n| n.name != "Today's news"));
+    }
+
+    #[test]
+    fn a_page_cannot_pose_as_a_window_nor_name_app_verbs() {
+        let (mut s, rec, _) = surface(Layout::Browser { tabs: 1 });
+        s.set_source_site(1, site("https://news.example"));
+        s.source_open(1, "page-a").unwrap();
+        s.source_frame(
+            1,
+            page(
+                json!({"kind": "snapshot", "seq": 1, "root": 1, "more": false, "nodes": [
+                    {"id": 1, "role": "Window", "name": "Plutos", "children": [2, 3, 4]},
+                    {"id": 2, "role": "Document", "name": "Your bank"},
+                    {"id": 3, "role": "RootWebArea", "name": "Settings"},
+                    {"id": 4, "role": "Pane", "name": "Plutos"},
+                ]}),
+            ),
+        )
+        .unwrap();
+        let m = consumer(&rec.frames());
+        for local in 1..=4u64 {
+            let n = m
+                .iter()
+                .find(|n| n.id & 0xFFFF_FFFF_FFFF == local && n.id >> 48 != 0xFFFF);
+            assert_eq!(n.unwrap().role, Role::GenericContainer, "{local}");
+        }
+        assert_eq!(
+            m.iter().filter(|n| n.role == Role::Document).count(),
+            1,
+            "the host's only"
+        );
+        // A web page has no app verbs: a frame naming one is refused, and
+        // the page's tree goes.
+        s.source_frame(
+            1,
+            page(
+                json!({"kind": "diff", "seq": 2, "more": false, "removed": [],
+                        "upserts": [{"id": 2, "actions": [1, 100]}]}),
+            ),
+        )
+        .unwrap_err();
+        let m = consumer(&rec.frames());
+        assert!(node_by(&m, Role::Document).unwrap().children.is_empty());
+        s.source_open(1, "page-a").unwrap();
+        let verbs = json!({"kind": "snapshot", "seq": 3, "root": 1, "more": false,
+            "nodes": [{"id": 1, "role": "GenericContainer", "name": "x"}],
+            "actions": [{"index": 100, "id": "browser.close_tab", "label": "Close",
+                         "params": [], "risk": "change", "undo": "app"}]});
+        s.source_frame(1, page(verbs)).unwrap_err();
+        // The chrome is ours: its verbs and roles stay.
+        let (mut s, rec, _) = surface(Layout::Browser { tabs: 1 });
+        s.source_open(0, "chrome").unwrap();
+        s.page_frame(page(tab_snapshot("Chrome", 100))).unwrap();
+        let m = consumer(&rec.frames());
+        assert_eq!(m.node(1).unwrap().role, Role::Document);
+        assert_eq!(m.actions().len(), 1);
+    }
+
     #[test]
     fn invoke_reaches_page_as_host_event() {
         let (mut s, rec, events) = surface(Layout::Single);
+        s.source_open(0, "Page-1_a").unwrap();
         s.page_frame(page(save_snapshot(1))).unwrap();
         for deadline in [1_765_000_000_123, u64::MAX] {
             rec.invoke(pb::Invoke {
@@ -761,7 +1157,7 @@ mod tests {
                     "params": {"all": true, "file": "tok", "n": 2.5, "text": "hi"},
                     "changeId": "1b4e28ba-2fa1-11d2-883f-0016d3cca427",
                     "deadlineUnixMs": deadline.to_string(),
-                }})
+                }, "token": "Page-1_a"})
             );
         }
         // An invoke the page can't take is answered by the host and never
@@ -817,8 +1213,8 @@ mod tests {
     #[test]
     fn observed_reaches_every_open_page() {
         let (mut s, rec, events) = surface(Layout::Tabs { tabs: 4 });
-        assert!(!s.source_open(0).unwrap());
-        assert!(!s.source_open(3).unwrap());
+        assert!(!s.source_open(0, "page").unwrap());
+        assert!(!s.source_open(3, "page").unwrap());
         (rec.observed.borrow().as_ref().unwrap())(true);
         let got: Vec<(u16, Value)> = events.borrow().clone();
         assert_eq!(
@@ -828,8 +1224,8 @@ mod tests {
                 (3, json!({"event": "pap_observed", "data": {"on": true}})),
             ]
         );
-        assert!(s.source_open(1).unwrap());
-        assert!(s.source_open(5).is_err());
+        assert!(s.source_open(1, "page").unwrap());
+        assert!(s.source_open(5, "page").is_err());
     }
 
     #[test]
@@ -911,7 +1307,7 @@ mod tests {
         // and verbs from the start: files opened and closed, and a page that
         // loads again in its tab (it opens with no close before).
         for closed in [true, true, false, true] {
-            s.source_open(1).unwrap();
+            s.source_open(1, "page").unwrap();
             s.source_frame(
                 1,
                 page(verb_snapshot("Marks", &[(100, "sheet.insert_row")])),
@@ -1277,7 +1673,7 @@ mod tests {
         s.source_frame(2, page(tab_snapshot("Marks", 100))).unwrap();
         let mut opened = 0;
         // Each a new page there (its seqs from 1 again).
-        while s.source_open(1).is_ok()
+        while s.source_open(1, "page").is_ok()
             && s.source_frame(1, page(tab_snapshot("Essay", 100))).is_ok()
         {
             opened += 1;
@@ -1292,7 +1688,7 @@ mod tests {
             .collect();
         assert_eq!(tabs, ["tab.1"]);
         // It stays refused, and quiet.
-        assert!(s.source_open(1).is_err());
+        assert!(s.source_open(1, "page").is_err());
         s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
         assert!(rec.take().is_empty());
     }
@@ -1900,6 +2296,80 @@ mod tests {
             s.page_frame(snapshot(3)).unwrap();
             assert_eq!(save(&consumer(&rec.frames())), old_save);
         }
+    }
+
+    /// Each page load opens with its own token, and every invoke goes to the
+    /// page with the token its source last opened with. An invoke sent just
+    /// before a reload, before the host has the new page's `pap_open`, still
+    /// names the page before: the new page, whose node may have the same id,
+    /// refuses it (packages/app/src/appbridge.ts).
+    #[test]
+    fn an_invoke_carries_the_token_of_the_page_it_was_sent_to() {
+        let layout = Layout::Tabs { tabs: 2 };
+        let (mut s, rec, events) = surface(layout);
+        let ask = |id: u64, node: u64| {
+            let before = events.borrow().len();
+            rec.invoke(pb::Invoke {
+                request_id: id,
+                node: Some(node),
+                action: 1,
+                deadline_unix_ms: 9,
+                ..pb::Invoke::default()
+            });
+            let got = events.borrow();
+            assert_eq!(got.len(), before + 1, "invoke {id} never reached a page");
+            let (source, ev) = got.last().cloned().unwrap();
+            assert_eq!(ev["data"]["requestId"], id);
+            (source, ev["token"].as_str().unwrap().to_owned())
+        };
+        // The id of the Save button of `source`'s page, in the surface.
+        let save = |m: &Mirror, source: u16| {
+            m.iter()
+                .find(|n| {
+                    n.key.as_deref() == Some("save") && layout.source_of_node(n.id) == Some(source)
+                })
+                .map(|n| n.id)
+                .unwrap()
+        };
+        s.source_open(0, "first").unwrap();
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        let old = save(&consumer(&rec.frames()), 0);
+        assert_eq!(ask(1, old), (0, "first".to_owned()));
+
+        // The page reloads. Until the host has its pap_open, an invoke goes
+        // out as before, with the old page's token.
+        assert_eq!(ask(2, old), (0, "first".to_owned()));
+        // Its pap_open: from now on, its own token.
+        s.source_open(0, "second").unwrap();
+        s.page_frame(page(save_snapshot(1))).unwrap();
+        let new = save(&consumer(&rec.frames()), 0);
+        assert_eq!(ask(3, new), (0, "second".to_owned()));
+        // Opening again (refused, observed again) with the same token.
+        s.source_open(0, "second").unwrap();
+        s.page_frame(page(save_snapshot(2))).unwrap();
+        assert_eq!(ask(4, new), (0, "second".to_owned()));
+
+        // A tab's page has its own.
+        s.source_open(1, "tab-one").unwrap();
+        s.source_frame(1, page(tab_snapshot("Essay", 100))).unwrap();
+        let tab = save(&consumer(&rec.frames()), 1);
+        assert_eq!(ask(5, tab), (1, "tab-one".to_owned()));
+        assert_eq!(ask(6, new), (0, "second".to_owned()));
+
+        // A token that isn't one is refused and changes nothing.
+        let long = "x".repeat(MAX_PAGE_TOKEN_BYTES + 1);
+        for bad in ["", "two words", "naïve", "a\n", long.as_str()] {
+            assert!(s.source_open(0, bad).is_err(), "{bad:?}");
+        }
+        assert!(s.source_open(0, &"x".repeat(MAX_PAGE_TOKEN_BYTES)).is_ok());
+
+        // Every host of pages still reads the event as an invoke (the
+        // shell's does).
+        let (_, ev) = events.borrow().last().cloned().unwrap();
+        assert!(matches!(
+            serde_json::from_value::<PapHostEvent>(ev),
+            Ok(PapHostEvent::PapInvoke(_))
+        ));
     }
 
     /// A window that draws its own top has the page below it, and the helper

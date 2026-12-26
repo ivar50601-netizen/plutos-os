@@ -11,11 +11,11 @@ import * as pap from "@plutos/app/pap/types";
 import type { PapPageFrame, PapPageNode, PapPageResult } from "@plutos/app/pap/types";
 import { hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, shiftRefs } from "../src/apps/sheets/pap";
 
-// A document's Export is a menu (as drawn in PvOffice); its items carry
-// "export" and "export.pdf" while it is open.
+// Export is a menu in all three (one shared bar); its items carry "export"
+// and "export.pdf" while it is open.
 const DOC_KEYS = ["save", "undo", "redo", "bold", "italic", "export.menu"];
-const SHEET_KEYS = ["save", "export", "export.pdf"];
-const SLIDES_KEYS = ["save", "export", "export.pdf", "slide.1"];
+const SHEET_KEYS = ["save", "undo", "redo", "export.menu"];
+const SLIDES_KEYS = ["save", "undo", "redo", "export.menu", "slide.1"];
 
 /** The deck a new presentation opens with, served as the host serves one. */
 const DECK_URL = "/__fixture/deck.js";
@@ -221,20 +221,26 @@ test("keys_are_the_same_in_tamil_and_english", async ({ browser }) => {
   expect(en.office.get("tab.close")).toBe("Close tab");
 });
 
-test("a_documents_export_menu_shows_its_two_keys_when_open", async ({ page }) => {
-  await mount(page);
-  await newTab(page, "document");
-  await waitKeys(page, 0, DOC_KEYS);
-  const frame = page.frameLocator('iframe[title^="Document"]');
-  await frame.getByRole("button", { name: "Export", exact: true }).click();
-  const keys = await waitKeys(page, 0, ["export", "export.pdf"]);
-  expect(keys.get("export")).toBe("Export Word");
-  expect(keys.get("export.pdf")).toBe("Export PDF");
-  // Escape closes it and gives the focus back to Export.
-  await page.keyboard.press("Escape");
-  await expect(frame.getByRole("menu")).toHaveCount(0);
-  await expect(frame.getByRole("button", { name: "Export", exact: true })).toBeFocused();
-});
+for (const e of [
+  { kind: "document", frame: "Document", keys: DOC_KEYS, first: "Export Word" },
+  { kind: "spreadsheet", frame: "Spreadsheet", keys: SHEET_KEYS, first: "Export Excel" },
+  { kind: "presentation", frame: "Presentation", keys: SLIDES_KEYS, first: "Export PowerPoint" },
+] as const) {
+  test(`a_${e.kind}s_export_menu_shows_its_two_keys_when_open`, async ({ page }) => {
+    await mount(page);
+    await newTab(page, e.kind);
+    await waitKeys(page, 0, [...e.keys]);
+    const frame = page.frameLocator(`iframe[title^="${e.frame}"]`);
+    await frame.getByRole("button", { name: "Export", exact: true }).click();
+    const keys = await waitKeys(page, 0, ["export", "export.pdf"]);
+    expect(keys.get("export")).toBe(e.first);
+    expect(keys.get("export.pdf")).toBe("Export PDF");
+    // Escape closes it and gives the focus back to Export.
+    await page.keyboard.press("Escape");
+    await expect(frame.getByRole("menu")).toHaveCount(0);
+    await expect(frame.getByRole("button", { name: "Export", exact: true })).toBeFocused();
+  });
+}
 
 test("a_tabs_nodes_are_where_its_frame_shows_them_and_its_root_offers_its_verbs", async ({ page }) => {
   await mount(page);

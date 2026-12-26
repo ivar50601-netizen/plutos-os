@@ -23,6 +23,7 @@
 
 pub mod helper;
 pub mod icons;
+mod shelf;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -230,6 +231,16 @@ impl StoreModule {
             AppCall::StoreDetail { source, id } => {
                 let app = parse(source, &id)?;
                 self.detail(&app).await
+            }
+            AppCall::StoreToday => self.today().await,
+            AppCall::StoreCategory { category } => self.category(&category).await,
+            AppCall::StorePage { source, id } => {
+                let app = parse(source, &id)?;
+                self.page(&app).await
+            }
+            AppCall::StorePictures { source, id } => {
+                let app = parse(source, &id)?;
+                self.pictures(&app).await
             }
             AppCall::StoreInstall { source, id } => {
                 let app = parse(source, &id)?;

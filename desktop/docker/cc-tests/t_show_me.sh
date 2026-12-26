@@ -97,6 +97,14 @@ pap() {
     tail -n 1
 }
 
+# Opens Office's Export menu, where Export PDF is; it closes with every press.
+export_menu() {
+  local out
+  out="$(pap press export.menu)"
+  echo "$out" | grep -qi '"done"' || fail "the Export menu didn't open: $out"
+  rig_wait '[ -n "$(name_of export.pdf)" ]' 30 || fail "the Export menu shows no Export PDF"
+}
+
 # The keyed node `$1`'s name in what the helper reads of Office.
 name_of() {
   "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" pap-dump app:org.pikkoos.Office 3000 2>/dev/null |
@@ -136,6 +144,8 @@ lesson() {
   local lang="$1" words="$2" got=() out
   LANGUAGE="$lang" APP_PAGE="" app_start office "$BOOK"
   rig_wait 'app_title | grep -q "^Marks"' 60 || fail "the workbook did not open ($lang)"
+  rig_wait '[ -n "$(name_of export.menu)" ]' 30 || fail "Office shows no Export menu ($lang)"
+  export_menu
   rig_wait '[ "$(name_of export.pdf)" = "$words" ]' 30 ||
     fail "Export PDF is called \"$(name_of export.pdf)\" in $lang, not \"$words\""
 
@@ -157,6 +167,7 @@ lesson() {
   # press it is asked for (PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS) and runs
   # it, for real, that long into the next wait: the page clicks Export PDF
   # while the helper waits for the student's press of it.
+  export_menu
   PIKKO_HELPER_TEST_INVOKE_IN_NEXT_WAIT_MS=700 "$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" \
     "{\"PapInvoke\": {\"app_id\": \"org.pikkoos.Office\", \"verb\": \"press\", \"params\": {}, \"timeout_ms\": 2000, \"key\": \"export.pdf\"}}" \
     "{\"op\": \"pap_wait\", \"cond\": \"pressed export.pdf\", \"timeout_ms\": 5000}" \
@@ -189,7 +200,8 @@ rig_assert_eq "$TA" "$EN" "the same lesson runs the same in Tamil"
 # button press ends the wait as Interrupted (t_pause_latch). The assistant's
 # own named action is refused while the lesson lasts.
 LANGUAGE=en APP_PAGE="" app_start office "$BOOK"
-rig_wait '[ "$(name_of export.pdf)" = "Export PDF" ]' 30 || fail "Office did not open again"
+rig_wait '[ -n "$(name_of export.menu)" ]' 30 || fail "Office did not open again"
+export_menu
 out="$(pap focus export.pdf)"
 echo "$out" | grep -qi '"done"' || fail "export.pdf took no focus: $out"
 LESSON_CONFIG='{"op":"pap_config","config":{"invoke_timeout_ms":2000,"settle_ms":150,"canvas_fps":5,"thin_min_nodes":5,"tile_px":64,"lesson":true}}'
@@ -205,6 +217,7 @@ rig_assert_eq "$(wait_end)" true "a click and a key in a lesson move it on"
 grep -q '^needs_you Your turn: press "Export PDF"\.$' "$RIG_RUNTIME/guard.json.bars" ||
   fail "the lesson's bar still asks for the keyboard: $(tail -n 2 "$RIG_RUNTIME/guard.json.bars")"
 # The assistant's own press, in a lesson: refused by the helper itself.
+export_menu
 out="$("$DRIVE" --fake-guard "$RIG_RUNTIME/guard.json" "$LESSON_CONFIG" \
   "{\"PapInvoke\": {\"app_id\": \"org.pikkoos.Office\", \"verb\": \"press\", \"params\": {}, \"timeout_ms\": 2000, \"key\": \"export.pdf\"}}" | tail -n 1)"
 echo "$out" | grep -q "This is a lesson, so I don't use the screen myself." ||

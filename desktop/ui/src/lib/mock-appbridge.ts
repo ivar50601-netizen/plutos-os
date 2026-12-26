@@ -33,6 +33,18 @@ export interface MockNote {
   backup?: string;
 }
 
+/** Sheets: a chart the mock workbook has on sheet 0, drawn from cells of one column. */
+export interface MockChart {
+  id: number;
+  kind: "bar" | "line" | "pie";
+  title: string;
+  anchor: [number, number];
+  size: [number, number];
+  /** "B2:B5" */
+  values: string;
+  labels: string;
+}
+
 /** Sheets: one workbook the host holds, for the PAP tests. */
 export interface MockBook {
   /** The file's name, e.g. "Marks.pikkosheet". */
@@ -46,8 +58,10 @@ export interface MockBook {
   formats?: Record<string, string>;
   /** The sheets after sheet 0. */
   others?: { name: string; cells: Record<string, string>; charts?: number }[];
-  /** How many charts sheet 0 has. */
-  charts?: number;
+  /** The charts sheet 0 has, or how many (with nothing in them). */
+  charts?: number | MockChart[];
+  /** The charts taken off it, as the module keeps them: with their places in the list. */
+  off?: { at: number; chart: MockChart }[];
   /** What `sheets_look` says (default "off"). */
   look?: "off" | "same" | "ask";
   /** How long each `sheets_window` takes to answer, in ms. */
@@ -62,6 +76,10 @@ export interface MockItem {
   /** The folder it is in; null for a place (Home). */
   parent: string | null;
   is_dir: boolean;
+  /** In bytes; 1200 when unset. */
+  size?: number;
+  /** Unix seconds; a day in 2023 when unset. */
+  modified?: number;
 }
 
 /** Files: a zip, and what the host says about it. */
@@ -352,6 +370,18 @@ function setCell(book: MockBook, sheet: number, row: number, col: number, input:
 const bookIds = new Map<number | undefined, number>();
 let nextBook = 1;
 
+/** What the cells of a range in one column ("B2:B5") hold. */
+function column(book: MockBook, range: string): string[] {
+  const [from, to] = range.split(":").map((ref) => A1.exec(ref)!);
+  return Array.from({ length: Number(to![2]) - Number(from![2]) + 1 }, (_, i) => book.cells[`${from![1]}${Number(from![2]) + i}`] ?? "");
+}
+
+/** A chart as the module sends it. */
+function chartData(book: MockBook, { values, labels, ...c }: MockChart) {
+  const numbers = column(book, values).map((v) => (v === "" || Number.isNaN(Number(v)) ? null : Number(v)));
+  return { ...c, series: [{ name: c.title, range: values, values: numbers, labels: labels === "" ? [] : column(book, labels) }] };
+}
+
 /** The Sheets calls, answered from `mock.book` (null: not a Sheets call). */
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
@@ -395,10 +425,39 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
       return { ok: { state: book.look ?? "off" } };
     case "sheets_recover_find":
       return { ok: { found: false } };
-    case "sheets_charts":
-    {
-      const n = body.args.sheet === 0 ? (book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
-      return { ok: { charts: Array.from({ length: n }, () => ({ kind: "bar", title: "Marks", anchor: [0, 3], series: [] })) } };
+    case "sheets_charts": {
+      if (body.args.sheet === 0 && Array.isArray(book.charts)) return { ok: { charts: book.charts.map((c) => chartData(book, c)) } };
+      const n = body.args.sheet === 0 ? Number(book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
+      return { ok: { charts: Array.from({ length: n }, (_, i) => ({ id: i + 1, kind: "bar", title: "Marks", anchor: [i * 10, 3], size: [9, 4], series: [] })) } };
+    }
+    case "sheets_chart_add": {
+      const a = body.args;
+      const all = (book.charts ??= []) as MockChart[];
+      const id = 100 + all.length;
+      all.push({ id, kind: a.kind, title: a.title, anchor: [30, 0], size: [9, 4], values: a.values, labels: a.labels ?? "" });
+      return { ok: { charts: all.map((c) => chartData(book, c)), added: id } };
+    }
+    case "sheets_chart_place": {
+      const a = body.args;
+      const c = (book.charts as MockChart[]).find((x) => x.id === a.chart);
+      if (!c) throw new HostErr("That chart isn't there any more.");
+      c.anchor = [a.row, a.col];
+      c.size = [a.rows, a.cols];
+      return { ok: null };
+    }
+    case "sheets_chart_remove": {
+      const all = book.charts as MockChart[];
+      const at = all.findIndex((c) => c.id === body.args.chart);
+      if (at < 0) throw new HostErr("That chart isn't there any more.");
+      (book.off ??= []).push({ at, chart: all.splice(at, 1)[0]! });
+      return { ok: null };
+    }
+    case "sheets_chart_restore": {
+      const i = (book.off ?? []).findIndex((o) => o.chart.id === body.args.chart);
+      if (i < 0) throw new HostErr("That chart isn't there any more.");
+      const { at, chart } = book.off!.splice(i, 1)[0]!;
+      (book.charts as MockChart[]).splice(at, 0, chart);
+      return { ok: null };
     }
     case "sheets_autosave":
       return { ok: null };
@@ -417,10 +476,10 @@ function itemOf(fs: MockFs, token: string): MockItem {
   return it;
 }
 
-function entryOf(it: MockItem) {
+function entryOf(fs: MockFs, it: MockItem) {
   const ext = /\.([a-z0-9]+)$/i.exec(it.name)?.[1]?.toLowerCase();
   const kind = it.is_dir ? "folder" : ext === "pdf" ? "pdf" : ext === "txt" ? "text" : ext === "docx" ? "document" : ext === "zip" ? "archive" : "other";
-  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : 1200, modified: 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false };
+  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : (it.size ?? 1200), modified: it.modified ?? 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false, items: it.is_dir ? fs.items.filter((x) => x.parent === it.token && !x.name.startsWith(".")).length : null };
 }
 
 const PLACE_KINDS = ["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "recent", "bin"];
@@ -459,7 +518,19 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       // A file's token lists the folder it is in.
       const it = itemOf(fs, body.args.token);
       const dir = it.is_dir ? it : itemOf(fs, it.parent!);
-      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map(entryOf), next_offset: null } };
+      if (fs.places.some((p) => p.id === "recent" && p.token === dir.token)) {
+        const files = fs.items.filter((x) => !x.is_dir).map((x) => entryOf(fs, x));
+        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null } };
+      }
+      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null } };
+    }
+    case "files_smart": {
+      const { which } = body.args;
+      const entries = fs.items
+        .filter((x) => !x.is_dir)
+        .map((x) => entryOf(fs, x))
+        .filter((e) => which === "recent" || (which === "documents" && (e.kind === "document" || e.kind === "pdf")) || (which === "large_files" && e.size >= 100_000_000));
+      return { ok: { crumbs: [], entries, next_offset: null } };
     }
     case "files_preview":
       if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
@@ -477,7 +548,7 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       named(body.args.name);
       const it: MockItem = { token: newToken(), name: unique(dir.token, body.args.name), parent: dir.token, is_dir: true };
       fs.items.push(it);
-      return { ok: entryOf(it) };
+      return { ok: entryOf(fs, it) };
     }
     case "files_rename": {
       const it = itemOf(fs, body.args.token);
@@ -492,7 +563,7 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       const zip = fs.zips?.[it.token];
       if (zip) fs.zips![now.token] = zip;
       for (const [job, token] of Object.entries(fs.made ?? {})) if (token === it.token) fs.made![Number(job)] = now.token;
-      return { ok: entryOf(now) };
+      return { ok: entryOf(fs, now) };
     }
     case "files_trash": {
       let count = 0;
@@ -729,6 +800,10 @@ function answerDoc(body: AppCall): unknown {
 }
 
 function answer(body: AppCall): unknown {
+  // Office: each recent file's picture, by its token.
+  if (body.call === "office_preview") {
+    return (mock.replies.office_preview as Record<string, unknown> | undefined)?.[body.args.token] ?? { state: "none", why: "gone" };
+  }
   if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
     const r = mock.replies[body.call] as { err?: unknown } | null;
     if (r && typeof r === "object" && typeof r.err === "string" && Object.keys(r).length === 1) {

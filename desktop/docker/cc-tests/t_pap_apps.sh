@@ -57,6 +57,11 @@ dump() { # NAME: what the helper reads now
 }
 nodes() { jq -c '.nodes[]?' "$TMP/$1.jsonl"; } # NAME
 by_key() { nodes "$1" | jq -c --arg k "$2" 'select(.key == $k)'; } # NAME KEY
+# The bytes of the different names, keys and values in a read: a tree that came
+# through a ring put at least these in it.
+text_bytes() { # NAME
+  nodes "$1" | jq -s '[.[] | .name, .key, .value | select(. != null) | tostring] | unique | map(utf8bytelength) | add // 0'
+}
 rings() { pap_hook "pap count" | jq '.live - .shell'; } # the apps' scenes
 
 # The processor time (ms) of $APP_PID and everything under it.
@@ -131,7 +136,12 @@ grep -Eq "pap read: 1 window\(s\)" "$TMP/notes.err" || fail "Notes's own tree wa
 rig_assert_eq "$(by_key notes notes.new | jq -r .role)" Button "its New button is there"
 rig_assert_eq "$(by_key notes notes.body | jq -r '.value' | grep -c "nobody reads this")" 1 "and what was typed before anybody read"
 rig_assert_eq "$(by_key notes notes.new | jq '(.actions // []) | index(1) != null')" true "a press may be asked of it"
-[ "$(pap_rings | sort -n | tail -n 1 | cut -d' ' -f1)" -gt 1000 ] || fail "nothing went through a ring"
+# Every ring was empty before this read (above).
+TEXT="$(text_bytes notes)"
+RING="$(pap_rings | sort -n | tail -n 1 | cut -d' ' -f1)"
+[ "$TEXT" -gt 0 ] && [ "${RING:-0}" -ge "$TEXT" ] ||
+  fail "the tree did not go through a ring: ${RING:-0} bytes in the fullest one, $TEXT bytes of text in the tree"
+echo "Notes's tree: $RING bytes in its ring, $TEXT bytes of text"
 rig_type " and more"
 sleep 1
 dump notes2

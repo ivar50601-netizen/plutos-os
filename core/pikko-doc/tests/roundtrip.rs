@@ -60,6 +60,7 @@ fn sheet_roundtrips() {
                 labels: Some("B1:B3".into()),
             }],
             anchor: (2, 4),
+            size: None,
         });
         w.sheets[0].cells[0].fmt = NumFmt::RupeeLakh;
         w.sheets[0].cells[0].bold = true;

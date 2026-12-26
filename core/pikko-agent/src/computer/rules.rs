@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use super::action::{ComputerAction, Element, Point, Rect, Target};
-use super::private_titles;
+use super::{command_apps, field_names, private_titles};
 use crate::tier::{Policy, Tier};
 
 /// Keys the assistant may press.
@@ -94,6 +94,101 @@ fn runs_commands(e: &Element) -> bool {
     id.split(|c: char| !c.is_ascii_alphanumeric())
         .any(|w| COMMAND_APP_WORDS.contains(&w))
         || RULES.run_dialog.is_match(&e.window_title)
+        || runs_commands_too(e, id)
+}
+
+/// The other ways `e` (its app id `id` in small letters) is known to run
+/// commands: by its whole app id, by the terminal role (an editor's
+/// terminal), or by its desktop entry's `TerminalEmulator` category.
+fn runs_commands_too(e: &Element, id: &str) -> bool {
+    let own = e.app_bundle.trim();
+    let own = own.strip_suffix(".desktop").unwrap_or(own);
+    command_apps::named_command_app(id)
+        || command_apps::terminal_role(&e.role)
+        || command_apps::terminal_by_entry(own)
+}
+
+/// [`runs_commands`] for the node at the end of `path` (as `e`), or any
+/// node with the terminal role on the way to it.
+fn runs_commands_at(e: &Element, path: &[&Node]) -> bool {
+    runs_commands(e) || path.iter().any(|n| n.role == Role::Terminal)
+}
+
+/// Where `e` is, for a question: its window's title, else its app id.
+fn command_place(e: &Element) -> &str {
+    if e.window_title.is_empty() {
+        e.app_bundle.as_str()
+    } else {
+        e.window_title.as_str()
+    }
+}
+
+/// A screen step in a place that runs commands, beyond typing there: a
+/// button that goes ahead past a warning shown to the person is theirs to
+/// press, and a click or drag there (a terminal's own buttons run commands
+/// too, as a launcher's entries do) waits for a yes. Scrolling is free.
+fn command_app_step(
+    action: &ComputerAction,
+    target: Option<&Element>,
+    involved: &[&Element],
+) -> Option<Verdict> {
+    if matches!(action, ComputerAction::Scroll { .. }) {
+        return None;
+    }
+    if involved
+        .iter()
+        .any(|e| command_apps::persons_button(&e.name) && runs_commands(e))
+    {
+        return Some(Verdict::HandOver {
+            reason: command_apps::PERSONS_BUTTON_WORDS.into(),
+        });
+    }
+    if matches!(
+        action,
+        ComputerAction::Click { .. } | ComputerAction::Drag { .. }
+    ) && let Some(e) = target
+        && runs_commands(e)
+    {
+        let what = if e.name.trim().is_empty() {
+            "Click".to_string()
+        } else {
+            format!("Click \"{}\"", e.name)
+        };
+        return Some(Verdict::AskFirst {
+            preview: format!(
+                "{what} in a place that runs commands (\"{}\"). It can run a command.",
+                command_place(e)
+            ),
+        });
+    }
+    None
+}
+
+/// A named action in a place that runs commands: anything but scrolling
+/// or moving the focus there waits for a yes, as typing there does (or is
+/// refused or the person's, when its tier says so).
+fn command_app_question(plan: &PapPlan, m: &Mirror, policy: &Policy) -> Option<Verdict> {
+    if only_scrolls(&plan.verb) || plan.verb == "focus" {
+        return None;
+    }
+    let path = path_to(m, plan.node?);
+    let e = as_element(&path)?;
+    if !runs_commands_at(&e, &path) {
+        return None;
+    }
+    Some(match policy.tier_for(screen_tier(plan.risk)) {
+        Tier::Off => reject(SWITCHED_OFF),
+        Tier::UserOnly => Verdict::HandOver {
+            reason: ONLY_YOU.into(),
+        },
+        Tier::JustDoesIt | Tier::AsksFirst => Verdict::AskFirst {
+            preview: format!(
+                "{} in a place that runs commands (\"{}\"). It can run a command.",
+                plan.preview,
+                command_place(&e)
+            ),
+        },
+    })
 }
 
 fn is_pikko_surface(e: &Element) -> bool {
@@ -173,6 +268,14 @@ impl Default for NeverShow {
                 // fill window: one process, so their own app ids (Tasks 45e and 45i).
                 "org.pikkoos.Browser.Private",
                 "org.pikkoos.Browser.Fill",
+                // The ids these apps' Linux packages use (their desktop
+                // files and app ids), beside the names below.
+                "com.onepassword.OnePassword",
+                "org.gnome.Seahorse",
+                "org.kde.kwalletmanager",
+                "org.kde.kwalletmanager5",
+                "keepass",
+                "KeePass2",
             ]
             .map(String::from)
             .to_vec(),
@@ -184,6 +287,8 @@ impl Default for NeverShow {
                 "Passwords",
                 "Passwords and Keys",
                 "Secrets",
+                "KeePass Password Safe",
+                "KWalletManager",
             ]
             .map(String::from)
             .to_vec(),
@@ -252,11 +357,18 @@ impl NeverShow {
         by_name || self.bundle_ids.iter().any(|b| b.eq_ignore_ascii_case(id))
     }
 
+    /// Whether the app with id `app_id` (a window's app id, its unit's
+    /// app or a `.desktop` id) is on the list: by id, or by name, as
+    /// [`NeverShow::hides_app_name`] matches ("bitwarden", "1Password").
+    pub fn hides_app_id(&self, app_id: &str) -> bool {
+        let id = app_id.trim();
+        let id = id.strip_suffix(".desktop").unwrap_or(id);
+        !id.is_empty() && self.hides_app_name(id)
+    }
+
     pub fn hides(&self, e: &Element) -> bool {
         let title = e.window_title.to_lowercase();
-        self.bundle_ids
-            .iter()
-            .any(|b| b.eq_ignore_ascii_case(&e.app_bundle))
+        self.hides_app_id(&e.app_bundle)
             || self
                 .title_words
                 .iter()
@@ -289,6 +401,19 @@ fn word_regex(words: &str) -> Regex {
     Regex::new(&format!(r"(?i)\b(?:{words})\b")).expect("fixed pattern")
 }
 
+/// Why a field for a code or a card detail is the person's.
+const CODE_OR_CARD: &str = "This asks for a secret code or card detail.";
+
+/// A field whose app-given key (`card_number`, `otp`) names a code or a
+/// card detail is the person's too, whatever its name's language.
+fn key_stop(n: &Node) -> Option<String> {
+    (takes_text(n)
+        && n.key
+            .as_deref()
+            .is_some_and(field_names::key_names_code_or_card))
+    .then(|| format!("This needs you: {CODE_OR_CARD}"))
+}
+
 fn hard_stop(e: &Element) -> Option<String> {
     let owner = e.app_bundle.to_lowercase();
     let title = e.window_title.to_lowercase();
@@ -298,11 +423,14 @@ fn hard_stop(e: &Element) -> Option<String> {
         || (is_system_prompt_owner(&owner) && title.contains("authenticat"))
     {
         "Your computer is asking you to prove it's you."
-    } else if e.role == "AXSecureTextField" || e.secure {
+    } else if e.role == "AXSecureTextField" || e.secure || field_names::password_role(&e.role) {
         "This is a password box."
-    } else if RULES.secret.is_match(&e.name) {
-        "This asks for a secret code or card detail."
-    } else if RULES.sign_in.is_match(&e.window_title) {
+    } else if RULES.secret.is_match(&e.name)
+        || (field_names::field_role(&e.role) && field_names::names_code_or_card(&e.name))
+    {
+        CODE_OR_CARD
+    } else if RULES.sign_in.is_match(&e.window_title) || field_names::sign_in_title(&e.window_title)
+    {
         "This page is asking you to sign in or prove you're human."
     } else {
         return None;
@@ -432,6 +560,9 @@ fn judge_in(
     }
     if let Some(reason) = involved.iter().find_map(|e| hard_stop(e)) {
         return Verdict::HandOver { reason };
+    }
+    if let Some(v) = command_app_step(action, target, &involved) {
+        return v;
     }
     // Typing or pressing a key into a terminal or Run box is running a
     // command. Every such step waits for the person's yes.
@@ -751,7 +882,7 @@ fn as_element(path: &[&Node]) -> Option<Element> {
         role: if n.is_secure() {
             "AXSecureTextField".into()
         } else {
-            String::new()
+            pap_tree::role_name(n.role, n.role_raw.as_deref()).into()
         },
         name: n.name.clone(),
         frame: Rect {
@@ -1008,8 +1139,17 @@ pub fn plan_pap(
                 reason: PIKKO_OWN_WORDS.into(),
             });
         }
-        if let Some(reason) = hard_stop(&e) {
+        if let Some(reason) = hard_stop(&e).or_else(|| key_stop(n)) {
             return Err(Verdict::HandOver { reason });
+        }
+        if !only_scrolls(verb)
+            && verb != "focus"
+            && command_apps::persons_button(&n.name)
+            && runs_commands_at(&e, &path)
+        {
+            return Err(Verdict::HandOver {
+                reason: command_apps::PERSONS_BUTTON_WORDS.into(),
+            });
         }
     }
     if !only_scrolls(verb) && path.iter().any(|n| n.states.contains(States::SEE_ONLY)) {
@@ -1146,6 +1286,9 @@ pub fn judge_pap_in(
                 Ok(p) => p,
                 Err(v) => return v,
             };
+            if let Some(v) = command_app_question(&plan, m, policy) {
+                return v;
+            }
             match policy.tier_for(screen_tier(plan.risk)) {
                 // No undo at change or higher: never without a yes.
                 Tier::JustDoesIt if plan.raises_for_no_undo() => Verdict::AskFirst {
@@ -1161,7 +1304,7 @@ pub fn judge_pap_in(
                 },
             }
         }
-        ComputerAction::ReadText { node, .. } => {
+        ComputerAction::ReadText { node, .. } | ComputerAction::ReadChildren { node, .. } => {
             let Some(id) = refs.resolve(node) else {
                 return reject(NOT_ON_SCREEN);
             };

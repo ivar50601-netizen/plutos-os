@@ -5,9 +5,9 @@
   <img src="brand/images/logo-on-light.png" alt="Plutos" width="300">
 </picture>
 
-### The desktop that makes your apps
+### Not a personal computer. A personal assistant.
 
-Plutos is a free, open-source Linux desktop for people who'd rather ask than click through menus. Ask for what you need, see what it will do, and say yes. Its assistant uses apps by name, not by guessing from screenshots, and sending, deleting and spending always wait for you.
+Plutos is a free, open-source Linux desktop you ask. Say what you need done, and it does the task across your apps. It uses apps by name, not by guessing from screenshots, and it's built to ask before it sends, deletes or spends.
 
 [![CI](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/plutos-operating-system/plutos-os/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/plutos-operating-system/plutos-os?label=release&color=1F4FC4)](https://github.com/plutos-operating-system/plutos-os/releases/latest)
@@ -22,9 +22,9 @@ Plutos is a free, open-source Linux desktop for people who'd rather ask than cli
 [Roadmap](#roadmap) ·
 [Contributing](#contributing)
 
-<img src="brand/images/demo.gif" alt="Making an app in Plutos: asked for an expense tracker, it says what the app could reach, waits for Make it, then adds 4.50 for coffee by pressing Add by name. An invoice window then shows the named list the assistant reads." width="800">
+<img src="brand/images/home.jpg" alt="The Plutos home screen: a morning brief, a spreadsheet that was asked for, a card asking before it deletes 14 old installers, and a list of running jobs on the left" width="900">
 
-<sub>Design preview of the first public image. Making apps and PAP are being tested and aren't in a release yet. [What works today](#what-works-today).</sub>
+<sub>The real interface with sample data. The whole desktop is being tested and isn't in a release yet. [What works today](#what-works-today).</sub>
 
 </div>
 
@@ -36,7 +36,7 @@ Plutos is a free, open-source Linux desktop for people who'd rather ask than cli
 | | Status |
 |---|---|
 | The assistant and the `pikko` command on Ubuntu 26.04 (and beside macOS) | **Released**, [0.4.1](https://github.com/plutos-operating-system/plutos-os/releases/latest) |
-| The whole desktop, making apps, and the [Plutos Agent Protocol](#the-plutos-agent-protocol) | **In testing.** All three come out together in the first public image |
+| The whole desktop and the [Plutos Agent Protocol](#the-plutos-agent-protocol) | **In testing.** They come out together in the first public image |
 | Plutos Browser, where the assistant works on the websites you allow | **Being built** |
 | The phone app and jobs that run while you're away | **Next**, after an outside security review |
 
@@ -49,9 +49,9 @@ Plutos OS is a free desktop operating system for everyone, built on Ubuntu. Its 
 | "Free up space" | It lists exactly what it would move, waits for your OK, and puts it all back if you change your mind. |
 | "Find the holiday budget" | The file appears in the conversation, ready to open. |
 | "Make 3 slides about my bakery" | A presentation is made for you, ready to export to PowerPoint or PDF. |
-| "Make an expense tracker" | A small working app is made on the spot, and you can keep it or change it. (In testing.) |
+| "Turn my notes from Tuesday into a one-page letter" | A draft opens for you to read and change. It asks first if your notes would go to a cloud model. (In testing.) |
 
-"Free up space" works with no AI model at all. Finding files by asking needs a model, and making documents and apps needs a cloud one: see [Choose your model](#choose-your-model).
+"Free up space" works with no AI model at all. Finding files by asking needs a model, and making documents needs a cloud one: see [Choose your model](#choose-your-model).
 
 ## Why Plutos
 
@@ -72,8 +72,6 @@ Plutos OS is a free desktop operating system for everyone, built on Ubuntu. Its 
     <td><b>Sign in</b>: the desktop has its own look from the first screen.</td>
   </tr>
 </table>
-
-<p align="center"><img src="brand/images/home.jpg" alt="The Plutos home screen: a morning brief, a spreadsheet that was asked for, a card asking before it deletes 14 old installers, and a list of running jobs on the left" width="900"></p>
 
 <sub>Screenshots are the real interface with sample data.</sub>
 
@@ -205,7 +203,7 @@ The model never gets a command line. It can only pick from a fixed list of typed
 | Version | What | Status |
 |---|---|---|
 | **0.3** | The assistant and the `pikko` command on Ubuntu and the Mac | Released |
-| **0.4** | The whole desktop (conversation home, built-in apps, Office files, installer), making apps, and PAP, together in the first public image | 0.4.1 out, the disk image is in testing |
+| **0.4** | The whole desktop (conversation home, built-in apps, Office files, installer) and PAP, together in the first public image | 0.4.1 out, the disk image is in testing |
 | **0.5** | The phone app and agent mode for everyone, after an outside security review | Next |
 | **1.0** | Ready for everyday use | Planned |
 
