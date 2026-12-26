@@ -62,8 +62,9 @@ pub use browser::{
 };
 pub use calendar::{
     CalendarDetails, CalendarDraft, CalendarForm, CalendarImported, CalendarItem, CalendarKept,
-    CalendarNews, CalendarPreview, CalendarPreviewItem, CalendarRepeat, CalendarSaved, CalendarView, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID,
-    MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE, MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE,
+    CalendarNews, CalendarPreview, CalendarPreviewItem, CalendarRepeat, CalendarSaved,
+    CalendarView, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID, MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE,
+    MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE,
 };
 pub use call::{
     Angle, AppAgentReply, AppCall, AppEnvelope, AppId, AppNs, CalcEvalReply, CalcGroupingReply,

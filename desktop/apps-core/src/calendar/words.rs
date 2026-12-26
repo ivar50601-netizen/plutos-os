@@ -188,7 +188,10 @@ pub fn to_add(done: &Imported) -> String {
         (0, 1) => "Nothing new: that event is here already.".to_string(),
         (0, n) => format!("Nothing new: those {n} events are here already."),
         (n, 0) => format!("Add {} to your calendar?", events(n)),
-        (n, 1) => format!("Add {} to your calendar? 1 more is here already.", events(n)),
+        (n, 1) => format!(
+            "Add {} to your calendar? 1 more is here already.",
+            events(n)
+        ),
         (n, more) => format!(
             "Add {} to your calendar? {more} more are here already.",
             events(n)

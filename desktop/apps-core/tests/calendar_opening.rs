@@ -240,7 +240,10 @@ fn a_preview_lists_the_first_events_only() {
         format!("BEGIN:VEVENT\nUID:{i}\nSUMMARY:E{i}\nDTSTART:20261224T120000Z\nEND:VEVENT\n")
     };
     let events: String = (0..SHOWN + 5).map(one).collect();
-    let file = f.file("many.ics", &format!("BEGIN:VCALENDAR\n{events}END:VCALENDAR"));
+    let file = f.file(
+        "many.ics",
+        &format!("BEGIN:VCALENDAR\n{events}END:VCALENDAR"),
+    );
     let shown = f.preview(&[file]).unwrap();
     assert_eq!((shown.adds, shown.events.len()), (SHOWN + 5, SHOWN));
 }
@@ -251,7 +254,10 @@ fn a_file_too_big_is_not_read() {
     let big = f.dir.path().join("big.ics");
     let file = fs::File::create(&big).unwrap();
     file.set_len(MAX_FILE_BYTES + 1).unwrap();
-    assert_eq!(read_file(&big).unwrap_err(), "big.ics is too big for Calendar.");
+    assert_eq!(
+        read_file(&big).unwrap_err(),
+        "big.ics is too big for Calendar."
+    );
     let small = f.file("small.ics", ONE);
     assert_eq!(read_file(&small).unwrap(), ONE.as_bytes());
     assert!(read_file(Path::new("/dev/zero")).is_err());

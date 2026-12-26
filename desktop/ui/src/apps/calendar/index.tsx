@@ -347,13 +347,13 @@ function Calendar({ app }: { app: AppApi }) {
     if (got.added > 0) go("undo");
   };
   /** A file is shown first: nothing of it is added before Add. */
-  const shown = (got: CalendarPreview | null | undefined) => {
+  const showFile = (got: CalendarPreview | null | undefined) => {
     if (!got) return;
     setNote({ words: got.message, preview: got.adds > 0 ? got : undefined, stays: true });
   };
   const addShown = () => act("add", async () => took(await ask<CalendarImported | null>({ call: "calendar_add" })));
-  const takeOpened = async () => shown(await ask<CalendarPreview | null>({ call: "calendar_opened" }));
-  const chooseFile = () => act("import", async () => shown(await ask<CalendarPreview | null>({ call: "calendar_import" })));
+  const takeOpened = async () => showFile(await ask<CalendarPreview | null>({ call: "calendar_opened" }));
+  const chooseFile = () => act("import", async () => showFile(await ask<CalendarPreview | null>({ call: "calendar_import" })));
 
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {

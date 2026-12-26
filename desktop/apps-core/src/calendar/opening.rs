@@ -95,11 +95,13 @@ pub struct Added {
     pub new: Vec<Event>,
 }
 
+/// The calendar a preview is for, and each file's name and bytes as they were shown.
+type Held = (Uuid, Vec<(String, Vec<u8>)>);
+
 /// The files shown and not added yet, and what the last Add added.
 #[derive(Debug, Default)]
 pub struct Opening {
-    /// The calendar, and each file's name and bytes as they were shown.
-    held: Option<(Uuid, Vec<(String, Vec<u8>)>)>,
+    held: Option<Held>,
     imported: Option<(Uuid, Vec<Event>)>,
 }
 

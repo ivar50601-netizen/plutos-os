@@ -395,7 +395,11 @@ fn count_ends() -> &'static Mutex<HashMap<EndKey, NaiveDateTime>> {
 /// remembered: a view or a reminder's wake far from the first start doesn't walk it again.
 fn count_end(rule: &Rule, first: NaiveDateTime, zone: Tz) -> NaiveDateTime {
     let key = (first, rule.clone(), zone.name());
-    let known = count_ends().lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    let known = count_ends()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied();
     if let Some(end) = known {
         return end;
     }
