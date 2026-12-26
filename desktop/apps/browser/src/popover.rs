@@ -43,6 +43,8 @@ pub fn show(b: &Rc<Browser>, kind: Popover) {
         None => {
             // The chrome's context, like the chrome itself: never a page's.
             let v = b.chrome_views.borrow_mut().create_in(prefix());
+            // Outside the card's round corners the page shows through.
+            v.set_background_color(&gtk4::gdk::RGBA::TRANSPARENT);
             v.set_size_request(WIDTH, HEIGHT);
             v.set_halign(gtk4::Align::End);
             v.set_valign(gtk4::Align::Start);
@@ -69,9 +71,11 @@ pub fn close(b: &Rc<Browser>) {
         if let Some(v) = b.popover.view() {
             v.set_visible(false);
         }
-        if let Some(page) = b.page() {
-            page.grab_focus();
-        }
+        // A new tab has nothing in its page to hold the keyboard.
+        match b.page().filter(|_| !b.is_blank()) {
+            Some(page) => page.grab_focus(),
+            None => b.chrome.grab_focus(),
+        };
         b.emit_state();
     }
 }

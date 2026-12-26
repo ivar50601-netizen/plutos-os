@@ -9,6 +9,25 @@ it.
 Most of the other folders here (browser, camera, office and so on) are older
 apps and their data. They don't follow this layout yet.
 
+## Starting one
+
+`create-plutos-app` writes a new app's folder: a short list (a field, an Add
+button, the list), with its manifest, icon, backend, page and tests. From the
+repository's root:
+
+```
+cargo run --manifest-path desktop/Cargo.toml -p create-plutos-app -- voice-memo
+```
+
+- `--page-only` leaves out the backend; `--title "Voice memo"` and `--id`
+  set the name and the id (`org.pikkoos.VoiceMemo` by default).
+- It refuses a name an app here already has, an old app's command word
+  (`LEGACY_COMMANDS`), and an id or namespace already given.
+- It prints the app's two rights lines (below) for you to add by hand, and
+  what to run next. It never edits the rights files.
+- `--outside <folder> --id <your id>` writes an app that isn't built in:
+  page-only, with no namespace of its own. The host can't run one yet.
+
 ## The folder
 
 ```

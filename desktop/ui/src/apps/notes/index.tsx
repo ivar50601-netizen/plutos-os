@@ -2,7 +2,8 @@
 // notes with the pinned ones first, an editor, and Summarise. A note with
 // checklist lines is shown as drawn: its first line a heading, then its lines
 // in order, each checklist line a row with a blue tick; "Edit text" opens the
-// note's own text to change, and "Done" goes back. No folders, sharing or "Ask Notes" (ruling 6).
+// note's own text to change, and "Done" goes back. What is done to a note (Edit
+// text, Pin, Summarise, Delete) is in the "More" menu beside it. No folders, sharing or "Ask Notes" (ruling 6).
 //
 // The page keeps nothing. Typing sends a draft to the host (at most one every
 // 300 ms); the host writes the note file after 2 s without another, says so
@@ -31,6 +32,8 @@ import { WHERE_TAG } from "@plutos/app/components/Card";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
 import { done, failed, refused, startPap, UndoTokens } from "@plutos/app/frame/pap";
+import { MoreMenu } from "../../lib/MoreMenu";
+import { near } from "../../lib/when";
 import { appendTo, type Change, retitle, takeBack, titleProblem } from "./pap";
 import "./notes.css";
 
@@ -105,16 +108,6 @@ function clock(at: number): string {
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** A list row's time: the time today, the date otherwise. */
-function when(at: number): string {
-  const d = new Date(at * 1000);
-  const now = new Date();
-  const today = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  return today ? clock(at) : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
-}
-
 type Open = { kind: "note"; id: string } | { kind: "backup"; id: string; title: string; text: string } | null;
 
 function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
@@ -142,6 +135,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
   const undoTimer = useRef<number | undefined>(undefined);
   const field = useRef<HTMLTextAreaElement>(null);
   const focusField = useRef(false);
+  const acts = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (focusField.current) {
@@ -728,7 +722,7 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
                       <span class="sr">Pinned</span>
                     </>
                   ) : null}
-                  <span data-time>{when(r.updated)}</span>
+                  <span data-time>{near(r.updated)}</span>
                 </span>
               </button>
             </li>
@@ -789,106 +783,117 @@ function Notes({ boot, app }: { boot: Boot; app: AppApi }) {
           </>
         ) : (
           <>
-            <div class="bar" role="toolbar" aria-label="Note actions">
-              <button type="button" class="quiet" data-pap-key="notes.pin" aria-pressed={pinned} onClick={() => void togglePin()}>
-                {pinned ? "Unpin note" : "Pin note"}
-              </button>
-              <button type="button" class="quiet" data-pap-key="notes.summarise" aria-busy={summarising} onClick={() => void summarise()}>
-                Summarise
-              </button>
-              <button type="button" class="quiet danger" data-pap-key="notes.delete" onClick={() => void deleteNote()}>
-                Delete note
-              </button>
-              {items.length > 0 || editing ? (
-                <button
-                  type="button"
-                  class="quiet"
-                  data-pap-key="notes.edit"
-                  aria-pressed={editing}
-                  onClick={() => {
-                    if (editing) {
+            <div class="note-page">
+              <div class="acts" ref={acts}>
+                {editing ? (
+                  <button
+                    type="button"
+                    class="quiet"
+                    data-pap-key="notes.edit"
+                    onClick={() => {
                       flushDraft();
                       void commit();
-                    }
-                    setEditing(!editing);
-                  }}
-                >
-                  {editing ? "Done" : "Edit text"}
-                </button>
-              ) : null}
-            </div>
-            {consent ? (
-              // Whether a note may go to the cloud is the student's answer
-              // alone: the agent may read the question, never answer it.
-              <section
-                class="summary consent"
-                role="alertdialog"
-                aria-labelledby="consent-title"
-                aria-describedby="consent-text"
-                data-pap-key="notes.consent"
-                data-pap-see-only=""
-              >
-                <p id="consent-title">
-                  <strong>Send this note to the cloud?</strong>
-                </p>
-                <p id="consent-text">
-                  To summarise a note in the cloud, the text of the note is sent over the internet to OpenRouter, which passes it
-                  to the AI company that runs the model (set in Settings {"›"} AI), chosen so that it does not keep or train on it.
-                  Nothing is sent until you choose. You can change this any time in Settings {"›"} AI.
-                </p>
-                <div class="bar">
-                  <button type="button" class="quiet" onClick={() => void answerConsent("allow")}>
-                    Allow
+                      setEditing(false);
+                      // Done goes away: the keyboard stays beside where it was.
+                      acts.current?.querySelector<HTMLElement>(".icon-tool")?.focus();
+                    }}
+                  >
+                    Done
                   </button>
-                  <button type="button" class="quiet" onClick={() => void answerConsent("never")}>
-                    Never send notes
-                  </button>
-                  <button type="button" class="quiet" onClick={() => setConsent(false)}>
-                    Not now
-                  </button>
-                </div>
-              </section>
-            ) : null}
-            {drawn ? (
-              <div class="sheet" role="region" aria-label="Note" data-pap-key="notes.sheet">
-                {linesOf(text).map((l) =>
-                  l.kind === "title" ? (
-                    <h2 key={l.line} class="sheet-title" dir="auto">
-                      {l.text}
-                    </h2>
-                  ) : l.kind === "text" ? (
-                    <p key={l.line} class="sheet-text" dir="auto">
-                      {l.text}
+                ) : null}
+                <MoreMenu
+                  id="note-actions"
+                  label="Note actions"
+                  papKey="notes.menu"
+                  busy={summarising}
+                  items={[
+                    ...(drawn ? [{ label: "Edit text", papKey: "notes.edit", onSelect: () => setEditing(true) }] : []),
+                    { label: pinned ? "Unpin note" : "Pin note", papKey: "notes.pin", onSelect: () => void togglePin() },
+                    { label: "Summarise", papKey: "notes.summarise", onSelect: () => void summarise() },
+                    { label: "Delete note", papKey: "notes.delete", separatorBefore: true, onSelect: () => void deleteNote() },
+                  ]}
+                />
+              </div>
+              <div class="note">
+                {consent ? (
+                  // Whether a note may go to the cloud is the student's answer
+                  // alone: the agent may read the question, never answer it.
+                  <section
+                    class="summary consent"
+                    role="alertdialog"
+                    aria-labelledby="consent-title"
+                    aria-describedby="consent-text"
+                    data-pap-key="notes.consent"
+                    data-pap-see-only=""
+                  >
+                    <p id="consent-title">
+                      <strong>Send this note to the cloud?</strong>
                     </p>
-                  ) : (
-                    <label key={l.line} class={l.done ? "tick done" : "tick"}>
-                      <input type="checkbox" checked={l.done} data-pap-key={`notes.check.${l.line}`} onChange={() => void toggleItem(l.line)} />
-                      <span class="box" aria-hidden="true">
-                        <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M3.5 8.5l3 3 6-7" />
-                        </svg>
-                      </span>
-                      <span dir="auto">{l.text}</span>
-                    </label>
-                  ),
+                    <p id="consent-text">
+                      To summarise a note in the cloud, the text of the note is sent over the internet to OpenRouter, which passes it
+                      to the AI company that runs the model (set in Settings {"›"} AI), chosen so that it does not keep or train on it.
+                      Nothing is sent until you choose. You can change this any time in Settings {"›"} AI.
+                    </p>
+                    <div class="bar">
+                      <button type="button" class="quiet" onClick={() => void answerConsent("allow")}>
+                        Allow
+                      </button>
+                      <button type="button" class="quiet" onClick={() => void answerConsent("never")}>
+                        Never send notes
+                      </button>
+                      <button type="button" class="quiet" onClick={() => setConsent(false)}>
+                        Not now
+                      </button>
+                    </div>
+                  </section>
+                ) : null}
+                {drawn ? (
+                  <div class="sheet" role="region" aria-label="Note" data-pap-key="notes.sheet">
+                    {linesOf(text).map((l) =>
+                      l.kind === "title" ? (
+                        <h2 key={l.line} class="sheet-title" dir="auto">
+                          {l.text}
+                        </h2>
+                      ) : l.kind === "text" ? (
+                        <p key={l.line} class="sheet-text" dir="auto">
+                          {l.text}
+                        </p>
+                      ) : (
+                        <label key={l.line} class={l.done ? "tick done" : "tick"}>
+                          <input type="checkbox" checked={l.done} data-pap-key={`notes.check.${l.line}`} onChange={() => void toggleItem(l.line)} />
+                          <span class="box" aria-hidden="true">
+                            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                              <path d="M3.5 8.5l3 3 6-7" />
+                            </svg>
+                          </span>
+                          <span dir="auto">{l.text}</span>
+                        </label>
+                      ),
+                    )}
+                  </div>
+                ) : (
+                  <textarea
+                    ref={field}
+                    class="body"
+                    aria-label="Note"
+                    data-pap-key="notes.body"
+                    spellcheck={false}
+                    value={text}
+                    dir="auto"
+                    onInput={(e) => onType(e.currentTarget.value, e.currentTarget)}
+                    onBlur={() => {
+                      flushDraft();
+                      void commit();
+                    }}
+                  />
                 )}
               </div>
-            ) : (
-              <textarea
-                ref={field}
-                class="body"
-                aria-label="Note"
-                data-pap-key="notes.body"
-                spellcheck={false}
-                value={text}
-                dir="auto"
-                onInput={(e) => onType(e.currentTarget.value, e.currentTarget)}
-                onBlur={() => {
-                  flushDraft();
-                  void commit();
-                }}
-              />
-            )}
+            </div>
+            {summarising ? (
+              <p class="foot" role="status">
+                Summarising…
+              </p>
+            ) : null}
             {summary !== null && summary.kind !== "needs_consent" ? (
               // Named by its own words (aria-labelledby), so a screen reader and
               // the rig's AT-SPI tree read the summary, not only "Summary".

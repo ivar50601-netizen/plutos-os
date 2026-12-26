@@ -24,9 +24,11 @@ import { type AppApi, startApp } from "@plutos/app";
 import { AppArt } from "@plutos/app/components/AppIcon";
 import { Home, type RecentFile } from "./Home";
 import * as M from "./model";
+import { asPreview, type Preview } from "./picture";
 import { startPap } from "@plutos/app/frame/pap";
 import { word } from "./words";
 import "./office.css";
+import "./home.css";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -46,6 +48,9 @@ interface Launch {
 
 type Ask = { kind: "tab"; id: number } | { kind: "window"; unsaved: number } | null;
 
+/** Pictures of recent files asked for at once: the first ones come first. */
+const PICTURES_AT_ONCE = 3;
+
 /** How long Save is waited for before the tab is left open (Save As may be a long dialog). */
 const SAVE_WAIT_MS = 10_000;
 
@@ -55,6 +60,8 @@ function Office({ app }: { app: AppApi }) {
   const stRef = useRef(st);
   const frames = useRef(new Map<number, HTMLIFrameElement>());
   const [recent, setRecent] = useState<RecentFile[] | null>(null);
+  /** What each recent file looks like, by its token, as far as the host has said. */
+  const [pictures, setPictures] = useState<ReadonlyMap<string, Preview>>(new Map());
   const [notice, setNotice] = useState<{ text: string; bad: boolean } | null>(null);
   const [making, setMaking] = useState<string | null>(null);
   const [ask, setAsk] = useState<Ask>(null);
@@ -137,16 +144,32 @@ function Office({ app }: { app: AppApi }) {
     // `app.saveState` and `app.setTitle` are stable.
   }, [st]);
 
-  // Home shows what was made lately each time it is shown.
+  // Home shows what was made lately each time it is shown: the list at once, then
+  // each file's picture as the host has it. A picture from before stays until then.
+  const look = useRef(0);
+  const readRecent = async () => {
+    const run = ++look.current;
+    let files: RecentFile[] = [];
+    try {
+      const r = await hostCall({ call: "office_recent" }, undefined);
+      files = ((r as { files?: RecentFile[] } | null)?.files ?? []).filter((f) => M.KINDS.includes(f.kind));
+    } catch (e) {
+      report("office_recent", e);
+    }
+    if (run !== look.current) return;
+    setRecent(files);
+    const waiting = files.map((f) => f.token);
+    const draw = async () => {
+      for (let token = waiting.shift(); token !== undefined && run === look.current; token = waiting.shift()) {
+        const t = token;
+        const p = asPreview(await hostCall({ call: "office_preview", args: { token: t } }, undefined).catch(() => null));
+        if (run === look.current) setPictures((all) => new Map(all).set(t, p));
+      }
+    };
+    await Promise.all(Array.from({ length: PICTURES_AT_ONCE }, draw));
+  };
   useEffect(() => {
-    if (st.active !== "home") return;
-    hostCall({ call: "office_recent" }, undefined).then(
-      (r) => setRecent(((r as { files?: RecentFile[] } | null)?.files ?? []).filter((f) => M.KINDS.includes(f.kind))),
-      (e: unknown) => {
-        report("office_recent", e);
-        setRecent([]);
-      },
-    );
+    if (st.active === "home") void readRecent();
   }, [st.active]);
 
   // The keyboard goes to what shows, unless the arrow keys picked it: then it stays on
@@ -292,7 +315,11 @@ function Office({ app }: { app: AppApi }) {
     const kind = M.guessKind(text);
     if (kind !== "doc") {
       openTab(kind, null, "Untitled");
-      say(`Opened a new ${M.KIND_NAME[kind].toLowerCase()}. Ask it for what you want in its Ask field.`, false);
+      say(
+        kind === "sheet"
+          ? "Opened a new spreadsheet. Use Ask Plutos in it to say what you want."
+          : "Opened a new presentation. Plutos can't fill in slides from here yet.",
+      );
       return;
     }
     setMaking("Making your document…");
@@ -426,6 +453,7 @@ function Office({ app }: { app: AppApi }) {
         <div class="home-slot" hidden={st.active !== "home"} ref={homeRef}>
           <Home
             recent={recent}
+            pictures={pictures}
             now={Math.floor(Date.now() / 1000)}
             notice={notice}
             making={making}
@@ -434,7 +462,13 @@ function Office({ app }: { app: AppApi }) {
               const t = M.TEMPLATES.find((x) => x.id === id);
               if (t) openTab(t.kind, null, t.name, t.id);
             }}
-            onOpen={(f) => openTab(f.kind, f.token, f.name)}
+            onOpen={(f) => {
+              const p = pictures.get(f.token);
+              if (p?.state === "none" && p.why === "gone") {
+                say(`${f.name} was moved or deleted.`, true);
+                void readRecent();
+              } else openTab(f.kind, f.token, f.name);
+            }}
             onPick={onPick}
             onAsk={onAsk}
           />

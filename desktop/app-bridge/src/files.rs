@@ -73,6 +73,9 @@ pub struct Entry {
     pub hidden: bool,
     /// A link whose target is outside home and drives.
     pub link_outside: bool,
+    /// How many things a folder holds (hidden ones not counted); none for a
+    /// file, and when it wasn't counted.
+    pub items: Option<u32>,
 }
 
 /// One page of a folder (500 entries), or the matches of a search.

@@ -61,6 +61,25 @@
 //! number, no app verbs). Only the page's node carries its site; the
 //! document's address never leaves the helper.
 //!
+//! Plutos Browser's pages (Task 45h) are in its window's own tree: the
+//! browser stamps each tab's `Document` node with the site of the view's own
+//! address. Only a scene whose app is one of `pap_tree::SITE_READERS` (by the
+//! compositor's identity) may name a site; every other provider's word for
+//! one is dropped. In such a window the helper is the gate, as the bridge is
+//! for other browsers' pages:
+//! - a page (a node with a site, or a `Document` right under a `Tab`) is read
+//!   only when the session's site rights give its site `see`, its values
+//!   only with its `see text`; inside it nothing is a window, a page or a
+//!   pane, there are no app verbs and no card numbers, and a part naming
+//!   another site is one closed node named for it;
+//! - otherwise (no rights yet, a no, a never-show site, no site) it is one
+//!   closed node: `HIDDEN`, its site when it has one (none for a never-show
+//!   site), no name and nothing under it. The window's title goes, and so do
+//!   every tab's title and the page's title and host from the window's
+//!   other names and values (the tab strip, the address bar);
+//! - the browser's own parts show an open page's site, never its whole
+//!   address, and a tab that isn't the one shown has no title.
+//!
 //! The helper keeps the last [`KEEP_MIRRORS`] trees it sent, keyed by the
 //! seq of their last frame, so a `PapRead` from any of them gets a diff
 //! (`serve`).
@@ -74,7 +93,7 @@ use pikko_agent::computer::{Element, ElementId, NeverShow, Rect};
 
 use super::bridge::{
     BridgeCtx, BridgeRead, Caps, DocOffer, Hidden, RESERVED_STRING_BYTES, RESERVED_STRINGS,
-    WRAP_DEPTH, bridge_windows, label, rect_i,
+    WRAP_DEPTH, bridge_windows, chrome_address, label, rect_i, scrub_node,
 };
 pub use super::browser::DocPlace;
 use super::ids::{FIRST_APP_VERB, IdAlloc, KEEP_READS, SourceKey, VerbAlloc};
@@ -340,6 +359,16 @@ impl Desktop {
     /// `see` here. None (no session) reads no page.
     pub fn set_sites(&mut self, sites: Option<HashMap<String, u8>>) {
         self.sites = sites;
+    }
+
+    /// The rights the session decided for `site` (Task 44a): none unless
+    /// told.
+    pub fn site_rights(&self, site: &str) -> u8 {
+        self.sites
+            .as_ref()
+            .and_then(|m| m.get(site))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Turns `see text` for `app_id` on or off: while it is off no value of
@@ -776,6 +805,7 @@ impl Desktop {
                         cx: &mut cx,
                         see_text: true,
                         document: None,
+                        stamps: false,
                     };
                     if let Some(read) = nat.read(s, place, shape) {
                         if key.strip_prefix(SHELL_KEY).is_some_and(below_windows) {
@@ -803,12 +833,14 @@ impl Desktop {
                         w,
                         key: keys.window_key(&id_of(w)),
                     };
+                    let stamps = source(c).is_some_and(|s| pap_tree::reads_sites(&s.app_id));
                     let mut nat = Native {
                         ids: &mut self.ids,
                         verbs: &mut self.verbs,
                         cx: &mut cx,
                         see_text: !self.no_text.contains(&w.app_id) && text_of(w),
                         document: None,
+                        stamps,
                     };
                     match source(c).and_then(|s| nat.read(s, place, shape)) {
                         Some(read) => {
@@ -882,6 +914,7 @@ impl Desktop {
                                         site: s.document.as_ref().and_then(|d| d.site.clone()),
                                         zoom,
                                     }),
+                                    stamps: false,
                                 };
                                 if let Some(doc) = nat.read(s, Place::Document { bounds }, shape) {
                                     read[at].children = vec![doc.nodes[0].id];
@@ -1239,7 +1272,35 @@ struct Native<'r, 'c> {
     /// a card number, addresses cut to their site, and its coordinates at
     /// its zoom.
     document: Option<DocView>,
+    /// The source's app names its pages' sites itself (Task 45h,
+    /// `pap_tree::reads_sites`): its pages are gated by their sites.
+    stamps: bool,
 }
+
+/// An open page of a site reader's own tree (Task 45h).
+#[derive(Clone)]
+struct PageCtx {
+    site: pap_tree::Site,
+    /// The site's `see text`.
+    text: bool,
+}
+
+/// What the site gate makes of one node of a site reader's tree.
+enum PageGate {
+    /// Not a page: as it is.
+    Content,
+    /// A page whose site may be seen.
+    Open(PageCtx),
+    /// A page that may not be: one closed node, with its site unless it is
+    /// a never-show one.
+    Closed(Option<pap_tree::Site>),
+    /// A part of an open page that names another site: closed, named so.
+    Frame(String),
+}
+
+/// `site_rights`' bits.
+const SITE_SEE: u8 = 1;
+const SITE_SEE_TEXT: u8 = 2;
 
 /// What reading a browser's document needs to know of it.
 struct DocView {
@@ -1282,6 +1343,9 @@ impl Native<'_, '_> {
         let m = &s.mirror;
         let root = m.root()?;
         let shell = matches!(place, Place::Shell { .. });
+        // A site reader's pages are gated by their sites (Task 45h): only in
+        // its windows.
+        let stamps = self.stamps && matches!(place, Place::Window { .. });
         // Bounds are the surface's: add its origin, then cut them to it.
         // A window's name is the compositor's title, not what the app says.
         let mut title = None;
@@ -1313,7 +1377,7 @@ impl Native<'_, '_> {
         let mut seen: HashSet<u64> = HashSet::new();
         // The root first: if not even it fits, nothing of the source's
         // (verbs included) takes any of the response's room.
-        let mut n = self.copy(m, root, origin, clip, shell, &HashMap::new());
+        let mut n = self.copy(m, root, origin, clip, shell, &HashMap::new(), None);
         n.role = if shell {
             Role::Pane
         } else if self.document.is_none() {
@@ -1381,16 +1445,65 @@ impl Native<'_, '_> {
         map.insert(root_id, n.id);
         kids.push((root.children.len(), false));
         out.push(n);
-        let mut queue: VecDeque<(u64, usize)> = VecDeque::new();
+        // Per node: whether it is a page's (Task 45h); the open pages'
+        // hosts; the closed pages' titles and hosts.
+        let mut paged: Vec<bool> = vec![false];
+        let mut open_hosts: Vec<(String, String)> = Vec::new();
+        let mut scrub: Vec<(String, Vec<String>)> = Vec::new();
+        let mut closed_any = false;
+        let mut queue: VecDeque<(u64, usize, Option<PageCtx>)> = VecDeque::new();
         // Nothing under a secure node is sent.
         if !root.is_secure() {
-            queue.extend(root.children.iter().map(|c| (*c, 0)));
+            queue.extend(root.children.iter().map(|c| (*c, 0, None)));
         }
-        while let Some((nid, p)) = queue.pop_front() {
+        while let Some((nid, p, page)) = queue.pop_front() {
             let Some(src) = m.node(nid).filter(|_| seen.insert(nid)) else {
                 continue;
             };
-            let mut n = self.copy(m, src, origin, clip, shell, &verb_map);
+            let mut n = self.copy(m, src, origin, clip, shell, &verb_map, page.as_ref());
+            let mut inner = page.clone();
+            let mut walk_on = !src.is_secure();
+            // A page's own node, or a node inside one.
+            let mut of_page = page.is_some();
+            if stamps {
+                let gate = self.page_gate(src, page.as_ref(), out[p].role);
+                of_page |= !matches!(gate, PageGate::Content);
+                match gate {
+                    PageGate::Content => {}
+                    PageGate::Open(pc) => {
+                        n.site = Some(pc.site.as_str().to_string());
+                        open_hosts
+                            .push((pc.site.host().to_string(), pc.site.ascii_host().to_string()));
+                        inner = Some(pc);
+                    }
+                    PageGate::Closed(site) => {
+                        let hosts: Vec<String> = site
+                            .iter()
+                            .flat_map(|s| [s.host().to_string(), s.ascii_host().to_string()])
+                            .collect();
+                        scrub.push((label(&src.name), hosts));
+                        closed_any = true;
+                        n = Node {
+                            role: n.role,
+                            states: States::HIDDEN,
+                            bounds: n.bounds,
+                            site: site.map(|s| s.as_str().to_string()),
+                            ..Node::default()
+                        };
+                        walk_on = false;
+                    }
+                    PageGate::Frame(name) => {
+                        n = Node {
+                            role: n.role,
+                            name,
+                            states: States::HIDDEN,
+                            bounds: n.bounds,
+                            ..Node::default()
+                        };
+                        walk_on = false;
+                    }
+                }
+            }
             if !self.cx.admit_costing(&n, out.len(), node_extra(&n)) {
                 kids[p].1 = true;
                 continue;
@@ -1402,11 +1515,34 @@ impl Native<'_, '_> {
             map.insert(nid, n.id);
             out[p].children.push(n.id);
             let at = out.len();
-            if !src.is_secure() {
-                queue.extend(src.children.iter().map(|c| (*c, at)));
+            if walk_on {
+                queue.extend(src.children.iter().map(|c| (*c, at, inner.clone())));
             }
             kids.push((src.children.len(), false));
+            paged.push(of_page);
             out.push(n);
+        }
+        if stamps {
+            // The browser's own parts (Task 45h): an open page's site, never
+            // its whole address; a closed page's title and host nowhere; no
+            // tab's title while a page is closed, nor a tab's not shown.
+            for (i, n) in out.iter_mut().enumerate().skip(1) {
+                if paged[i] {
+                    continue;
+                }
+                chrome_address(n, &open_hosts);
+                if n.role == Role::Tab && (closed_any || !n.states.contains(States::SELECTED)) {
+                    n.name.clear();
+                    n.description.clear();
+                }
+                for (title, hosts) in &scrub {
+                    scrub_node(n, title, hosts);
+                }
+            }
+            // The window's title names the page's site.
+            if closed_any {
+                out[0].name.clear();
+            }
         }
         for (n, (count, cut)) in out.iter_mut().zip(kids) {
             if cut && n.row_count.is_none() {
@@ -1437,8 +1573,41 @@ impl Native<'_, '_> {
         })
     }
 
+    /// What the site gate makes of `src`, a node of a site reader's tree
+    /// (Task 45h), inside open page `page` (None: not in one), its parent a
+    /// `parent` node: a page is a node naming a site, or a `Document` right
+    /// under a `Tab` (the browser's own; one with no site is no site anyone
+    /// allowed).
+    fn page_gate(&self, src: &Node, page: Option<&PageCtx>, parent: Role) -> PageGate {
+        let named = src.site.as_deref().map(pap_tree::Site::parse);
+        let never = |s: &pap_tree::Site| self.cx.never_show.hides_site(s.as_str());
+        if let Some(p) = page {
+            return match named {
+                None => PageGate::Content,
+                Some(Some(s)) if s == p.site => PageGate::Content,
+                Some(s) => PageGate::Frame(pap_tree::closed_frame_name(
+                    s.filter(|s| !never(s)).as_ref(),
+                )),
+            };
+        }
+        let doc = matches!(src.role, Role::Document | Role::RootWebArea) && parent == Role::Tab;
+        if named.is_none() && !doc {
+            return PageGate::Content;
+        }
+        let site = named.flatten();
+        let rights = site.as_ref().map_or(0, |s| self.cx.site_rights(s));
+        match site {
+            Some(s) if !never(&s) && rights & SITE_SEE != 0 => PageGate::Open(PageCtx {
+                site: s,
+                text: rights & SITE_SEE_TEXT != 0,
+            }),
+            s => PageGate::Closed(s.filter(|s| !never(s))),
+        }
+    }
+
     /// One provider node as a desktop node (id 0, no children yet;
     /// relation targets are still the provider's).
+    #[allow(clippy::too_many_arguments)]
     fn copy(
         &self,
         m: &Mirror,
@@ -1447,7 +1616,18 @@ impl Native<'_, '_> {
         clip: RectI,
         shell: bool,
         verb_map: &HashMap<u32, u32>,
+        page: Option<&PageCtx>,
     ) -> Node {
+        // Inside a site reader's open page (Task 45h), as inside a browser's
+        // document: no app verbs, no window, page or pane, no card number,
+        // addresses cut to the site, values only with its text right.
+        let in_page = self.document.is_some() || page.is_some();
+        let page_site = match page {
+            Some(p) => Some(&p.site),
+            None => self.document.as_ref().and_then(|d| d.site.as_ref()),
+        };
+        let no_verbs = HashMap::new();
+        let verb_map = if page.is_some() { &no_verbs } else { verb_map };
         let mut states = src.states;
         // Only the helper says hidden (F9), or unproven (Task 24).
         states.remove(States::HIDDEN | States::UNPROVEN);
@@ -1468,9 +1648,9 @@ impl Native<'_, '_> {
         let actions = map_actions(src, shell, verb_map);
         // Inside a browser's page, nothing is a window, a page or a pane
         // of its own: a page can't pass a part of itself off as one.
-        let role = match (&self.document, src.role) {
+        let role = match (in_page, src.role) {
             (
-                Some(_),
+                true,
                 Role::Window | Role::Desktop | Role::RootWebArea | Role::Document | Role::Pane,
             ) => Role::GenericContainer,
             (_, r) => r,
@@ -1481,9 +1661,10 @@ impl Native<'_, '_> {
             role,
             role_raw: src.role_raw.as_deref().map(label).filter(|k| !k.is_empty()),
             name: label(&src.name),
-            description: match &self.document {
-                Some(d) => super::browser::site_only(&label(&src.description), d.site.as_ref()),
-                None => label(&src.description),
+            description: if in_page {
+                super::browser::site_only(&label(&src.description), page_site)
+            } else {
+                label(&src.description)
             },
             value: src.value.clone(),
             states,
@@ -1501,10 +1682,15 @@ impl Native<'_, '_> {
         // field around one, and every node of an app without `see text`
         // carry no value.
         if n.value.is_some() || n.text.is_some() {
-            let card = self.document.is_some()
+            let card = in_page
                 && n.value_text()
                     .is_some_and(super::browser::holds_card_number);
-            let hide = card || n.is_secure() || !self.see_text || wraps_secure(m, src, WRAP_DEPTH);
+            let no_text = page.is_some_and(|p| !p.text);
+            let hide = card
+                || no_text
+                || n.is_secure()
+                || !self.see_text
+                || wraps_secure(m, src, WRAP_DEPTH);
             if hide {
                 n.value = None;
                 n.text = None;

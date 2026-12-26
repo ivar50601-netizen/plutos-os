@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::journal::{Content, Journal, JournalError, RunCtx, current_run, is_runnable_ext};
-use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
+use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolContext, ToolError};
 
 /// The most files one call may touch.
 pub const MAX_PER_CALL: usize = 100;
@@ -37,12 +37,68 @@ pub const PROTECTED: &[&str] = &[
     ".kube",
 ];
 
+/// Places whose files run by themselves when the person signs in or opens a
+/// terminal, as home-relative paths. A change there always asks, says so in
+/// plain words with the whole path and the start of the text, and a job's
+/// folders may not include them.
+pub const RUNS_AT_SIGN_IN: &[&str] = &[
+    ".config/autostart",
+    ".config/systemd/user",
+    ".local/share/systemd/user",
+    ".config/environment.d",
+    ".config/labwc/autostart",
+    ".config/labwc/environment",
+    ".config/plasma-workspace/env",
+    ".config/fish",
+    ".local/bin",
+    "Library/LaunchAgents",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bashrc",
+    ".bash_logout",
+    ".zshenv",
+    ".zprofile",
+    ".zshrc",
+    ".zlogin",
+    ".zlogout",
+    ".xprofile",
+    ".xsession",
+    ".xsessionrc",
+    ".xinitrc",
+    ".pam_environment",
+];
+
+/// The stricter action a change in one of [`RUNS_AT_SIGN_IN`] falls under: it
+/// always asks, whatever the settings say for `files.write` or `files.move`.
+pub const SIGN_IN_ACTION: &str = "files.startup";
+
+/// The line every question about such a change starts with.
+pub const SIGN_IN_NOTE: &str =
+    "This changes what runs by itself when you sign in or open a terminal.";
+
+/// The places of [`RUNS_AT_SIGN_IN`] under `home`, as written and as they
+/// resolve on this computer.
+pub fn sign_in_places(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for p in RUNS_AT_SIGN_IN {
+        let at = home.join(p);
+        if let Some(real) = at.canonicalize().ok().filter(|r| *r != at) {
+            out.push(real);
+        }
+        out.push(at);
+    }
+    out
+}
+
 /// The folders a run may touch. In this step the grant is the home folder,
 /// less the protected places; a per-job grant comes with the run grant.
 #[derive(Debug, Clone)]
 pub struct Grant {
     roots: Vec<PathBuf>,
     protected: Vec<PathBuf>,
+    home: PathBuf,
+    sign_in: Vec<PathBuf>,
 }
 
 impl Grant {
@@ -52,8 +108,10 @@ impl Grant {
         let mut protected: Vec<PathBuf> = PROTECTED.iter().map(|p| home.join(p)).collect();
         protected.push(canon(journal));
         Grant {
-            roots: vec![home],
+            sign_in: sign_in_places(&home),
+            roots: vec![home.clone()],
             protected,
+            home,
         }
     }
 
@@ -67,6 +125,20 @@ impl Grant {
 
     fn home(&self) -> &Path {
         &self.roots[0]
+    }
+
+    /// True when a change at `real` (a resolved path) changes what runs by
+    /// itself at sign-in.
+    pub fn runs_at_sign_in(&self, real: &Path) -> bool {
+        self.sign_in.iter().any(|x| real.starts_with(x))
+    }
+
+    /// `real` as the person knows it: `~/` for the home folder.
+    pub fn shown(&self, real: &Path) -> String {
+        match real.strip_prefix(&self.home) {
+            Ok(rest) => format!("~/{}", rest.to_string_lossy()),
+            Err(_) => real.to_string_lossy().into_owned(),
+        }
     }
 
     /// Reads a path the model gave, without checking the disk.
@@ -232,6 +304,21 @@ fn names(paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// The first lines of a new file's text, for the question.
+fn start_of(text: &str) -> String {
+    const MAX_LINES: usize = 6;
+    const MAX_CHARS: usize = 300;
+    if text.trim().is_empty() {
+        return "(nothing)".into();
+    }
+    let joined = text.lines().take(MAX_LINES).collect::<Vec<_>>().join(" / ");
+    let mut shown: String = joined.chars().take(MAX_CHARS).collect();
+    if text.lines().count() > MAX_LINES || joined.chars().count() > MAX_CHARS {
+        shown.push_str(" …");
+    }
+    shown
+}
+
 /// The reply for a tool call that changed some things and refused others.
 fn finish(
     done: Vec<(Uuid, Uuid)>,
@@ -278,11 +365,21 @@ impl Tool for FilesCreate {
         "files.create"
     }
     fn grant_paths(&self, args: &Value) -> Option<Vec<String>> {
-        let mut v = vec![args.get("folder")?.as_str()?.to_string()];
+        let folder = args.get("folder")?.as_str()?;
+        let mut v = vec![folder.to_string()];
+        if let Some(name) = args.get("name").and_then(Value::as_str) {
+            v.push(format!("{}/{name}", folder.trim_end_matches('/')));
+        }
         if let Some(c) = args.get("copy_from").and_then(Value::as_str) {
             v.push(c.to_string());
         }
         Some(v)
+    }
+    fn raise_action(&self, args: &Value, _ctx: &ToolContext) -> Option<&'static str> {
+        let p = self.parse(args).ok()?;
+        self.grant
+            .runs_at_sign_in(&p.folder.join(&p.name))
+            .then_some(SIGN_IN_ACTION)
     }
     fn action(&self) -> &'static str {
         "files.write"
@@ -307,6 +404,26 @@ impl Tool for FilesCreate {
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let p = self.parse(args)?;
         let what = if p.folder_kind { "folder" } else { "file" };
+        let target = p.folder.join(&p.name);
+        if self.grant.runs_at_sign_in(&target) {
+            let mut details = vec![SIGN_IN_NOTE.to_string(), self.grant.shown(&target)];
+            if let Some(src) = &p.copy_from {
+                details.push(format!("A copy of {}", self.grant.shown(src)));
+            } else if !p.folder_kind {
+                details.push(format!("It starts with: {}", start_of(&p.text)));
+            }
+            return Ok(ActionPlan {
+                action: "files.write".into(),
+                summary: if p.folder_kind {
+                    "Make a folder for things that run when you sign in".into()
+                } else {
+                    "Make a file that runs by itself when you sign in".into()
+                },
+                details,
+                needs_undo: true,
+                approve_label: None,
+            });
+        }
         Ok(ActionPlan {
             action: "files.write".into(),
             summary: format!("Make a new {what}"),
@@ -473,6 +590,13 @@ impl FilesMove {
     }
 }
 
+impl FilesMove {
+    fn touches_sign_in(&self, i: &MoveItem) -> bool {
+        let name = i.from.file_name().unwrap_or_default();
+        self.grant.runs_at_sign_in(&i.from) || self.grant.runs_at_sign_in(&i.to_folder.join(name))
+    }
+}
+
 fn count_entries(p: &Path) -> usize {
     let mut n = 0;
     let mut stack = vec![p.to_path_buf()];
@@ -508,6 +632,13 @@ impl Tool for FilesMove {
     }
     fn action(&self) -> &'static str {
         "files.move"
+    }
+    fn raise_action(&self, args: &Value, _ctx: &ToolContext) -> Option<&'static str> {
+        let items = self.parse(args).ok()?;
+        items
+            .iter()
+            .any(|i| self.touches_sign_in(i))
+            .then_some(SIGN_IN_ACTION)
     }
     fn schema(&self) -> Value {
         json!({
@@ -565,6 +696,19 @@ impl Tool for FilesMove {
                 "Make the folder {}",
                 m.file_name().unwrap_or_default().to_string_lossy()
             ));
+        }
+        let at_sign_in: Vec<&MoveItem> = items.iter().filter(|i| self.touches_sign_in(i)).collect();
+        if !at_sign_in.is_empty() {
+            let mut first = vec![SIGN_IN_NOTE.to_string()];
+            for i in at_sign_in.iter().take(10) {
+                first.push(format!(
+                    "{} to {}",
+                    self.grant.shown(&i.from),
+                    self.grant.shown(&i.to_folder)
+                ));
+            }
+            first.append(&mut details);
+            details = first;
         }
         Ok(ActionPlan {
             action: "files.move".into(),
@@ -665,6 +809,11 @@ impl FilesRename {
         }
         Ok((file, new_name))
     }
+
+    fn touches_sign_in(&self, file: &Path, new_name: &str) -> bool {
+        self.grant.runs_at_sign_in(file)
+            || self.grant.runs_at_sign_in(&file.with_file_name(new_name))
+    }
 }
 
 #[async_trait]
@@ -673,7 +822,20 @@ impl Tool for FilesRename {
         "files.rename"
     }
     fn grant_paths(&self, args: &Value) -> Option<Vec<String>> {
-        Some(vec![args.get("file")?.as_str()?.to_string()])
+        let file = args.get("file")?.as_str()?;
+        let mut v = vec![file.to_string()];
+        if let (Some(parent), Some(new_name)) = (
+            Path::new(file).parent(),
+            args.get("new_name").and_then(Value::as_str),
+        ) {
+            v.push(parent.join(new_name).to_string_lossy().into_owned());
+        }
+        Some(v)
+    }
+    fn raise_action(&self, args: &Value, _ctx: &ToolContext) -> Option<&'static str> {
+        let (file, new_name) = self.parse(args).ok()?;
+        self.touches_sign_in(&file, &new_name)
+            .then_some(SIGN_IN_ACTION)
     }
     fn action(&self) -> &'static str {
         "files.move"
@@ -694,13 +856,24 @@ impl Tool for FilesRename {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError> {
         let (file, new_name) = self.parse(args)?;
+        let mut details = vec![format!(
+            "{} to {new_name}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        )];
+        if self.touches_sign_in(&file, &new_name) {
+            details = vec![
+                SIGN_IN_NOTE.to_string(),
+                format!(
+                    "{} to {}",
+                    self.grant.shown(&file),
+                    self.grant.shown(&file.with_file_name(&new_name))
+                ),
+            ];
+        }
         Ok(ActionPlan {
             action: "files.move".into(),
             summary: "Rename 1 file".into(),
-            details: vec![format!(
-                "{} to {new_name}",
-                file.file_name().unwrap_or_default().to_string_lossy()
-            )],
+            details,
             needs_undo: true,
             approve_label: None,
         })
@@ -786,6 +959,9 @@ impl Tool for FilesTrash {
         details.truncate(10);
         if n > 10 {
             details.push(format!("and {} more", n - 10));
+        }
+        if paths.iter().any(|p| self.grant.runs_at_sign_in(p)) {
+            details.insert(0, SIGN_IN_NOTE.to_string());
         }
         Ok(ActionPlan {
             action: "files.delete".into(),

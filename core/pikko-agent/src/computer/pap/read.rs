@@ -8,6 +8,8 @@ use crate::guard::wrap_untrusted;
 
 /// The most characters one read returns.
 pub const MAX_READ_CHARS: u32 = 2000;
+/// The most children one `computer.node.read_children` returns.
+pub const MAX_READ_CHILDREN: u32 = 100;
 /// What a read of a password box (or anything hidden) says.
 pub const CANT_READ_FIELD: &str = "I can't read that field.";
 /// What a read of a node that isn't in the tree says.

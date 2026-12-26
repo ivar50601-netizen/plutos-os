@@ -583,9 +583,11 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.) Contacts: 11.
-        337,
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, the
+        // new tab page 1. (The System monitor's 2 went with it to its own
+        // folder.) The App store's front page, categories and app pages: 4.
+        // Office's `office_preview`. Contacts: 11.
+        346,
         "{call_inline}"
     );
 
@@ -845,6 +847,10 @@ fn office_calls_decode_and_are_bounded() {
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":3}"#)).is_ok());
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":200}"#)).is_err());
     assert!(decode(AppId::Docs, &call("office_dirty", r#"{"count":1}"#)).is_err());
+    let preview = |token: &str| call("office_preview", &format!(r#"{{"token":"{token}"}}"#));
+    assert!(decode(AppId::Office, &preview(&"a".repeat(32))).is_ok());
+    assert!(decode(AppId::Office, &preview(&"a".repeat(65))).is_err());
+    assert!(decode(AppId::Docs, &preview(&"a".repeat(32))).is_err());
     let closed = |tab: u32| {
         let args = format!(r#"{{"tab":{tab},"keep_draft":false}}"#);
         call("office_tab_closed", &args)
@@ -1091,6 +1097,8 @@ fn browser_state_is_the_event_the_chrome_reads() {
             group: None,
             note: None,
             needs_firefox: None,
+            readable: false,
+            blank: false,
         }],
         window: 1,
         private: false,
@@ -1110,6 +1118,8 @@ fn browser_state_is_the_event_the_chrome_reads() {
     };
     let v = serde_json::to_value(&state).unwrap();
     assert_eq!(v["tabs"][0]["security"], "secure");
+    // Task 45h: a tab says whether the assistant may be told what it shows.
+    assert_eq!(v["tabs"][0]["readable"], false);
     assert_eq!(v["front"], 1);
     assert_eq!(
         serde_json::to_value(Security::NotSecure).unwrap(),
@@ -1179,13 +1189,13 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
     for raw in [
         bare("app_ready"),
         call("app_set_title", r#"{"title":"Busy"}"#),
-        bare("pap_open"),
+        call("pap_open", r#"{"token":"a1"}"#),
     ] {
         assert!(decode_shared(&raw, true).is_ok(), "{raw}");
     }
     // No PAP rights: no PAP call, and the rest as before.
     assert_eq!(
-        decode_shared(&bare("pap_open"), false),
+        decode_shared(&call("pap_open", r#"{"token":"a1"}"#), false),
         Err(AppError::NotAllowed(AppNs::Pap))
     );
     assert!(decode_shared(&bare("app_ready"), false).is_ok());

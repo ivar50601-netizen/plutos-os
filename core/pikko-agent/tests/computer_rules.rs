@@ -517,6 +517,51 @@ fn never_show_defaults_include_keepassxc_mixed_case() {
     assert!(ns.hides(&e));
 }
 
+/// A window is hidden by its app id as the app's Linux packages set it,
+/// whether that id is on the list or the app's name is: the X11 class
+/// ("Bitwarden", "1Password", "keepassxc", "KeePass2"), the desktop file
+/// ("bitwarden", "com.onepassword.OnePassword"), or a newer app id
+/// ("org.gnome.Seahorse").
+#[test]
+fn never_show_hides_windows_by_the_ids_linux_packages_use() {
+    let ns = NeverShow::default();
+    let mut e = el("AXWindow", "Vault");
+    e.window_title = "Vault".into();
+    for id in [
+        "Bitwarden",
+        "bitwarden",
+        "bitwarden.desktop",
+        "1Password",
+        "1password",
+        "com.onepassword.OnePassword",
+        "keepassxc",
+        "KeePassXC",
+        "KeePass2",
+        "keepass",
+        "org.gnome.Seahorse",
+        "org.kde.kwalletmanager",
+        "org.kde.kwalletmanager5",
+        "kwalletmanager",
+    ] {
+        e.app_bundle = id.into();
+        assert!(ns.hides(&e), "{id}");
+    }
+    for id in [
+        "",
+        "firefox",
+        "org.example.Mail",
+        "bitwardenish",
+        "secretsanta",
+    ] {
+        e.app_bundle = id.into();
+        assert!(!ns.hides(&e), "{id}");
+    }
+    // A name the person added is matched the same way.
+    let mine = NeverShow::from_toml("app_names = [\"Vault Keeper\"]").unwrap();
+    e.app_bundle = "vault keeper".into();
+    assert!(mine.hides(&e));
+}
+
 /// Plutos Browser's private windows and its fill choice (Task 45e) are
 /// hidden whole by their own app ids, whatever the title says and in any
 /// language; the browser's ordinary windows are not.

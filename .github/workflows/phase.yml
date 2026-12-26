@@ -29,7 +29,7 @@ jobs:
       group: pikko-pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Find the current and previous two full releases
         id: releases
         env:
@@ -74,10 +74,10 @@ jobs:
         run: |
           sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --require-version "${LATEST#v}"
           if [ -d site/dists/testing ]; then sh core/packaging/release/verify-apt-site.sh site site/pikko-archive-keyring.gpg --suite testing; fi
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.releases.outputs.latest != ''
         with:
           path: site
       - id: deployment
         if: steps.releases.outputs.latest != ''
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

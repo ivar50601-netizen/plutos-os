@@ -1,0 +1,248 @@
+Subject: plutos_agent_v1 version 3: the admin hears which apps are read
+
+The looking dot lists every app being read. Only the compositor knows
+which scenes a consumer subscribes to, whatever read asked for them (a
+screen session, a local dump) and wherever the window is (off screen,
+minimized), so it tells the admin (the shell):
+
+- plutos_agent_admin_v1.reading(apps, flags), since 3: the identities of
+  the apps with at least one live scene a consumer subscribes to, each
+  once and NUL-terminated, in live order; never a shell surface. At most
+  3072 bytes; flags has more (1) when the list was cut. Sent right after
+  the bind, then on every change, once the turn's requests are handled
+  (an idle source), so an unsubscribe and subscribe for a fresh snapshot
+  sends nothing.
+
+Only the admin global goes to version 3; the provider stays at 2, the
+consumer and the capture at 1.
+
+diff --git a/src/protocols/plutos-agent.c b/src/protocols/plutos-agent.c
+index 617ea08..a6c0520 100644
+--- a/src/protocols/plutos-agent.c
++++ b/src/protocols/plutos-agent.c
+@@ -86,7 +86,13 @@
+  * has its provider's version. The consumer and the capture stay at 1.
+  */
+ #define PLUTOS_AGENT_PROVIDER_VERSION 2
+-#define PLUTOS_AGENT_ADMIN_VERSION 2
++/*
++ * Version 3 (the looking dot): the admin's reading event. Only the admin goes
++ * to 3.
++ */
++#define PLUTOS_AGENT_ADMIN_VERSION 3
++/* The most bytes of identities one reading event lists (each and its NUL). */
++#define PLUTOS_READING_MAX 3072
+ /* The longest chunk of a site list (NUL-separated origins). */
+ #define PLUTOS_SITES_CHUNK_MAX 3072
+ /* The most bytes every app's site lists take together. */
+@@ -167,6 +173,16 @@ struct plutos_agent {
+ 	uint32_t rights_count;
+ 	uint32_t sites_count;
+ 	size_t sites_bytes;       /* every list's chunks, whole or being built */
++	/*
++	 * The looking dot (version 3): the admins bound at any version (their
++	 * resources' links), the apps read as the admins were last told
++	 * (NUL-terminated identities, and reading's flags), and the idle source
++	 * that tells them of a change once the turn's requests are handled.
++	 */
++	struct wl_list admins;
++	struct wl_array reading;
++	uint32_t reading_flags;
++	struct wl_event_source *reading_idle;
+ 	struct wl_listener display_destroy;
+ };
+ 
+@@ -1219,6 +1235,8 @@ shell_scene_box(struct plutos_scene *scene, struct wlr_box *box)
+ 
+ /* ---- observed */
+ 
++static void reading_schedule(struct plutos_agent *agent);
++
+ /*
+  * Tells the provider what changed: observed(1, union of the subscribers'
+  * features, in consumer order) when the first subscribes or the union
+@@ -1241,6 +1259,7 @@ scene_update_observed(struct plutos_scene *scene)
+ 		if (scene->observed_on) {
+ 			scene->observed_on = false;
+ 			zfree(scene->observed_features);
++			reading_schedule(scene->agent);
+ 			if (scene->resource) {
+ 				plutos_agent_scene_v1_send_observed(scene->resource, 0, "");
+ 			}
+@@ -1250,6 +1269,9 @@ scene_update_observed(struct plutos_scene *scene)
+ 	if (scene->observed_on && !strcmp(scene->observed_features, features)) {
+ 		return;
+ 	}
++	if (!scene->observed_on) {
++		reading_schedule(scene->agent);
++	}
+ 	scene->observed_on = true;
+ 	free(scene->observed_features);
+ 	scene->observed_features = xstrdup(features);
+@@ -2443,17 +2465,145 @@ static const struct plutos_agent_admin_v1_interface admin_impl = {
+ 	.set_sites = admin_set_sites,
+ };
+ 
++/* ---- the looking dot (version 3): which apps are read */
++
++/* Whether the NUL-terminated identities in list name app_id. */
++static bool
++reading_has(const struct wl_array *list, const char *app_id)
++{
++	const char *p = list->data;
++	const char *end = p + list->size;
++	while (p < end) {
++		size_t n = strnlen(p, (size_t)(end - p));
++		if (!strcmp(p, app_id)) {
++			return true;
++		}
++		p += n + 1;
++	}
++	return false;
++}
++
++/*
++ * The apps read now: the identity of every live scene, not the shell's, that
++ * a consumer subscribes to (observed_on), each once, in live order, up to
++ * PLUTOS_READING_MAX bytes. Out of memory, the list is cut (more).
++ */
++static void
++reading_build(struct plutos_agent *agent, struct wl_array *out,
++		uint32_t *flags)
++{
++	wl_array_init(out);
++	*flags = 0;
++	struct plutos_scene *scene;
++	wl_list_for_each(scene, &agent->live, live_link) {
++		if (scene->shell || !scene->observed_on || !scene->owner
++				|| !scene->owner->identity
++				|| reading_has(out, scene->owner->identity)) {
++			continue;
++		}
++		size_t n = strlen(scene->owner->identity) + 1;
++		if (out->size + n > PLUTOS_READING_MAX) {
++			*flags |= PLUTOS_AGENT_ADMIN_V1_READING_FLAGS_MORE;
++			break;
++		}
++		char *at = wl_array_add(out, n);
++		if (!at) {
++			*flags |= PLUTOS_AGENT_ADMIN_V1_READING_FLAGS_MORE;
++			break;
++		}
++		memcpy(at, scene->owner->identity, n);
++	}
++}
++
++static void
++admin_send_reading(struct plutos_agent *agent, struct wl_resource *resource)
++{
++	if (wl_resource_get_version(resource)
++			>= PLUTOS_AGENT_ADMIN_V1_READING_SINCE_VERSION) {
++		plutos_agent_admin_v1_send_reading(resource, &agent->reading,
++			agent->reading_flags);
++	}
++}
++
++/* The list now: the admins are told when it isn't what they were told. */
++static void
++reading_update(struct plutos_agent *agent)
++{
++	if (agent->reading_idle) {
++		wl_event_source_remove(agent->reading_idle);
++		agent->reading_idle = NULL;
++	}
++	struct wl_array now;
++	uint32_t flags;
++	reading_build(agent, &now, &flags);
++	if (flags == agent->reading_flags && now.size == agent->reading.size
++			&& (!now.size || !memcmp(now.data, agent->reading.data,
++				now.size))) {
++		wl_array_release(&now);
++		return;
++	}
++	wl_array_release(&agent->reading);
++	agent->reading = now;
++	agent->reading_flags = flags;
++	struct wl_resource *resource;
++	wl_resource_for_each(resource, &agent->admins) {
++		admin_send_reading(agent, resource);
++	}
++}
++
++static void
++reading_idle_fire(void *data)
++{
++	struct plutos_agent *agent = data;
++	agent->reading_idle = NULL;
++	reading_update(agent);
++}
++
++/*
++ * A scene began or stopped being read: the list is looked at again once the
++ * requests of this turn are handled, so an unsubscribe and a subscribe
++ * together (a fresh snapshot) change nothing.
++ */
++static void
++reading_schedule(struct plutos_agent *agent)
++{
++	if (agent->reading_idle || g_agent != agent) {
++		return;
++	}
++	agent->reading_idle = wl_event_loop_add_idle(
++		wl_display_get_event_loop(agent->server->wl_display),
++		reading_idle_fire, agent);
++	if (!agent->reading_idle) {
++		/* No idle source: at once, rather than never. */
++		reading_update(agent);
++	}
++}
++
++static void
++admin_resource_destroy(struct wl_resource *resource)
++{
++	wl_list_remove(wl_resource_get_link(resource));
++}
++
+ static void
+ admin_bind(struct wl_client *client, void *data, uint32_t version,
+ 		uint32_t id)
+ {
++	struct plutos_agent *agent = data;
+ 	struct wl_resource *resource = wl_resource_create(client,
+ 		&plutos_agent_admin_v1_interface, version, id);
+ 	if (!resource) {
+ 		wl_client_post_no_memory(client);
+ 		return;
+ 	}
+-	wl_resource_set_implementation(resource, &admin_impl, data, NULL);
++	wl_resource_set_implementation(resource, &admin_impl, data,
++		admin_resource_destroy);
++	/* A change still waiting goes to the others first. */
++	if (agent->reading_idle) {
++		reading_update(agent);
++	}
++	wl_list_insert(&agent->admins, wl_resource_get_link(resource));
++	admin_send_reading(agent, resource);
+ }
+ 
+ /* ---- plutos_agent_capture_v1 (the consumer's program only) */
+@@ -2961,6 +3111,10 @@ handle_display_destroy(struct wl_listener *listener, void *data)
+ 	struct plutos_agent *agent =
+ 		wl_container_of(listener, agent, display_destroy);
+ 	wl_list_remove(&agent->display_destroy.link);
++	if (agent->reading_idle) {
++		wl_event_source_remove(agent->reading_idle);
++		agent->reading_idle = NULL;
++	}
+ 	wl_global_destroy(agent->provider_global);
+ 	wl_global_destroy(agent->consumer_global);
+ 	wl_global_destroy(agent->admin_global);
+@@ -2986,6 +3140,8 @@ plutos_agent_create(struct server *server)
+ 	wl_list_init(&agent->captures);
+ 	wl_list_init(&agent->ringed);
+ 	wl_list_init(&agent->sites);
++	wl_list_init(&agent->admins);
++	wl_array_init(&agent->reading);
+ 	agent->provider_global = wl_global_create(server->wl_display,
+ 		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_PROVIDER_VERSION,
+ 		agent, provider_bind);

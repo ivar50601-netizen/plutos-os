@@ -45,8 +45,8 @@ st_core() {
     cargo clippy --workspace --all-targets --locked -- -D warnings'
 }
 st_desktop-logic() {
-  $RIG bash -c 'cd /src && cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core &&
-    cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core --all-targets -- -D warnings &&
+  $RIG bash -c 'cd /src && cargo test --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store &&
+    cargo clippy --manifest-path desktop/Cargo.toml --locked -p pikko-shell-core -p pikko-apps-core -p pikko-app-bridge -p pikko-office -p pikko-ringer -p pikko-signin-core -p pikko-browser-core -p pikko-store --all-targets -- -D warnings &&
     bash desktop/bridge/run-tests.sh' || return 1
   # The rig has no git; the committed-copy check of the generated TypeScript runs here.
   git diff --exit-code -- desktop/ui/src/gen &&

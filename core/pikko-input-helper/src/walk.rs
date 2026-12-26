@@ -105,8 +105,21 @@ pub fn read_app<T: Tree>(
     ctx: &AppCtx,
     budget: &mut Budget,
 ) -> AppRead {
+    let all: Vec<(usize, &T::Node)> = roots.iter().enumerate().collect();
+    read_roots(tree, &all, ctx, budget)
+}
+
+/// `read_app` for some of an app's roots only, each given with its index
+/// among all of them: an element's id counts from that index, so it is the
+/// same whichever other roots are left out.
+pub fn read_roots<T: Tree>(
+    tree: &mut T,
+    roots: &[(usize, &T::Node)],
+    ctx: &AppCtx,
+    budget: &mut Budget,
+) -> AppRead {
     let mut out = AppRead::default();
-    for (i, root) in roots.iter().enumerate() {
+    for &(i, root) in roots {
         let mut w = Walker {
             tree: &mut *tree,
             ctx,
@@ -211,9 +224,12 @@ impl<T: Tree> Walker<'_, '_, T> {
                 window_title: info.title.clone(),
                 ..self.element(&info, path, "", false)
             };
-            if self.ctx.never_show.hides(&probe) {
+            if title_guard_on() && self.ctx.never_show.hides(&probe) {
                 // A private window: listed whole so it is blacked out; nothing
-                // inside is read. Without a frame it can't be covered.
+                // inside is read. Without a frame it can't be covered. This
+                // is a second guard: on the Plutos desktop a window the
+                // never-show list hides by its app id is never walked at all
+                // (`read_plan::paired_roots`), whatever its title.
                 if frame.is_none() {
                     explain(|| format!("private window with no frame at {path:?}"));
                     return (false, None);
@@ -333,6 +349,24 @@ pub fn explain(why: impl FnOnce() -> String) {
     }
 }
 
+/// Whether the walker checks each accessibility window's title against the
+/// never-show list. Always, except in a test build with
+/// `PIKKO_HELPER_TEST_NO_TITLE_GUARD` set: a rig test turns it off to show
+/// that a private window stays unread for its app id alone, whatever its
+/// title (said once on stderr, so the test can tell the hook took).
+pub fn title_guard_on() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let off = *OFF.get_or_init(|| {
+        let off = cfg!(feature = "test-hooks")
+            && std::env::var_os("PIKKO_HELPER_TEST_NO_TITLE_GUARD").is_some();
+        if off {
+            eprintln!("test hook: the walker's title guard is off");
+        }
+        off
+    });
+    !off
+}
+
 /// What a window hidden because it couldn't be read is called in the list.
 pub const UNANSWERED_NAME: &str = "window that didn't answer";
 /// How far a window's frame may differ from its accessibility frame.
@@ -441,10 +475,7 @@ pub const STAGE_MANAGER: &str = "com.apple.WindowManager";
 pub fn hidden_whole_app(bundle: &str, never_show: &NeverShow) -> bool {
     is_notification_owner(bundle)
         || bundle.eq_ignore_ascii_case(STAGE_MANAGER)
-        || never_show
-            .bundle_ids
-            .iter()
-            .any(|b| b.eq_ignore_ascii_case(bundle))
+        || never_show.hides_app_id(bundle)
 }
 
 /// The window server's own drawing (menu bar backdrop, cursor) and the login
@@ -1115,6 +1146,17 @@ mod tests {
             assert!(hidden_whole_app(b, &ns), "{b}");
         }
         assert!(!hidden_whole_app("com.apple.Safari", &ns));
+        // By name too: the X11 class or desktop id an app's package uses.
+        for b in [
+            "Bitwarden",
+            "bitwarden",
+            "1Password",
+            "keepassxc",
+            "KeePass2",
+        ] {
+            assert!(hidden_whole_app(b, &ns), "{b}");
+        }
+        assert!(!hidden_whole_app("", &ns));
         let thumb = lw(5, 1, 0, r(0.0, 200.0, 120.0, 90.0));
         let hidden = hide_whole(&[&thumb], "Stage Manager");
         assert!(

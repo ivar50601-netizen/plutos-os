@@ -222,7 +222,7 @@ export interface MountAppOptions {
 /**
  * Opens a built app page (dist/apps/<app>/) at its window size (an app in its
  * own folder: its manifest's; 380x600 for
- * the Calculator, 960x640 for Notes and the Viewer) with src/lib/mock-appbridge.ts in place of the app host,
+ * the Calculator, 960x640 for Notes, the Viewer, Photos and Music) with src/lib/mock-appbridge.ts in place of the app host,
  * under the same CSP as the surfaces, and waits until the page has drawn its
  * first frame and the host has answered `app_ready`.
  */
@@ -240,7 +240,7 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   await page.setViewportSize(
     framework
       ? { width: framework.width, height: framework.height }
-      : app === "notes" || app === "viewer"
+      : app === "notes" || app === "viewer" || app === "photos" || app === "music"
         ? { width: 960, height: 640 }
         : app === "office" || app === "files" || app === "browser"
           ? { width: 1200, height: 720 }
@@ -305,7 +305,18 @@ export function setReply(page: Page, call: string, value: unknown) {
 
 /** Sends an event to an app page, as the host does (the event's JSON text). */
 export function emitApp(page: Page, event: unknown) {
-  return page.evaluate((e) => window.__pikko!.onEvent(JSON.stringify(e)), event);
+  return page.evaluate((e) => {
+    // An invoke carries the token its page (its tab's, for a tab) last
+    // opened with, as the host's do, unless the test names one.
+    const ev = e as { event?: unknown; tab?: unknown; token?: unknown };
+    if (ev.event === "pap_invoke" && !("token" in ev)) {
+      const m = window.__mockApp!;
+      const calls = m.calls as unknown as { call: string; args?: { token?: string } }[];
+      const i = calls.findLastIndex((c, at) => c.call === "pap_open" && m.tabs[at] === ev.tab);
+      ev.token = calls[i]?.args?.token ?? "";
+    }
+    window.__pikko!.onEvent(JSON.stringify(ev));
+  }, event);
 }
 
 /** The calls an app page made so far (bodies, in order). */
@@ -318,17 +329,9 @@ export function appCallTabs(page: Page) {
   return page.evaluate(() => [...window.__mockApp!.tabs]);
 }
 
-/** Presses an editor's file command (New, Open, Save as, Close): a button in
- * Sheets and Slides, an item under More in Docs (as drawn in PvOffice). */
+/** Presses one of the commands under More in an editor's bar (New, Open, Save
+ * as, Close...), the same in Docs, Sheets and Slides. */
 export async function fileCommand(frame: FrameLocator, name: string): Promise<void> {
-  const more = frame.getByRole("button", { name: "More", exact: true });
-  const button = frame.getByRole("button", { name, exact: true });
-  // Wait for the editor's bar to be drawn before asking which kind it is.
-  await more.or(button).first().waitFor();
-  if ((await more.count()) > 0) {
-    await more.click();
-    await frame.getByRole("menuitem", { name, exact: true }).click();
-  } else {
-    await button.click();
-  }
+  await frame.getByRole("button", { name: "More", exact: true }).click();
+  await frame.getByRole("menuitem", { name, exact: true }).click();
 }

@@ -1866,3 +1866,151 @@ fn tesseract_runs_with_fixed_args_no_environment_and_a_time_limit() {
     let failed = fake_tesseract(dir.path(), "echo Save; exit 1");
     assert_eq!(failed.read(b"png"), None, "a failed read is no read");
 }
+
+const READ_CHILDREN: &str = "computer__node__read_children";
+
+/// `tree()` with 2,000 messages in its list (14): "Message 1"…"Message 2000".
+fn long_list() -> Mirror {
+    tree_with(|nodes| {
+        let ids: Vec<u64> = (1000..3000).collect();
+        nodes.iter_mut().find(|n| n.id == 14).unwrap().children = ids.clone();
+        nodes.extend(ids.iter().map(|&id| Node {
+            name: format!("Message {}", id - 999),
+            ..Node::new(id, Role::ListItem)
+        }));
+    })
+}
+
+/// The outline shows 40 children of one parent, and the
+/// model reads on from the `… <n> more rows in [list]` line, so every row of
+/// a long list can be reached.
+#[tokio::test]
+async fn read_children_reads_on_past_the_outline_cap() {
+    assert_eq!(
+        parse_action(
+            READ_CHILDREN,
+            &json!({ "node": "[list]", "from": 1872, "len": 2 })
+        ),
+        Ok(ComputerAction::ReadChildren {
+            node: "[list]".into(),
+            from: 1872,
+            len: 2,
+        })
+    );
+    assert!(
+        parse_action(
+            READ_CHILDREN,
+            &json!({ "node": "[list]", "from": -1, "len": 2 })
+        )
+        .is_err()
+    );
+    let names: Vec<String> = text_loop_tool_schemas()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.contains(&READ_CHILDREN.to_string()), "{names:?}");
+    assert!(
+        !computer_tool_schemas()
+            .iter()
+            .any(|t| t["function"]["name"] == READ_CHILDREN)
+    );
+
+    let r = rig();
+    let mut s = session_on(long_list());
+    let st = step(
+        &r,
+        &mut s,
+        READ_CHILDREN,
+        json!({ "node": "[list]", "from": 1872, "len": 2 }),
+    )
+    .await;
+    assert_eq!(st, SessionState::Running);
+    assert!(
+        logs(&s)
+            .iter()
+            .any(|l| l == "Read rows 1873 to 1874 of 2000 in \"Messages\""),
+        "{:?}",
+        logs(&s)
+    );
+    assert!(r.helper.invokes().is_empty(), "read from agentd's copy");
+    assert!(r.helper.performed().is_empty());
+    // It reaches the model with its next call, fenced as screen text.
+    step(
+        &r,
+        &mut s,
+        SCROLL,
+        json!({ "direction": "down", "amount": 1 }),
+    )
+    .await;
+    let calls = r.model.calls();
+    let last = calls.last().unwrap();
+    let read: Vec<&String> = last
+        .history
+        .iter()
+        .filter(|h| h.starts_with("<data-"))
+        .collect();
+    assert_eq!(read.len(), 1, "{:?}", last.history);
+    let lines: Vec<&str> = fenced(read[0]).lines().collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[0], "… 1872 more rows in [list]");
+    assert!(
+        lines[1].ends_with("list item \"Message 1873\""),
+        "{lines:?}"
+    );
+    assert!(
+        lines[2].ends_with("list item \"Message 1874\""),
+        "{lines:?}"
+    );
+    assert_eq!(lines[3], "… 126 more rows in [list]");
+}
+
+#[tokio::test]
+async fn read_children_is_judged_as_reading() {
+    use pikko_agent::computer::rules::judge_pap_in;
+    let m = long_list();
+    let refs = Refs::new(&m);
+    let read = ComputerAction::ReadChildren {
+        node: "[list]".into(),
+        from: 40,
+        len: 40,
+    };
+    assert_eq!(
+        judge_pap(&read, &m, &refs, &NeverShow::default()),
+        Verdict::Allow
+    );
+    let mut p = Policy::defaults();
+    p.set("screen.read", Tier::AsksFirst).unwrap();
+    assert_eq!(
+        judge_pap_in(&read, &m, &refs, &NeverShow::default(), &p),
+        Verdict::AskFirst {
+            preview: "Read \"Messages\"".into()
+        }
+    );
+    // A window the student never shows is never read.
+    let ns = NeverShow::from_toml("bundle_ids = [\"org.pikkoos.CcPractice\"]").unwrap();
+    assert!(matches!(
+        judge_pap(&read, &m, &refs, &ns),
+        Verdict::Reject { .. }
+    ));
+    // Nor is a hidden list.
+    let hidden = tree_with(|nodes| {
+        nodes.iter_mut().find(|n| n.id == 14).unwrap().states |= States::HIDDEN;
+    });
+    let refs = Refs::new(&hidden);
+    assert_eq!(
+        judge_pap(&read, &hidden, &refs, &NeverShow::default()),
+        Verdict::Reject {
+            reason: CANT_READ_FIELD.into()
+        }
+    );
+    // Nor a node that isn't there.
+    let gone = ComputerAction::ReadChildren {
+        node: "#99999".into(),
+        from: 0,
+        len: 40,
+    };
+    assert!(matches!(
+        judge_pap(&gone, &m, &Refs::new(&m), &NeverShow::default()),
+        Verdict::Reject { .. }
+    ));
+}

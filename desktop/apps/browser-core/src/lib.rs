@@ -9,6 +9,8 @@
 //! - [`omnibox`]: what was typed is an address or words, and suggestions
 //!   from history and bookmarks only (nothing is sent while typing).
 //! - [`search`]: the fixed list of search engines (D4).
+//! - [`start`]: the new tab page's sites and pages, from history and
+//!   bookmarks only.
 //! - [`session`]: the session file that brings tabs back after a crash.
 //! - [`update`]: seeing that WebKitGTK was replaced, and when a restart may
 //!   happen by itself.
@@ -36,6 +38,7 @@ pub mod permissions;
 pub mod search;
 pub mod session;
 pub mod sleep;
+pub mod start;
 pub mod tabs;
 mod text;
 pub mod update;

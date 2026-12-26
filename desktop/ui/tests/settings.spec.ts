@@ -393,7 +393,7 @@ test("right-to-left: the sidebar sits at the right and the page reads from it", 
   // The heading starts at the content's right edge, with room to spare.
   const h = (await title(page).boundingBox())!;
   expect(main.x + main.width - (h.x + h.width)).toBeGreaterThanOrEqual(24);
-  // The row's tile comes first on the right and the border is on the sidebar's inner edge.
+  // The border is on the sidebar's inner edge.
   const edge = await page.getByRole("navigation", { name: "Settings" }).evaluate((el) => {
     const cs = getComputedStyle(el);
     return [cs.borderLeftWidth, cs.borderRightWidth];
@@ -406,13 +406,18 @@ test("right-to-left: the sidebar sits at the right and the page reads from it", 
   expect(flip).toBe("matrix(-1, 0, 0, 1, 0, 0)");
 });
 
-test("high contrast: the chosen row keeps an edge and the tiles have a border", async ({ page }) => {
+test("high contrast: the chosen row keeps an edge", async ({ page }) => {
   await mountApp(page, "settings", { replies: BARE });
   await page.evaluate(() => document.documentElement.setAttribute("data-hc", ""));
   const on = await row(page, "AI & privacy").evaluate((el) => getComputedStyle(el).outlineStyle);
   expect(on).toBe("solid");
-  const tile = await page.locator(".settings-tile").first().evaluate((el) => getComputedStyle(el).borderTopWidth);
-  expect(tile).toBe("1px");
+});
+
+test("the sidebar is words alone, with no pictures", async ({ page }) => {
+  await mountApp(page, "settings", { replies: BARE });
+  const list = page.getByRole("listbox", { name: "Settings pages" });
+  await expect(list.getByRole("option", { name: "AI & privacy", exact: true })).toBeVisible();
+  await expect(list.locator("svg, img")).toHaveCount(0);
 });
 
 test("text scale: the sidebar and column grow with the text", async ({ page }) => {

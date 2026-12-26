@@ -8,12 +8,13 @@
 //! Everything read from snapd or the store is data: names go through `AppRef::parse`, text
 //! through `AppEntry::new`'s cleaning, icon URLs through the https and size checks below.
 
+use crate::web::{Fetch, Fetcher, http_fetch, sha_hex, write_whole};
+use pikko_appsrc::details::{PICTURES_MAX, Picture, PictureFile, blocks_from_plain, tidy};
 use pikko_appsrc::{
-    AppEntry, AppRef, InstallPlan, InstalledApp, Level, Metadata, PermissionLine, Progress, Source,
-    SourceBackend, SourceError, answers_in_words, permissions_in_words,
+    AppEntry, AppRef, Details, InstallPlan, InstalledApp, Level, Metadata, PermissionLine,
+    Progress, Source, SourceBackend, SourceError, answers_in_words, permissions_in_words,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -23,8 +24,7 @@ use std::time::{Duration, Instant};
 pub const SNAPD_SOCKET: &str = "/run/snapd.socket";
 pub const STORE_FIND_URL: &str = "https://api.snapcraft.io/v2/snaps/find";
 /// What the public endpoint is asked for (it answers with empty snaps otherwise).
-const STORE_FIELDS: &str =
-    "title,summary,publisher,media,version,confinement,channel,download,categories,type,revision";
+pub const STORE_FIELDS: &str = "title,summary,description,license,publisher,media,version,confinement,channel,download,categories,type,revision";
 
 const ICON_MAX_BYTES: usize = 200 * 1024;
 const ICON_TIMEOUT: Duration = Duration::from_secs(3);
@@ -33,75 +33,6 @@ const STORE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const STORE_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPD_REPLY_MAX: usize = 8 * 1024 * 1024;
 const SNAPD_IO_TIMEOUT: Duration = Duration::from_secs(60);
-
-// ---------------------------------------------------------------------------------------
-// The network, behind one function so tests never touch it
-
-pub struct Fetch<'a> {
-    pub url: &'a str,
-    /// Read at most this many bytes; one byte more is an error.
-    pub max_bytes: usize,
-    pub timeout: Duration,
-    /// Send `Snap-Device-Series: 16` (the store's find endpoint wants it).
-    pub store_header: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FetchError {
-    Offline,
-    TooBig,
-    Other,
-}
-
-pub type Fetcher = Arc<dyn Fn(&Fetch) -> Result<Vec<u8>, FetchError> + Send + Sync>;
-
-/// The real client: https only (redirects included), a few redirects, a hard size cap.
-pub fn http_fetch(r: &Fetch) -> Result<Vec<u8>, FetchError> {
-    if !r.url.starts_with("https://") {
-        return Err(FetchError::Other);
-    }
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| FetchError::Other)?;
-    rt.block_on(async {
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .timeout(r.timeout)
-            .redirect(reqwest::redirect::Policy::custom(|a| {
-                if a.url().scheme() == "https" && a.previous().len() < 3 {
-                    a.follow()
-                } else {
-                    a.stop()
-                }
-            }))
-            .user_agent("pikko-appsrc-helper")
-            .build()
-            .map_err(|_| FetchError::Other)?;
-        let mut req = client.get(r.url);
-        if r.store_header {
-            req = req.header("Snap-Device-Series", "16");
-        }
-        let mut resp = req.send().await.map_err(|_| FetchError::Offline)?;
-        if !resp.status().is_success() {
-            return Err(FetchError::Other);
-        }
-        if resp
-            .content_length()
-            .is_some_and(|n| n > r.max_bytes as u64)
-        {
-            return Err(FetchError::TooBig);
-        }
-        let mut buf: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| FetchError::Offline)? {
-            if buf.len() + chunk.len() > r.max_bytes {
-                return Err(FetchError::TooBig);
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok(buf)
-    })
-}
 
 // ---------------------------------------------------------------------------------------
 // The apt side: only what the Snap service step needs
@@ -405,6 +336,9 @@ struct Candidate {
     updated: Option<i64>,
     categories: Vec<String>,
     icon_url: Option<String>,
+    description: String,
+    license: Option<String>,
+    pictures: Vec<Picture>,
     /// "strict", "classic" or "devmode"
     confinement: String,
 }
@@ -440,6 +374,54 @@ fn icon_of(media: &Value) -> Option<String> {
         .map(String::from)
 }
 
+/// The pictures of a listing: a wide banner first (what the store itself puts at
+/// the top), then the screenshots.
+fn pictures_of(media: &Value) -> Vec<Picture> {
+    let of = |kind: &str| -> Vec<Picture> {
+        media
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["type"] == kind)
+            .filter_map(|m| {
+                Some(Picture {
+                    caption: String::new(),
+                    files: vec![PictureFile {
+                        url: m["url"].as_str()?.to_string(),
+                        width: m["width"].as_u64().unwrap_or(0).min(100_000) as u32,
+                    }],
+                })
+            })
+            .collect()
+    };
+    let mut all = of("banner");
+    all.extend(of("screenshot"));
+    all.truncate(PICTURES_MAX);
+    all
+}
+
+fn details_of(c: &Candidate) -> Details {
+    let mut d = Details::new(entry_of(c, None));
+    d.description = blocks_from_plain(&c.description);
+    d.license = c.license.as_deref().map(|l| tidy(l, 200));
+    d.pictures = c.pictures.clone();
+    d.icon_url = c.icon_url.clone();
+    d
+}
+
+/// Snaps from the store's public endpoint that can be installed from here (one
+/// that needs full access to the computer can't).
+pub fn installable_from_store(v: &Value) -> Vec<Details> {
+    v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(from_store)
+        .filter(|c| c.confinement == "strict")
+        .map(|c| details_of(&c))
+        .collect()
+}
+
 /// snapd's `/v2/find` item.
 fn from_snapd(v: &Value) -> Option<Candidate> {
     if v["type"].as_str().is_some_and(|t| t != "app") {
@@ -468,6 +450,9 @@ fn from_snapd(v: &Value) -> Option<Candidate> {
             .as_str()
             .map(String::from)
             .or_else(|| icon_of(&v["media"])),
+        description: text(&v["description"]),
+        license: v["license"].as_str().map(String::from),
+        pictures: pictures_of(&v["media"]),
         confinement: v["confinement"].as_str().unwrap_or("strict").to_string(),
     })
 }
@@ -497,6 +482,9 @@ fn from_store(v: &Value) -> Option<Candidate> {
         updated: None,
         categories: categories_of(&s["categories"]),
         icon_url: icon_of(&s["media"]),
+        description: text(&s["description"]),
+        license: s["license"].as_str().map(String::from),
+        pictures: pictures_of(&s["media"]),
         confinement: v["revision"]["confinement"]
             .as_str()
             .unwrap_or("strict")
@@ -556,13 +544,6 @@ fn parse_rfc3339(s: &str) -> Option<i64> {
 // ---------------------------------------------------------------------------------------
 // Icons: fetched here, never by the UI
 
-pub fn sha_hex(s: &str) -> String {
-    Sha256::digest(s.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 fn is_png_or_jpeg(b: &[u8]) -> bool {
     b.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
         || b.starts_with(&[0xff, 0xd8, 0xff])
@@ -583,20 +564,13 @@ fn cached_icon(cfg: &Config, url: &str) -> Option<PathBuf> {
         max_bytes: ICON_MAX_BYTES + 1,
         timeout: ICON_TIMEOUT,
         store_header: false,
+        hosts: None,
     })
     .ok()?;
     if bytes.len() > ICON_MAX_BYTES || !is_png_or_jpeg(&bytes) {
         return None;
     }
-    std::fs::create_dir_all(&cfg.icon_dir).ok()?;
-    let tmp = cfg
-        .icon_dir
-        .join(format!(".{}.{}.tmp", sha_hex(url), std::process::id()));
-    std::fs::write(&tmp, &bytes).ok()?;
-    std::fs::rename(&tmp, &file).ok().or_else(|| {
-        let _ = std::fs::remove_file(&tmp);
-        None
-    })?;
+    write_whole(&file, &bytes)?;
     Some(file)
 }
 
@@ -639,6 +613,7 @@ impl SnapBackend {
             max_bytes: STORE_MAX_BYTES,
             timeout: STORE_TIMEOUT,
             store_header: true,
+            hosts: None,
         })
         .map_err(|_| unavailable())?;
         let v: Value = serde_json::from_slice(&body).map_err(|_| unavailable())?;
@@ -842,6 +817,18 @@ impl SourceBackend for SnapBackend {
                 })
             })
             .collect())
+    }
+
+    fn details(&self, ids: &[String]) -> Result<Vec<Details>, SourceError> {
+        let mut out = Vec::new();
+        for id in ids {
+            match self.exact(id) {
+                Ok(c) => out.push(details_of(&c)),
+                Err(SourceError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(out)
     }
 }
 

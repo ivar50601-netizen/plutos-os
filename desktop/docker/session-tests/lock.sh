@@ -7,7 +7,7 @@
 # PIKKO_LOCK_PAM_SERVICE), and PAM is the rig's `pikko-test` service, whose
 # only secret is a passphrase generated per run (never committed).
 #
-# lock_build                 cargo build pikko-lock with test hooks; sets LOCK_BIN
+# lock_build                 cargo build pikko-lock with test hooks; sets LOCK_BIN (fails if the build does)
 # lock_rig_up [rig_up args]  rig_up, the logind mock, the hint set true (as the shell does)
 # lock_passphrase [TEXT]     writes the run's passphrase file (random when no TEXT); sets PASSPHRASE
 # lock_start [VAR=val…]      starts pikko-lock (log in $RIG_OUT/lock-N.log); sets LOCK_PID, LOCK_LOG
@@ -26,7 +26,12 @@ PASS_FILE=/etc/pikko-test/passphrase
 
 lock_build() {
   shell_ui_ready || return 1
-  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-lock --features test-hooks
+  # A failed build stops here: going on would start no locker, and the test
+  # would report a lock that never covered the session.
+  if ! cargo build -q --manifest-path desktop/Cargo.toml -p pikko-lock --features test-hooks; then
+    echo "lock_build: pikko-lock did not build (see cargo's error above)" >&2
+    return 1
+  fi
   LOCK_BIN="$PWD/desktop/target/debug/pikko-lock"
 }
 

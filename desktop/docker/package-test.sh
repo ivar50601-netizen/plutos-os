@@ -66,11 +66,12 @@ for f in \
 done
 grep -qx 'UnsetEnvironment=WEBKIT_INSPECTOR_SERVER WEBKIT_INSPECTOR_HTTP_SERVER' \
   /usr/lib/systemd/user/pikko-shell.service || fail "pikko-shell.service keeps WebKit's inspector variables"
-# Three shell crashes in a minute: systemd stops restarting it and starts
+# Three shell crashes in 5 minutes: systemd stops restarting it and starts
 # the safe desktop, a native GTK card that never links WebKit.
 U=/usr/lib/systemd/user/pikko-shell.service
 grep -qx 'StartLimitBurst=3' "$U" || fail "pikko-shell.service: StartLimitBurst=3"
-grep -qx 'StartLimitIntervalSec=60' "$U" || fail "pikko-shell.service: StartLimitIntervalSec=60"
+grep -qx 'StartLimitIntervalSec=300' "$U" || fail "pikko-shell.service: StartLimitIntervalSec=300"
+grep -qx 'RestartMode=direct' "$U" || fail "pikko-shell.service: RestartMode=direct"
 grep -qx 'OnFailure=pikko-safe.service' "$U" || fail "pikko-shell.service: OnFailure=pikko-safe.service"
 S=/usr/lib/systemd/user/pikko-safe.service
 grep -qx 'ExecStart=/usr/libexec/pikko/pikko-safe' "$S" ||

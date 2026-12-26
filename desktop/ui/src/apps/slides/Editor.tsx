@@ -1,14 +1,11 @@
 // The editor: the slide sorter on the left, one slide's fields in the middle
 // and its speaker notes underneath. Only what the format has: five fixed
-// layouts and three themes. No free-form drawing and no animations.
+// layouts and three themes, both chosen in the bar. No free-form drawing and no animations.
 import { word } from "../office/words";
 import { SlideView } from "./SlideView";
 import {
   blankSlide,
   type Deck,
-  LAYOUT_LABEL,
-  LAYOUTS,
-  type Layout,
   MAX_SLIDES,
   paragraphsFrom,
   paragraphsText,
@@ -23,7 +20,6 @@ export interface EditorProps {
   /** Replaces the deck (one undo-worthy change); `select` is the slide to show after. */
   change: (deck: Deck, select?: number) => void;
   select: (i: number) => void;
-  addPicture: () => void;
 }
 
 const withSlide = (deck: Deck, i: number, slide: Slide): Deck => ({
@@ -31,7 +27,7 @@ const withSlide = (deck: Deck, i: number, slide: Slide): Deck => ({
   slides: deck.slides.map((s, j) => (j === i ? slide : s)),
 });
 
-export function Editor({ deck, index, change, select, addPicture }: EditorProps) {
+export function Editor({ deck, index, change, select }: EditorProps) {
   const slide = deck.slides[index];
   const count = deck.slides.length;
   const edit = (patch: Partial<Slide>) => {
@@ -110,19 +106,6 @@ export function Editor({ deck, index, change, select, addPicture }: EditorProps)
           </div>
           <div class="stage-fields">
             <label class="field">
-              Layout
-              <select
-                value={slide.layout}
-                onChange={(e) => edit({ layout: (e.currentTarget.value as Layout) })}
-              >
-                {LAYOUTS.map((l) => (
-                  <option key={l} value={l}>
-                    {LAYOUT_LABEL[l]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label class="field">
               Title
               <input type="text" value={runsText(slide.title)} onInput={(e) => edit({ title: titleFrom(e.currentTarget.value, slide.title) })} />
             </label>
@@ -137,13 +120,6 @@ export function Editor({ deck, index, change, select, addPicture }: EditorProps)
                 Right column (one point a line)
                 <textarea rows={5} value={paragraphsText(slide.right)} onInput={(e) => edit({ right: paragraphsFrom(e.currentTarget.value, slide.right) })} />
               </label>
-            )}
-            {slide.layout === "Picture" && (
-              <div class="field">
-                <button type="button" class="slides-key" onClick={addPicture}>
-                  {slide.image ? "Change picture" : "Add a picture"}
-                </button>
-              </div>
             )}
             <label class="field">
               Speaker notes (text only, never shown on the slide)

@@ -1,5 +1,6 @@
 /* Photos, in a 960 x 640 window, white (board: PvPhotos; startApp's look
-   "light", so the frame draws the page --page and the text --ink). The group
+   "light", so the frame draws the page --page and the text --ink). There is no
+   bar over the library: a heading, then the photos, as drawn. The group
    names (the months, or the places) are ink, the pictures sit in a grid with
    8px corners, second text is --quiet, keys sit on --soft-fill, a chosen
    group or key is on --chosen-fill (its second text turns ink: --quiet on it
@@ -56,14 +57,6 @@
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--hairline);
 }
-.ph-title {
-  font-family: var(--font-ui);
-  font-size: var(--fs-headline);
-  font-weight: var(--fw-semibold);
-  line-height: var(--lh-headline);
-  letter-spacing: var(--ls-headline);
-  margin-right: auto;
-}
 .ph-name {
   flex: 1;
   min-width: 0;
@@ -101,9 +94,30 @@
     background: CanvasText;
   }
 }
+/* By month or by place: quiet words over the groups, the one that is on in
+   ink on the chosen fill. */
 .ph-by {
   display: flex;
   gap: 0.25rem;
+  margin-block-end: 0.5rem;
+}
+.ph-by .ph-key {
+  flex: 1;
+  padding-inline: 0.5rem;
+  background: transparent;
+  color: var(--quiet);
+  white-space: nowrap;
+}
+.ph-by .ph-key:hover {
+  background: var(--row-hover);
+}
+.ph-by .ph-key[aria-checked="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+}
+.ph-groups .ph-device {
+  margin: auto 0 0;
+  padding: 0.75rem 0.5rem 0.25rem;
 }
 .ph-key {
   background: var(--soft-fill);
@@ -182,7 +196,7 @@
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  border-right: 1px solid var(--hairline);
+  border-inline-end: 1px solid var(--hairline);
 }
 .ph-group {
   display: flex;
@@ -250,11 +264,27 @@
   color: var(--quiet);
   pointer-events: none;
 }
-.ph-grid {
+.ph-library {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ph-heading {
+  flex: none;
+  margin: 0;
+  padding: 1.125rem 1.25rem 0.5rem;
+  font-family: var(--font-ui);
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+.ph-grid {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 0.5rem;
+  padding: 0.25rem 1.25rem 1.25rem;
 }
 .ph-sizer {
   position: relative;

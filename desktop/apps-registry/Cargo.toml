@@ -11,7 +11,9 @@ publish = false
 [dependencies]
 plutos-app = { path = "../../core/plutos-app" }
 pikko-monitor = { path = "../apps/monitor/backend", features = ["host"] }
+pikko-podcasts = { path = "../apps/podcasts/backend", features = ["host"] }
+pikko-recorder = { path = "../apps/recorder/backend", features = ["host"] }
 
 [features]
 # Test rig only, never packaged: each backend's test hooks, for the app host's.
-test-hooks = ["pikko-monitor/test-hooks"]
+test-hooks = ["pikko-monitor/test-hooks", "pikko-podcasts/test-hooks", "pikko-recorder/test-hooks"]

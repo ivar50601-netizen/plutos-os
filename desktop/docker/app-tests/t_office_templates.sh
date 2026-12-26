@@ -29,7 +29,17 @@ shell_start
 export PIKKO_TEMPLATES_DIR="$PWD/desktop/apps/office/data/templates"
 
 titled() { [ "$(app_title)" = "$1" ]; }
-on_button() { on_screen | grep -c -- "^\*[^:]*:New $1, from a template:" >/dev/null; }
+on_button() { on_screen | grep -c -- "^\*[^:]*:$1:" >/dev/null; }
+
+# Tab to the button called $1.
+tab_to() {
+  for _ in $(seq 1 30); do
+    on_button "$1" && return
+    rig_key Tab
+    sleep 0.3
+  done
+  on_button "$1" || fail_seen "no" "$1" "Tab reaches it"
+}
 
 # from_template WORDS NAME TEXT: starts Office in an empty home, and on its
 # Home page Tab to "New WORDS, from a template" and Return; a tab called NAME
@@ -46,14 +56,15 @@ from_template() {
   APP_PAGE="" app_start office
   rig_wait '[ "$(shell_json "[t[\"activated\"] for t in s[\"toplevels\"] if t[\"app_id\"] == \"org.pikkoos.Office\"]")" = "[True]" ]' 30 ||
     fail_seen "$(shell_json 's["toplevels"]')" "Office, activated" "Office has the keyboard"
-  rig_wait "shows 'New $words, from a template'" 60 || fail_seen "not shown" "$words" "Home offers it"
+  rig_wait "shows 'New letter, from a template'" 60 || fail_seen "not shown" "the letter" "Home is there"
+  # Three templates are in the first row; the others are under More templates.
+  if ! shows "New $words, from a template"; then
+    tab_to "More templates"
+    rig_key Return
+  fi
+  rig_wait "shows 'New $words, from a template'" 20 || fail_seen "not shown" "$words" "Home offers it"
   if [ "$name" = Letter ]; then rig_shot office-templates-home; fi
-  for _ in $(seq 1 30); do
-    on_button "$words" && break
-    rig_key Tab
-    sleep 0.3
-  done
-  on_button "$words" || fail_seen "no" "New $words, from a template" "Tab reaches it"
+  tab_to "New $words, from a template"
   rig_key Return
   rig_wait "shows '$text'" 60 || fail_seen "not shown" "$text" "the $words opens in its editor"
   on_screen | grep -c "^\**page tab:$name:" >/dev/null || fail_seen "no tab" "$name" "its tab has its name"

@@ -285,23 +285,12 @@ pub fn when_ready(f: impl FnOnce() + 'static) {
 /// What a window says, in one line, when the list couldn't be put on.
 pub const NOTICE: &str = "The tracker list couldn't be loaded; tracking prevention is still on.";
 
-/// A one-line notice for a window, shown once the list is known to have
-/// failed (hidden otherwise, and when there is simply no list).
-pub fn notice() -> gtk4::Label {
-    let label = gtk4::Label::new(Some(NOTICE));
-    label.set_xalign(0.0);
-    label.set_margin_start(12);
-    label.set_margin_end(12);
-    label.set_margin_top(4);
-    label.set_margin_bottom(4);
-    label.set_visible(false);
-    let weak = label.downgrade();
-    when_ready(move || {
-        if let Some(l) = weak.upgrade() {
-            l.set_visible(STATE.with(|s| s.borrow().failed));
-        }
-    });
-    label
+/// Whether the list couldn't be put on (false while it isn't known yet,
+/// and when there is simply no list). The chrome then shows [`NOTICE`] in
+/// one line at the window's top, as its own words, so the assistant reads
+/// it with the rest of the chrome (Task 45g).
+pub fn failed() -> bool {
+    STATE.with(|s| s.borrow().failed)
 }
 
 /// WebKit's tracking prevention (ITP) on `session`: the lasting session and

@@ -333,13 +333,7 @@ impl PapRights {
         if self.open {
             return Decision::Decided(Rights::ALL);
         }
-        if app_id.is_empty()
-            || self
-                .never_show
-                .bundle_ids
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(app_id))
-        {
+        if app_id.is_empty() || self.never_show.hides_app_id(app_id) {
             return Decision::Decided(Rights::NONE);
         }
         if let Some(r) = self.session.get(app_id) {
@@ -352,6 +346,19 @@ impl PapRights {
             return Decision::Decided(defaults_for(app_id, true));
         }
         Decision::Undecided
+    }
+
+    /// Whether `app_id` may be shown in a picture taken with no tree read
+    /// (no gate ran on that screen): decided with `see` and `see text`. A
+    /// browser isn't, with a gate (Task 44a): without a read, nobody knows
+    /// which site its page is.
+    pub fn may_show_unread(&self, app_id: &str) -> bool {
+        match self.decision(app_id) {
+            Decision::Decided(r) => {
+                r.contains(Rights::SEE | Rights::SEE_TEXT) && (self.open || !is_browser(app_id))
+            }
+            Decision::Undecided => false,
+        }
     }
 
     /// The person's answer for this session (a never-show app stays as it

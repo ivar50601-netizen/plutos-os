@@ -203,7 +203,13 @@ pub enum AppCall {
     /// refused a frame). The host forgets what it had from this page, and the
     /// reply is `{"on": bool}`: whether anyone observes the tree now. Every
     /// app may use the `Pap` calls but the hardware check and Convert.
-    PapOpen,
+    /// `token` is the page's own, made when it loaded and the same in each of
+    /// its `pap_open`s: 1 to 64 letters, digits, `-` and `_`. Every
+    /// `pap_invoke` comes with the token of the page it was sent to, so a page
+    /// that has just reloaded refuses one meant for the page before.
+    PapOpen {
+        token: String,
+    },
     /// PAP: this page's tree is gone (Office sends it, with the tab, when it
     /// closes a tab).
     PapClose,
@@ -504,6 +510,28 @@ pub enum AppCall {
         source: Source,
         id: String,
     },
+    /// Store: what to show first: the app of the day, the picks of the week and
+    /// the Snap Store's featured apps. Sources that can't be reached are said.
+    StoreToday,
+    /// Store: the most installed apps of one of Flathub's main categories
+    /// (`game`, `office`, …). Any other word is refused.
+    StoreCategory {
+        category: String,
+    },
+    /// Store: one app's own page: its description, release notes, version,
+    /// publisher and licence, as plain text, and how many pictures it has.
+    StorePage {
+        #[ts(type = "\"apt\" | \"snap\" | \"flatpak\"")]
+        source: Source,
+        id: String,
+    },
+    /// Store: that page's pictures, once they are on this computer
+    /// (`pikko://app/store/picture/…`).
+    StorePictures {
+        #[ts(type = "\"apt\" | \"snap\" | \"flatpak\"")]
+        source: Source,
+        id: String,
+    },
     /// Store: ask to install. The question is shown on the shell's dock, never
     /// in this window; the outcome comes back as a store event.
     StoreInstall {
@@ -780,6 +808,30 @@ pub enum AppCall {
         values: String,
         labels: Option<String>,
     },
+    /// Sheets: move or resize a chart: the cells it covers now (`chart` is its
+    /// `id` in the reply of `SheetsCharts`, `book` as in `SheetsApply`).
+    SheetsChartPlace {
+        book: u32,
+        sheet: u32,
+        chart: u32,
+        row: u32,
+        col: u32,
+        rows: u32,
+        cols: u32,
+    },
+    /// Sheets: take a chart off its sheet.
+    SheetsChartRemove {
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    },
+    /// Sheets: put back a chart that was taken off since the workbook was
+    /// opened, for undo and redo.
+    SheetsChartRestore {
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    },
     /// Slides: open the deck a host token names (launch argument, the open
     /// dialog or the Files hand-off, never a path). The body comes back at
     /// `pikko://app/slides/body/<token>` (at most 5 MiB), with the deck's
@@ -871,6 +923,13 @@ pub enum AppCall {
     /// `{ token, name, kind }` (`kind` is `doc`, `sheet`, `slides` or null for
     /// a file Office doesn't open), or `{ cancelled: true }`.
     OfficePickOpen,
+    /// Office Home: the small picture of a recent file (a token `OfficeRecent`
+    /// gave), as shapes and never as text. The reply is
+    /// `{ state: "shown", picture }`, or `{ state: "none", why }` with `why`
+    /// `big`, `gone`, `locked` or `broken` (see `pikko_office::preview`).
+    OfficePreview {
+        token: String,
+    },
     /// Office: how many tabs have unsaved changes. While it is above 0 the
     /// host asks the page before it closes the window (the `close_requested`
     /// event) instead of closing it.
@@ -1103,6 +1162,9 @@ pub enum AppCall {
     BrowserSuggest {
         text: String,
     },
+    /// Browser: what the new tab page shows (`BrowserStart`, from this
+    /// computer's history and bookmarks only).
+    BrowserStart,
     /// Browser: the search engine chosen at first run (an id of the list the
     /// `browser_first_run` event gave).
     BrowserFirstRun {
@@ -2266,7 +2328,7 @@ impl AppCall {
             | AppCall::AppRequestClose
             | AppCall::AppSaveState { .. }
             | AppCall::AppSetTab { .. } => AppNs::App,
-            AppCall::PapOpen
+            AppCall::PapOpen { .. }
             | AppCall::PapClose
             | AppCall::PapFrame { .. }
             | AppCall::PapResult { .. } => AppNs::Pap,
@@ -2339,6 +2401,10 @@ impl AppCall {
             AppCall::StoreRefresh
             | AppCall::StoreSearch { .. }
             | AppCall::StoreDetail { .. }
+            | AppCall::StoreToday
+            | AppCall::StoreCategory { .. }
+            | AppCall::StorePage { .. }
+            | AppCall::StorePictures { .. }
             | AppCall::StoreInstall { .. }
             | AppCall::StoreRemove { .. }
             | AppCall::StoreInstalled
@@ -2390,7 +2456,10 @@ impl AppCall {
             | AppCall::SheetsAsk { .. }
             | AppCall::SheetsApply { .. }
             | AppCall::SheetsCharts { .. }
-            | AppCall::SheetsChartAdd { .. } => AppNs::Sheets,
+            | AppCall::SheetsChartAdd { .. }
+            | AppCall::SheetsChartPlace { .. }
+            | AppCall::SheetsChartRemove { .. }
+            | AppCall::SheetsChartRestore { .. } => AppNs::Sheets,
             AppCall::SlidesOpen { .. }
             | AppCall::SlidesNew
             | AppCall::SlidesNewFromTemplate { .. }
@@ -2408,6 +2477,7 @@ impl AppCall {
             | AppCall::SlidesEndPresent => AppNs::Slides,
             AppCall::OfficeRecent
             | AppCall::OfficePickOpen
+            | AppCall::OfficePreview { .. }
             | AppCall::OfficeDirty { .. }
             | AppCall::OfficeTabClosed { .. } => AppNs::Office,
             AppCall::PhotosGroups { .. }
@@ -2465,6 +2535,7 @@ impl AppCall {
             | AppCall::BrowserOpenFirefox
             | AppCall::BrowserTab { .. }
             | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserStart
             | AppCall::BrowserFirstRun { .. }
             | AppCall::BrowserRestart
             | AppCall::BrowserResend { .. }

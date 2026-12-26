@@ -190,3 +190,170 @@ mod safe_mode {
         assert!(!load_policy(&path).0.is_safe_mode());
     }
 }
+
+mod action_names {
+    use async_trait::async_trait;
+    use pikko_agent::executor::Executor;
+    use pikko_agent::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
+    use pikko_agent::undo::FallbackUndo;
+    use pikko_agent::{Policy, PolicyError, Tier};
+    use serde_json::{Value, json};
+
+    fn refused(name: &str, suggestion: Option<&str>) -> String {
+        match suggestion {
+            Some(s) => format!(
+                "I don't know an action called \"{name}\", so I didn't save it. Did you mean \"{s}\"?"
+            ),
+            None => format!(
+                "I don't know an action called \"{name}\", so I didn't save it. \"pikko tiers\" lists the names I know."
+            ),
+        }
+    }
+
+    #[test]
+    fn a_misspelled_name_is_refused_with_the_closest_name() {
+        let mut p = Policy::defaults();
+        let err = p.set("dispaly.brightness", Tier::Off).unwrap_err();
+        assert!(matches!(err, PolicyError::Unknown { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            refused("dispaly.brightness", Some("display.brightness"))
+        );
+        assert_eq!(
+            p.set("files.delte", Tier::Off).unwrap_err().to_string(),
+            refused("files.delte", Some("files.delete"))
+        );
+        assert_eq!(
+            p.set("dispaly.*", Tier::Off).unwrap_err().to_string(),
+            refused("dispaly.*", Some("display.*"))
+        );
+        // Nothing was saved.
+        assert!(!p.to_toml().contains("dispaly"));
+        assert!(!p.to_toml().contains("delte"));
+    }
+
+    #[test]
+    fn a_name_like_nothing_known_is_refused_without_a_guess() {
+        let mut p = Policy::defaults();
+        for name in ["zzzz", "x.y", "*", "", ".*"] {
+            assert_eq!(
+                p.set(name, Tier::Off).unwrap_err().to_string(),
+                refused(name, None),
+                "{name}"
+            );
+        }
+        // A family named without its ".*" is a near miss, not a name.
+        for name in ["display", "display."] {
+            assert_eq!(
+                p.set(name, Tier::Off).unwrap_err().to_string(),
+                refused(name, Some("display.*")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_names_and_wildcards_keep_working() {
+        let mut p = Policy::defaults();
+        for name in [
+            "display.*",
+            "display.brightness",
+            "audio.volume",
+            "media.play",
+            "network.wifi.connect",
+            "network.wifi.*",
+            "network.*",
+            "storage.*",
+            "screen.*",
+            "files.find",
+            "clock.*",
+            "music.play_mix",
+        ] {
+            p.set(name, Tier::AsksFirst)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        assert_eq!(p.tier_for("display.brightness"), Tier::AsksFirst);
+    }
+
+    #[test]
+    fn a_user_only_name_still_says_it_can_never_change() {
+        let mut p = Policy::defaults();
+        assert!(matches!(
+            p.set("auth.password", Tier::Off),
+            Err(PolicyError::UserOnly(_))
+        ));
+    }
+
+    #[test]
+    fn an_old_file_with_an_unknown_name_still_loads() {
+        let text = "[tiers]\n\"dispaly.brightness\" = \"off\"\n\"audio.volume\" = \"off\"\n";
+        let mut p = Policy::from_toml(text).unwrap();
+        assert_eq!(p.tier_for("audio.volume"), Tier::Off);
+        // The saved entry is kept, shown, and can still be changed.
+        assert!(p.to_toml().contains("dispaly.brightness"));
+        assert!(p.listing().iter().any(|(n, _)| n == "dispaly.brightness"));
+        p.set("dispaly.brightness", Tier::AsksFirst).unwrap();
+    }
+
+    struct Named(&'static str, &'static str);
+
+    #[async_trait]
+    impl Tool for Named {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn action(&self) -> &'static str {
+            self.1
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        async fn plan(&self, _: &Value) -> Result<ActionPlan, ToolError> {
+            Err(ToolError::Failed("not used".into()))
+        }
+        async fn apply(&self, _: &ActionPlan, _: &Value) -> Result<Outcome, ToolError> {
+            Err(ToolError::Failed("not used".into()))
+        }
+    }
+
+    fn executor() -> Executor {
+        let mut reg = Registry::new();
+        reg.register(Box::new(Named(
+            "display.set_brightness",
+            "display.brightness",
+        )));
+        reg.register(Box::new(Named("notes.save", "notes.save")));
+        Executor::new(
+            Policy::defaults(),
+            reg,
+            Box::new(FallbackUndo::new("/tmp/pikko-tier-names".into())),
+        )
+    }
+
+    #[test]
+    fn set_tier_knows_the_registered_actions() {
+        let e = executor();
+        // A registered action outside the built-in list is accepted.
+        e.set_tier("notes.save", Tier::Off).unwrap();
+        assert_eq!(
+            e.set_tier("notes.svae", Tier::Off).unwrap_err().to_string(),
+            refused("notes.svae", Some("notes.save"))
+        );
+        // A slip inside a known family is caught when a real action is that close.
+        assert_eq!(
+            e.set_tier("display.brigthness", Tier::Off)
+                .unwrap_err()
+                .to_string(),
+            refused("display.brigthness", Some("display.brightness"))
+        );
+        assert_eq!(
+            e.set_tier("dispaly.brightness", Tier::Off)
+                .unwrap_err()
+                .to_string(),
+            refused("dispaly.brightness", Some("display.brightness"))
+        );
+        let saved = e.set_tier("display.brightness", Tier::Off).unwrap();
+        assert!(saved.contains("display.brightness"));
+        assert!(!saved.contains("brigthness"));
+    }
+}

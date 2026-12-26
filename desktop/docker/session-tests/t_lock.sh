@@ -174,9 +174,26 @@ lock_start
 lock_wait_covered
 rig_require_hotplug_locked
 rig_output_add HEADLESS-3 || rig_assert_eq "stayed" "plugged" "HEADLESS-3 plugs while locked"
-if ! rig_wait 'ink_on hot3 HEADLESS-3' 1; then
-  rig_assert_eq "$(rig_pixel hot3 5 5)" "$INK" "output_added_while_locked_is_covered_at_once"
-fi
+# Covered at once: every shot of the new output, from the first, is the lock's
+# ink or labwc's black (the compositor blanks an output that has no lock
+# surface yet), never anything else. The lock's own window then draws there:
+# within a second on an idle machine, later on a loaded one (seen once in 60
+# rounds with three rigs and two busy loops at once), hence the 10 s.
+covered_shot() { # NAME OUTPUT: a fresh shot; fails the test if it shows the session
+  local px
+  rig_shot_output "$1" "$2" || return 1
+  px="$(rig_pixel "$1" 5 5)"
+  case "$px" in
+    "$INK") return 0 ;;
+    "#000000") return 1 ;;
+    *) rig_assert_eq "$px" "ink or black" "output_added_while_locked_is_covered_at_once ($2 showed something else)" ;;
+  esac
+}
+deadline=$(($(rig_uptime) + 10))
+until covered_shot hot3 HEADLESS-3; do
+  [ "$(rig_uptime)" -lt "$deadline" ] || rig_assert_eq "$(rig_pixel hot3 5 5)" "$INK" "the lock window draws on an output added while locked"
+  sleep 0.1
+done
 for gone in HEADLESS-1 HEADLESS-3; do
   rig_output_remove "$gone" || rig_assert_eq "stayed" "removed" "$gone unplugs while locked"
   if ! rig_wait '[ "$(lock_atspi focused)" = yes ]' 2; then

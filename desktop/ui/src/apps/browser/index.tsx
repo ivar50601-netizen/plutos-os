@@ -13,6 +13,7 @@ import type { BrowserTools } from "../../gen/apps/BrowserTools";
 import type { BrowserUpdate } from "../../gen/apps/BrowserUpdate";
 import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
+import { startPap } from "@plutos/app/frame/pap";
 import { Chrome } from "./Chrome";
 import { tabLabel } from "./Tabs";
 import "./browser.css";
@@ -52,6 +53,7 @@ function Browser({ app }: { app: AppApi }) {
   const [resend, setResend] = useState<BrowserResendAsk | null>(null);
   const [saveOffer, setSaveOffer] = useState<string | null>(null);
   const [keyOffered, setKeyOffered] = useState(false);
+  const [listNotice, setListNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const stop = onHostEvent((e) => {
@@ -72,6 +74,9 @@ function Browser({ app }: { app: AppApi }) {
       } else if (ev.event === "browser_save_offer") {
         const d = ev.data as { site?: unknown } | null;
         setSaveOffer(d && typeof d.site === "string" ? d.site : null);
+      } else if (ev.event === "browser_filters") {
+        const d = ev.data as { notice?: unknown } | null;
+        setListNotice(d && typeof d.notice === "string" ? d.notice : null);
       } else if (ev.event === "browser_key") {
         const d = ev.data as { offered?: unknown } | null;
         setKeyOffered(d?.offered === true);
@@ -83,6 +88,13 @@ function Browser({ app }: { app: AppApi }) {
     );
     return stop;
   }, []);
+
+  // The chrome's own tree (Task 45g): only an ordinary window has one. A
+  // private window and a web app's never publish theirs.
+  const papOn = state !== null && !state.private && !state.web_app;
+  useEffect(() => {
+    if (papOn) startPap();
+  }, [papOn]);
 
   // The window title follows the front tab (the host names the window by
   // its site; this is the chrome's own name for it).
@@ -104,9 +116,12 @@ function Browser({ app }: { app: AppApi }) {
         onResendDone: () => setResend(null),
         saveOffer,
         keyOffered,
+        listNotice,
       }}
     />
   );
 }
 
-startApp((app) => <Browser app={app} />);
+// A private window is dark from its first frame; every other one is white.
+const privateWindow = new URLSearchParams(location.search).get("private") === "1";
+startApp((app) => <Browser app={app} />, { look: privateWindow ? "dark" : "light" });

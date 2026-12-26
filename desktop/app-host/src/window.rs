@@ -937,9 +937,9 @@ pub async fn shared_call(
         // PAP (F14): a page's tree, checked and encoded by its surface. An
         // Office tab's calls go to its own part of the window's tree, whatever
         // editor it is bound to.
-        AppCall::PapOpen => {
+        AppCall::PapOpen { token } => {
             let source = office::pap_source(tab);
-            match with_pap(env, win, |s| s.source_open(source)) {
+            match with_pap(env, win, |s| s.source_open(source, &token)) {
                 Ok(on) => Reply::ok(id, json!({ "on": on })),
                 Err(e) => Reply::err(id, e.words()),
             }

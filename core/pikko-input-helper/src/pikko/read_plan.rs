@@ -9,6 +9,13 @@
 //!   can't be reached, is unmatched: hidden whole.
 //! - A matched app whose root doesn't answer has no roots: its windows are
 //!   hidden whole too.
+//! - Of a matched app's top-level accessibility windows, only those drawn
+//!   as one of its readable compositor windows are walked
+//!   (`paired_roots`): paired by the object the compositor names, else by
+//!   frame, never by title alone. One process can draw a never-show window
+//!   beside ordinary ones (Plutos Browser's private and fill windows), and
+//!   the bus shows them all as one app; the never-show one is never walked,
+//!   whatever its title says.
 
 use std::time::Duration;
 
@@ -16,7 +23,7 @@ use pikko_agent::computer::{Element, ElementId, NeverShow};
 
 use super::atspi::{AtspiApp, AtspiRead, AtspiTree, NodeRef};
 use super::windows::{CompWindow, Match, match_windows};
-use crate::walk::{Tree, hidden_whole_app};
+use crate::walk::{Tree, close, hidden_whole_app};
 
 /// Most nodes the walker looks at in one read.
 pub const NODE_BUDGET: usize = 20_000;
@@ -127,4 +134,84 @@ pub fn plan<R: AtspiRead>(
     }
     out.on_screen = on_screen;
     out
+}
+
+/// The one root of `roots` that is the accessibility window drawn as `win`:
+/// a window or dialog whose screen frame is `win`'s within `FRAME_SLACK`.
+/// When the compositor says which object `win` is (GTK tells it, Task 41),
+/// that root and no other; else, if several fit, the one titled as `win`
+/// is. None if there is none or more than one.
+pub fn window_root<R: AtspiRead>(
+    tree: &mut AtspiTree<R>,
+    roots: &[NodeRef],
+    win: &CompWindow,
+) -> Option<NodeRef> {
+    let fits_win = |tree: &mut AtspiTree<R>, r: &NodeRef| {
+        tree.read(r).is_some_and(|(info, _)| {
+            matches!(info.role.as_str(), "AXWindow" | "AXSheet")
+                && info.frame.is_some_and(|f| close(&f, &win.rect))
+        })
+    };
+    if let Some(own) = tree.window_ref(win.id).cloned() {
+        return (roots.contains(&own) && fits_win(tree, &own)).then_some(own);
+    }
+    let mut fits: Vec<&NodeRef> = Vec::new();
+    for r in roots {
+        let Some((info, _)) = tree.read(r) else {
+            continue;
+        };
+        let window = matches!(info.role.as_str(), "AXWindow" | "AXSheet");
+        if window && info.frame.is_some_and(|f| close(&f, &win.rect)) {
+            fits.push(r);
+        }
+    }
+    if fits.len() > 1 {
+        fits.retain(|r| tree.cached(r).is_some_and(|raw| raw.name == win.title));
+    }
+    match fits.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => None,
+    }
+}
+
+/// The roots of an app (its top-level children, `roots`) that are walked:
+/// each the accessibility window of exactly one of `windows`, the app's
+/// readable compositor windows (`window_root`), with its index among
+/// `roots`, in their order. Left out: a root no readable window is drawn as
+/// (a never-show window of the same process, whatever its title); one two
+/// windows are both drawn as, since which is which can't be told; and one
+/// that is the accessibility window of any of `hidden`, the never-show
+/// windows of the same process, even if a readable window seems drawn as it
+/// too. A readable window left without a root has no read surface, so it is
+/// hidden whole.
+pub fn paired_roots<R: AtspiRead>(
+    tree: &mut AtspiTree<R>,
+    roots: &[NodeRef],
+    windows: &[&CompWindow],
+    hidden: &[&CompWindow],
+) -> Vec<(usize, NodeRef)> {
+    let found: Vec<NodeRef> = windows
+        .iter()
+        .filter_map(|w| window_root(tree, roots, w))
+        .collect();
+    let never: Vec<NodeRef> = hidden
+        .iter()
+        .filter_map(|w| window_root(tree, roots, w))
+        .collect();
+    roots
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| found.iter().filter(|f| f == r).count() == 1 && !never.contains(*r))
+        .map(|(i, r)| (i, r.clone()))
+        .collect()
+}
+
+impl ReadPlan {
+    /// The never-show windows on screen that process `pid` draws.
+    pub fn private_of(&self, pid: i32) -> Vec<&CompWindow> {
+        self.on_screen
+            .iter()
+            .filter(|w| w.pid == pid && self.private.contains(&w.id))
+            .collect()
+    }
 }

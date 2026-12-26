@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use pikko_ipc::{RunGrant, Tier};
 
-use crate::tools::files_write::PROTECTED;
+use crate::tools::files_write::{PROTECTED, RUNS_AT_SIGN_IN, sign_in_places};
 
 /// At most this many folders in one grant.
 pub const MAX_FOLDERS: usize = 8;
@@ -172,6 +172,15 @@ pub fn validate_grant(g: &RunGrant) -> Result<RunGrant, String> {
         if protected || top.starts_with(".config/pikko") || top.starts_with(".local/share/pikko") {
             return Err("That folder is one of the places I never touch.".into());
         }
+        if RUNS_AT_SIGN_IN
+            .iter()
+            .any(|p| top == *p || top.starts_with(&format!("{p}/")))
+        {
+            return Err(
+                "Things in that folder run by themselves when you sign in, so I always ask before changing them."
+                    .into(),
+            );
+        }
         if !folders.contains(f) {
             folders.push(f.clone());
         }
@@ -207,6 +216,9 @@ pub enum Place {
 pub struct ActiveGrant {
     roots: Vec<PathBuf>,
     protected: Vec<PathBuf>,
+    /// Places whose files run at sign-in: never inside the grant, so a
+    /// change there always asks.
+    sign_in: Vec<PathBuf>,
     home: PathBuf,
     apps: Vec<String>,
     expires_unix: Option<u64>,
@@ -246,6 +258,7 @@ impl ActiveGrant {
         ActiveGrant {
             roots,
             protected,
+            sign_in: sign_in_places(&home),
             home,
             apps: spec.apps.clone(),
             expires_unix: spec.expires_unix,
@@ -307,6 +320,9 @@ impl ActiveGrant {
             || SYSTEM_DIRS.iter().any(|d| real.starts_with(d))
         {
             return Place::Never;
+        }
+        if self.sign_in.iter().any(|x| real.starts_with(x)) {
+            return Place::Outside;
         }
         if self.roots.iter().any(|r| real.starts_with(r)) {
             Place::Inside

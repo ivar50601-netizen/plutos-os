@@ -15,16 +15,19 @@ import { appCall } from "@plutos/app/appbridge";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { type AppApi, startApp } from "@plutos/app";
 import { focusWhenHere } from "@plutos/app/frame/keyboard";
-import { OnlyOfficeButton } from "../office/OnlyOffice";
+import { BarIcon, BarKey, BarLine, BarPick, EditorBar } from "../office/EditorBar";
+import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, OPENING, refused, startPap, UndoTokens, useSettle } from "@plutos/app/frame/pap";
 import { word } from "../office/words";
 import { AskPanel, type AskResult } from "./Ask";
+import { ChartLayer, type GoTo } from "./ChartLayer";
 import { Charts } from "./Charts";
 import { FormulaBar } from "./FormulaBar";
 import { Grid, type View } from "./Grid";
 import { type CellInput, hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, UNREADABLE_NAME } from "./pap";
 import "./sheets.css";
-import { type BookInfo, type CellData, type ChartData, type Edit, keyOf, MAX_COLS, MAX_ROWS, type SheetInfo, words } from "./types";
+import { sameSpot, type Spot, spotOf } from "./spot";
+import { type BookInfo, type CellData, cellRef, type ChartData, type Edit, keyOf, MAX_COLS, MAX_ROWS, type SheetInfo, words } from "./types";
 
 export const AUTOSAVE_MS = 5000;
 /** Block sizes the page fetches (inside the host's 60 x 30 limit). */
@@ -50,11 +53,24 @@ const FORMATS: { value: SheetFormat; label: string }[] = [
   { value: "date", label: "Date" },
 ];
 
-interface Step {
+interface CellStep {
   sheet: number;
   /** What the cells held before: putting these back undoes the step. */
   back: { row: number; col: number; input: string }[];
+  /** What the step put in them: putting these in again redoes it. */
+  again: { row: number; col: number; input: string }[];
 }
+
+/** A chart added, moved, resized or taken off: where it was and where it went,
+ * null when it is not on the sheet. */
+interface ChartStep {
+  sheet: number;
+  chart: number;
+  back: Spot | null;
+  again: Spot | null;
+}
+
+type Step = CellStep | ChartStep;
 
 /** A change made for the agent, kept for `sheet.undo`: what it wrote, and
  * what puts it back. It is taken back only while every cell it wrote still
@@ -82,6 +98,14 @@ const ANOTHER_BOOK = "Another workbook is open in this window now, so I left it 
 const LOST_TO_RELOAD = "Something else changed this file, so its new version is open. What you typed just now wasn't kept.";
 /** A verb's answer to a call that went wrong. */
 const notDone = (e: unknown): VerbResult => ([ANOTHER_BOOK, OPENING].includes(words(e)) ? refused(words(e)) : failed(words(e)));
+
+/** What an export answers. */
+interface Made {
+  name: string;
+  /** It is a PDF, which has the cells only, and the workbook has charts. */
+  charts_left_out?: boolean;
+}
+const madeWords = (m: Made): string => `Made ${m.name} next to your workbook.${m.charts_left_out ? " The charts are not in it: a PDF has only the cells for now." : ""}`;
 
 const report = (what: string, e: unknown): void => console.log(`sheets: ${what} failed: ${words(e)}`);
 const two = (n: number): string => String(n).padStart(2, "0");
@@ -112,7 +136,9 @@ function Sheets({ app }: { app: AppApi }) {
   const [notice, setNotice] = useState<Notice>(null);
   const [panel, setPanel] = useState<"none" | "ask" | "charts">("none");
   const [ask, setAsk] = useState<AskResult>({ kind: "idle" });
-  const [charts, setCharts] = useState<ChartData[]>([]);
+  /** The charts of the sheet shown; null until the host has said. */
+  const [charts, setCharts] = useState<ChartData[] | null>(null);
+  const [goTo, setGoTo] = useState<GoTo | null>(null);
   const [recover, setRecover] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [autosaveOff, setAutosaveOff] = useState<string | null>(null);
@@ -126,9 +152,14 @@ function Sheets({ app }: { app: AppApi }) {
   /** The file changed from outside while this window holds unsaved edits (`ask`), or is gone. */
   const [outside, setOutside] = useState<"ask" | "gone" | null>(null);
 
+  /** `charts` as it is now, how many changes to them are on their way to the
+   * host, and which question about them was the last. */
+  const chartsNow = useRef({ list: null as ChartData[] | null, busy: 0, asked: 0 });
   const cells = useRef(new Map<string, CellData>());
   const fetched = useRef(new Set<string>());
   const undo = useRef<Step[]>([]);
+  /** The steps taken back, until something else is changed. */
+  const redo = useRef<Step[]>([]);
   const barRef = useRef<HTMLInputElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const view = useRef<View>({ row0: 0, rows: 0, col0: 0, cols: 0 });
@@ -163,9 +194,22 @@ function Sheets({ app }: { app: AppApi }) {
     setDraftAt(null);
   };
 
+  /** Keeps a step for Undo. */
+  const record = (step: Step) => {
+    undo.current.push(step);
+    if (undo.current.length > MAX_UNDO) undo.current.shift();
+    redo.current = [];
+  };
+  const forgetSteps = () => {
+    undo.current = [];
+    redo.current = [];
+  };
+
   const sheetInfo = info.sheets?.[sheet];
-  const totalRows = Math.min(MAX_ROWS, Math.max(sheetInfo?.rows ?? 0, 100) + 100);
-  const totalCols = Math.min(MAX_COLS, Math.max(sheetInfo?.cols ?? 0, 26) + 10);
+  // A chart may be past the last cell in use.
+  const spots = (charts ?? []).map(spotOf);
+  const totalRows = Math.min(MAX_ROWS, Math.max(sheetInfo?.rows ?? 0, 100, ...spots.map((s) => s.row + s.rows)) + 100);
+  const totalCols = Math.min(MAX_COLS, Math.max(sheetInfo?.cols ?? 0, 26, ...spots.map((s) => s.col + s.cols)) + 10);
   const here = cells.current.get(keyOf(sel.row, sel.col));
   const inputHere = here?.input ?? "";
 
@@ -218,13 +262,30 @@ function Sheets({ app }: { app: AppApi }) {
     }
   };
 
-  const refreshCharts = async (sh = cur.current.sheet) => {
+  const showCharts = (list: ChartData[] | null) => {
+    chartsNow.current.list = list;
+    setCharts(list);
+  };
+
+  /** Asks for the charts of the sheet shown. */
+  const refreshCharts = async () => {
+    const now = chartsNow.current;
+    // The last change on its way asks again when it is done.
+    if (now.busy > 0) return;
+    const mine = ++now.asked;
+    const { sheet: sh, book } = cur.current;
     try {
-      const r = (await appCall({ call: "sheets_charts", args: { sheet: sh } })) as { charts?: ChartData[] };
-      setCharts(r.charts ?? []);
+      const r = (await appCall({ call: "sheets_charts", args: { sheet: sh } })) as { charts?: ChartData[] } | null;
+      // An older answer, or one about a sheet that isn't shown any more, is dropped.
+      if (mine === now.asked && sh === cur.current.sheet && book === cur.current.book) showCharts(r?.charts ?? []);
     } catch (e) {
       report("sheets_charts", e);
     }
+  };
+
+  /** The cells changed: so may the numbers the charts are drawn from. */
+  const cellsChanged = () => {
+    if (chartsNow.current.list?.length !== 0) void refreshCharts();
   };
 
   /** Runs `open` with the workbook shown locked: it goes once another is open,
@@ -251,7 +312,7 @@ function Sheets({ app }: { app: AppApi }) {
     }
     cells.current = new Map();
     fetched.current = new Set();
-    undo.current = [];
+    forgetSteps();
     // Another workbook: the agent's changes to the last one can't be taken back here.
     tokens.clear();
     cur.current.changes++;
@@ -269,7 +330,8 @@ function Sheets({ app }: { app: AppApi }) {
     setDirty(r.dirty === true);
     setHasFile(r.saved === true);
     setAsk({ kind: "idle" });
-    setCharts([]);
+    showCharts(null);
+    setGoTo(null);
     setAutosaveOff(null);
     setDraftAt(null);
     setNotice(r.notice ? { text: r.notice, bad: false } : null);
@@ -278,7 +340,7 @@ function Sheets({ app }: { app: AppApi }) {
     // Fetch what is in view in the new workbook.
     view.current = { ...view.current };
     void fetchBlocks(view.current);
-    if (panel === "charts") void refreshCharts(0);
+    void refreshCharts();
     focusWhenHere(gridRef.current);
     return true;
   };
@@ -321,13 +383,12 @@ function Sheets({ app }: { app: AppApi }) {
         return false;
       }
       put(r.cells ?? []);
-      undo.current.push({ sheet: sh, back: [{ row, col, input: before }] });
-      if (undo.current.length > MAX_UNDO) undo.current.shift();
+      record({ sheet: sh, back: [{ row, col, input: before }], again: [{ row, col, input: text }] });
       setDraft(null);
       setMessage(null);
       markChanged();
       void refreshInfo();
-      if (panel === "charts") void refreshCharts(sh);
+      cellsChanged();
       return true;
     } catch (e) {
       report("sheets_set_cell", e);
@@ -385,24 +446,110 @@ function Sheets({ app }: { app: AppApi }) {
     gridRef.current?.focus();
   };
 
-  const undoStep = async () => {
+  /** Takes the last step of `from` back, or puts it in again, and keeps it in `to` for the way back. */
+  const step = async (from: { current: Step[] }, to: { current: Step[] }, what: "back" | "again") => {
     if (cur.current.draft !== null || cur.current.opening > 0) return;
-    const step = undo.current.pop();
-    if (!step) return;
+    const one = from.current.pop();
+    if (!one) return;
+    if ("chart" in one) {
+      to.current.push(one);
+      await sendChart(one, what);
+      return;
+    }
     const { book } = cur.current;
     try {
       await track(writing, async () => {
-        const r = (await appCall({ call: "sheets_apply", args: { book, sheet: step.sheet, edits: step.back } })) as { cells?: CellData[] };
+        const r = (await appCall({ call: "sheets_apply", args: { book, sheet: one.sheet, edits: one[what] } })) as { cells?: CellData[] };
         // Another workbook is shown by now: these cells aren't its.
         if (cur.current.book !== book) return;
+        to.current.push(one);
         put(r.cells ?? []);
         markChanged();
         void refreshInfo();
+        cellsChanged();
       });
     } catch (e) {
       report("sheets_apply", e);
       setNotice({ text: words(e), bad: true });
     }
+  };
+
+  // ---- charts on the grid --------------------------------------------------------------
+
+  /** Puts a chart where `one` says it was (`back`) or went (`again`). The page
+   * shows it at once; if the host can't, the step is forgotten and the charts
+   * are shown as the host has them. */
+  const sendChart = async (one: ChartStep, what: "back" | "again") => {
+    const { sheet: sh, chart } = one;
+    const { book } = cur.current;
+    const now = chartsNow.current;
+    const spot = one[what];
+    const here = one[what === "back" ? "again" : "back"] !== null;
+    // Its card goes: the keyboard goes back to the cells.
+    if (spot === null && document.activeElement?.closest(`[data-chart="${chart}"]`)) gridRef.current?.focus();
+    if (now.list && spot === null) showCharts(now.list.filter((c) => c.id !== chart));
+    else if (now.list && spot) {
+      showCharts(now.list.map((c): ChartData => (c.id === chart ? { ...c, anchor: [spot.row, spot.col], size: [spot.rows, spot.cols] } : c)));
+    }
+    now.busy++;
+    // An answer on its way was given before this change.
+    now.asked++;
+    try {
+      await track(writing, async () => {
+        const args = { book, sheet: sh, chart };
+        if (spot === null) await appCall({ call: "sheets_chart_remove", args });
+        else if (here) await appCall({ call: "sheets_chart_place", args: { ...args, ...spot } });
+        else await appCall({ call: "sheets_chart_restore", args });
+        if (cur.current.book === book) markChanged();
+      });
+    } catch (e) {
+      report("a chart", e);
+      if (cur.current.book === book) {
+        undo.current = undo.current.filter((s) => s !== one);
+        redo.current = redo.current.filter((s) => s !== one);
+        setNotice({ text: words(e), bad: true });
+      }
+    } finally {
+      now.busy--;
+      void refreshCharts();
+    }
+  };
+
+  const chartNow = (id: number) => chartsNow.current.list?.find((c) => c.id === id);
+
+  const placeChart = (id: number, spot: Spot) => {
+    const c = chartNow(id);
+    if (!c || cur.current.opening > 0 || sameSpot(spotOf(c), spot)) return;
+    const one: ChartStep = { sheet: cur.current.sheet, chart: id, back: spotOf(c), again: spot };
+    record(one);
+    void sendChart(one, "again");
+  };
+
+  const removeChart = (id: number) => {
+    const c = chartNow(id);
+    if (!c || cur.current.opening > 0) return;
+    const one: ChartStep = { sheet: cur.current.sheet, chart: id, back: spotOf(c), again: null };
+    record(one);
+    void sendChart(one, "again");
+    setNotice({ text: "Chart deleted. Press Ctrl+Z to bring it back.", bad: false });
+  };
+
+  const undoStep = () => step(undo, redo, "back");
+  const redoStep = () => step(redo, undo, "again");
+
+  /** Starts a sum of the numbers above the cell, else of those before it; Enter keeps it. */
+  const sumHere = () => {
+    const { row, col } = cur.current;
+    if (cur.current.draft !== null || cur.current.opening > 0) return;
+    const number = (r: number, c: number) => cells.current.get(keyOf(r, c))?.kind === "num";
+    let top = row;
+    while (top > 0 && number(top - 1, col)) top--;
+    let left = col;
+    while (left > 0 && number(row, left - 1)) left--;
+    const from = top < row ? cellRef(top, col) : cellRef(row, left);
+    const to = top < row ? cellRef(row - 1, col) : cellRef(row, col - 1);
+    // Nothing to add up beside it: the person names the cells.
+    startTyping(top < row || left < col ? `=SUM(${from === to ? from : `${from}:${to}`})` : "=SUM(");
   };
 
   const setFormat = async (fmt: SheetFormat) => {
@@ -426,14 +573,16 @@ function Sheets({ app }: { app: AppApi }) {
     if (i === cur.current.sheet || !(await commit()) || cur.current.opening > 0) return;
     cells.current = new Map();
     fetched.current = new Set();
-    undo.current = [];
+    forgetSteps();
     cur.current.changes++;
     cur.current.sheet = i;
     setSheet(i);
     setSel({ row: 0, col: 0 });
     bump();
     void fetchBlocks(view.current);
-    if (panel === "charts") void refreshCharts(i);
+    showCharts(null);
+    setGoTo(null);
+    void refreshCharts();
   };
 
   // ---- unsaved changes, save, open, new --------------------------------------------
@@ -541,8 +690,8 @@ function Sheets({ app }: { app: AppApi }) {
     }
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { book, format } })) as { name: string };
-      setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
+      const r = (await appCall({ call: "sheets_export", args: { book, format } })) as Made;
+      setNotice({ text: madeWords(r), bad: false });
     } catch (e) {
       report("sheets_export", e);
       setNotice({ text: words(e), bad: true });
@@ -624,13 +773,12 @@ function Sheets({ app }: { app: AppApi }) {
       // Another workbook is shown by now: these cells aren't its.
       if (cur.current.book !== book) return cells;
       put(cells);
-      if (history) {
-        undo.current.push({ sheet: sh, back });
-        if (undo.current.length > MAX_UNDO) undo.current.shift();
-      }
+      if (history) record({ sheet: sh, back, again: edits.map(({ row, col, input }) => ({ row, col, input })) });
+      // Taken back for the agent: what was undone before it may not fit any more.
+      else redo.current = [];
       markChanged();
       void refreshInfo();
-      if (panel === "charts") void refreshCharts(sh);
+      cellsChanged();
       return cells;
     });
     // One that opens over it meanwhile (a reload, "Use the other version") decides whether it is done.
@@ -658,9 +806,8 @@ function Sheets({ app }: { app: AppApi }) {
       // What a row insert made of cell edits can't move: refused, never half done.
       if (cells.some((c) => hasRowRange(c.input))) return refused("A formula in this sheet uses whole rows (like 5:7), so I can't insert rows safely yet.");
       if (cells.some((c) => sheetNamesIn(c.input) === null)) return refused(UNREADABLE_NAME);
-      // A chart's ranges stay where they are. The module sends a chart's
-      // numbers, not its ranges, so a chart on any sheet (which may plot
-      // this one) is refused.
+      // A chart's ranges stay where they are, so a chart on any sheet (which
+      // may plot this one) is refused.
       for (let i = 0; i < sheets.length; i++) {
         const charts = ((await appCall({ call: "sheets_charts", args: { sheet: i } })) as { charts?: unknown[] }).charts ?? [];
         if (charts.length === 0) continue;
@@ -737,8 +884,8 @@ function Sheets({ app }: { app: AppApi }) {
     if (cur.current.dirty && !(await save(false))) return failed("The workbook couldn't be saved, so it wasn't exported.");
     setBusy(true);
     try {
-      const r = (await appCall({ call: "sheets_export", args: { book, format: "pdf" } })) as { name: string };
-      setNotice({ text: `Made ${r.name} next to your workbook.`, bad: false });
+      const r = (await appCall({ call: "sheets_export", args: { book, format: "pdf" } })) as Made;
+      setNotice({ text: madeWords(r), bad: false });
       return done();
     } catch (e) {
       report("sheets_export", e);
@@ -944,11 +1091,14 @@ function Sheets({ app }: { app: AppApi }) {
         // Another workbook is shown by now: neither these cells nor the step back are its.
         if (cur.current.book !== book) return;
         put(r.cells ?? []);
-        undo.current.push({ sheet: sh, back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })) });
-        if (undo.current.length > MAX_UNDO) undo.current.shift();
+        record({
+          sheet: sh,
+          back: edits.map((e) => ({ row: e.row, col: e.col, input: e.before })),
+          again: edits.map((e) => ({ row: e.row, col: e.col, input: e.input })),
+        });
         markChanged();
         void refreshInfo();
-        if (panel === "charts") void refreshCharts(sh);
+        cellsChanged();
         setAsk({ kind: "idle" });
         setNotice({ text: "Applied. Press Ctrl+Z to undo it in one step.", bad: false });
       });
@@ -966,11 +1116,18 @@ function Sheets({ app }: { app: AppApi }) {
         const r = (await appCall({
           call: "sheets_chart_add",
           args: { book, sheet: sh, kind, title, values, labels: labels === "" ? null : labels },
-        })) as { charts?: ChartData[] };
+        })) as { charts?: ChartData[]; added?: number };
         // Another workbook is shown by now: the chart isn't its.
         if (cur.current.book !== book) return;
-        if (cur.current.sheet === sh) setCharts(r.charts ?? []);
         markChanged();
+        if (cur.current.sheet !== sh) return;
+        chartsNow.current.asked++;
+        showCharts(r.charts ?? []);
+        const made = r.charts?.find((c) => c.id === r.added);
+        if (!made) return;
+        record({ sheet: sh, chart: made.id, back: null, again: spotOf(made) });
+        // It may be out of sight, under the cells.
+        setGoTo({ id: made.id, choose: false });
       });
       return null;
     } catch (e) {
@@ -1064,79 +1221,68 @@ function Sheets({ app }: { app: AppApi }) {
     // The handlers read the latest state through refs.
   }, []);
 
+  const onlyOffice = useOnlyOffice({
+    run: (step) => appCall({ call: "sheets_edit_in_only_office", args: { step } }),
+    beforeOpen: async () => {
+      // The copy is made from the saved file, so save first.
+      if (cur.current.dirty || !cur.current.hasFile) return save(false);
+      return true;
+    },
+    disabled: busy,
+    onNotice: (text, bad) => setNotice({ text, bad }),
+    words,
+  });
+
   // ---- drawing -------------------------------------------------------------------------
 
   const status = opening ? "Opening…" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New workbook";
   const sheets = info.sheets ?? [];
+  const typing = draft !== null || opening;
 
   return (
     <div class="sheets">
-      <div class="filebar" role="toolbar" aria-label="Workbook">
-        <h1 class="book-name" title={name}>
-          {name}
-        </h1>
-        <button type="button" class="quiet" onClick={() => void newBook()}>
-          New
-        </button>
-        <button type="button" class="quiet" onClick={() => void openDialog()}>
-          Open
-        </button>
-        <button type="button" class="primary" data-pap-key="save" aria-disabled={busy ? "true" : undefined} onClick={() => void save(false)}>
-          {word("save")}
-        </button>
-        <button type="button" class="quiet" aria-disabled={busy ? "true" : undefined} onClick={() => void save(true)}>
-          Save as
-        </button>
-        <button type="button" class="quiet" data-pap-key="export" aria-disabled={busy ? "true" : undefined} onClick={() => void exportAs("xlsx")}>
-          {word("exportExcel")}
-        </button>
-        <button type="button" class="quiet" data-pap-key="export.pdf" aria-disabled={busy ? "true" : undefined} onClick={() => void exportAs("pdf")}>
-          {word("exportPdf")}
-        </button>
-        <OnlyOfficeButton
-          run={(step) => appCall({ call: "sheets_edit_in_only_office", args: { step } })}
-          beforeOpen={async () => {
-            // The copy is made from the saved file, so save first.
-            if (cur.current.dirty || !cur.current.hasFile) {
-              if (!(await save(false))) return false;
-            }
-            return true;
+      <EditorBar
+        label="Workbook"
+        name={name}
+        exports={[
+          { label: word("exportExcel"), papKey: "export", run: () => void exportAs("xlsx") },
+          { label: word("exportPdf"), papKey: "export.pdf", run: () => void exportAs("pdf") },
+        ]}
+        ask={{ on: panel === "ask", toggle: () => setPanel(panel === "ask" ? "none" : "ask") }}
+        more={[
+          { label: "New", run: () => void newBook() },
+          { label: "Open", run: () => void openDialog() },
+          ...(busy ? [] : [{ label: "Save as", run: () => void save(true) }]),
+          ...onlyOffice.items,
+          { label: "Close", separatorBefore: true, run: () => void closeWindow() },
+        ]}
+        onSave={() => void save(false)}
+        off={busy}
+        onLeave={() => gridRef.current?.focus()}
+      >
+        <BarKey label={word("undo")} papKey="undo" off={typing || undo.current.length === 0} onPress={() => void undoStep()}>
+          <BarIcon name="undo" />
+        </BarKey>
+        <BarKey label={word("redo")} papKey="redo" off={typing || redo.current.length === 0} onPress={() => void redoStep()}>
+          <BarIcon name="redo" />
+        </BarKey>
+        <BarLine />
+        <BarPick label="Number format" value={here?.fmt ?? "general"} options={FORMATS} disabled={opening} onPick={(v) => void setFormat(v as SheetFormat)} />
+        <BarLine />
+        <BarKey label="Sum" off={typing} onPress={sumHere}>
+          <BarIcon name="sum" />
+        </BarKey>
+        <BarKey
+          label="Charts"
+          on={panel === "charts"}
+          onPress={() => {
+            setPanel(panel === "charts" ? "none" : "charts");
           }}
-          buttonClass="quiet"
-          disabled={busy}
-          onNotice={(text, bad) => setNotice({ text, bad })}
-          words={words}
-        />
-        <label class="fmt">
-          <span class="hint">Format</span>
-          <select
-            aria-label="Number format"
-            value={here?.fmt ?? "general"}
-            disabled={opening}
-            onChange={(e) => void setFormat((e.target as HTMLSelectElement).value as SheetFormat)}
-          >
-            {FORMATS.map((f) => (
-              <option key={f.value} value={f.value}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span class="spacer" />
-        <button type="button" class="quiet" aria-pressed={panel === "charts"} onClick={() => {
-          const next = panel === "charts" ? "none" : "charts";
-          setPanel(next);
-          if (next === "charts") void refreshCharts();
-        }}>
-          Charts
-        </button>
-        <button type="button" class="quiet ask-button" aria-pressed={panel === "ask"} onClick={() => setPanel(panel === "ask" ? "none" : "ask")}>
-          Ask the assistant
-        </button>
-        <button type="button" class="quiet" onClick={() => void closeWindow()}>
-          Close
-        </button>
-      </div>
+        >
+          <BarIcon name="chart" />
+        </BarKey>
+      </EditorBar>
+      {onlyOffice.question}
 
       <FormulaBar
         row={sel.row}
@@ -1217,6 +1363,24 @@ function Sheets({ app }: { app: AppApi }) {
           onEdit={startEdit}
           onView={onView}
           onUndo={() => void undoStep()}
+          onRedo={() => void redoStep()}
+          over={(view) => (
+            <ChartLayer
+              charts={charts ?? []}
+              view={view}
+              locked={opening}
+              goTo={goTo}
+              totalRows={totalRows}
+              totalCols={totalCols}
+              gridRef={gridRef}
+              onPlace={placeChart}
+              onRemove={removeChart}
+              onChoose={() => void commit()}
+              onUndo={() => void undoStep()}
+              onRedo={() => void redoStep()}
+              onLeave={() => gridRef.current?.focus()}
+            />
+          )}
         />
         {panel === "ask" && (
           <AskPanel
@@ -1232,8 +1396,9 @@ function Sheets({ app }: { app: AppApi }) {
         )}
         {panel === "charts" && (
           <Charts
-            charts={charts}
+            charts={charts ?? []}
             onAdd={addChart}
+            onShow={(id) => setGoTo({ id, choose: true })}
             onClose={() => {
               setPanel("none");
               gridRef.current?.focus();
@@ -1252,11 +1417,13 @@ function Sheets({ app }: { app: AppApi }) {
         </div>
       )}
 
-      <div class="footer" role="status" aria-live="polite">
-        <span class="state">{status}</span>
-        {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
-        {autosaveOff && <span class="autosave-off">{autosaveOff}</span>}
-        {notice && !notice.bad && <span>{notice.text}</span>}
+      <div class="edfoot">
+        <div class="edfoot-status" role="status" aria-live="polite">
+          <span class="state">{status}</span>
+          {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
+          {autosaveOff && <span class="autosave-off">{autosaveOff}</span>}
+          {notice && !notice.bad && <span>{notice.text}</span>}
+        </div>
       </div>
 
       {confirm && (

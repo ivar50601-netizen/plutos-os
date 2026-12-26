@@ -23,6 +23,19 @@ const NOTES: MockNote[] = [
 const note = (page: Page) => page.getByRole("textbox", { name: "Note" });
 const footer = (page: Page) => page.getByRole("status", { name: "Save state" });
 const open = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title}`) }).click();
+const actions = (page: Page) => page.getByRole("button", { name: "Note actions" });
+/** Presses `name` in the note's menu. */
+async function act(page: Page, name: string) {
+  await actions(page).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+/** What the note's menu offers now. */
+async function offered(page: Page): Promise<string[]> {
+  await actions(page).click();
+  const names = await page.getByRole("menu", { name: "Note actions" }).getByRole("menuitem").allTextContents();
+  await page.keyboard.press("Escape");
+  return names;
+}
 
 async function serious(page: Page) {
   const r = await new AxeBuilder({ page }).analyze();
@@ -78,14 +91,14 @@ test("leaving the field commits at once", async ({ page }) => {
   await open(page, "Trip plan");
   await note(page).press("Control+End");
   await page.keyboard.type("!");
-  await page.getByRole("button", { name: "Pin note" }).click();
+  await act(page, "Pin note");
   const saves = (await appCalls(page)).filter((c) => c.call === "notes_save");
   expect(saves.at(-1)).toEqual({
     call: "notes_save",
     args: { id: TRIP, body: "Trip plan\nBook the train to Coimbatore!", pinned: true },
   });
   await expect(footer(page)).toHaveText(/^Saved on this device/);
-  await expect(page.getByRole("button", { name: "Unpin note" })).toBeVisible();
+  expect(await offered(page)).toEqual(["Unpin note", "Summarise", "Delete note"]);
 });
 
 test("checkbox click sends notes_toggle_item", async ({ page }) => {
@@ -103,7 +116,7 @@ test("checkbox click sends notes_toggle_item", async ({ page }) => {
   await eggs.click();
   await expect(eggs).not.toBeChecked();
   // The note's own text has the change.
-  await page.getByRole("button", { name: "Edit text" }).click();
+  await act(page, "Edit text");
   await expect(note(page)).toHaveValue("Shopping list\n- [x] Milk\n- [ ] Eggs\n- [ ] Bread");
 });
 
@@ -116,19 +129,20 @@ test("a note with ticks is shown as drawn, and Edit text opens its text", async 
   await expect(sheet).not.toContainText("[ ]");
   await expect(note(page)).toHaveCount(0);
   // Edit text: the note's own text, with the person in it; Done goes back.
-  await page.getByRole("button", { name: "Edit text" }).click();
+  await act(page, "Edit text");
   await expect(note(page)).toBeFocused();
   await expect(note(page)).toHaveValue("Shopping list\n- [ ] Milk\n- [x] Eggs\n- [ ] Bread");
   await note(page).press("Control+End");
   await page.keyboard.type("\n- [ ] Butter");
   await page.getByRole("button", { name: "Done" }).click();
+  await expect(actions(page)).toBeFocused();
   await expect(page.getByRole("checkbox", { name: "Butter" })).not.toBeChecked();
   const saves = (await appCalls(page)).filter((c) => c.call === "notes_save");
   expect(saves.at(-1)?.args).toMatchObject({ id: SHOP, body: "Shopping list\n- [ ] Milk\n- [x] Eggs\n- [ ] Bread\n- [ ] Butter" });
-  // A note without ticks is its text, as before, with no Edit text button.
+  // A note without ticks is its text, as before, with no Edit text in its menu.
   await open(page, "Trip plan");
   await expect(note(page)).toHaveValue(/^Trip plan/);
-  await expect(page.getByRole("button", { name: "Edit text" })).toHaveCount(0);
+  expect(await offered(page)).not.toContain("Edit text");
   expect(await serious(page)).toEqual([]);
 });
 
@@ -138,7 +152,7 @@ test("summary shows where tag", async ({ page }) => {
   // Nothing is sent until the person presses Summarise.
   await page.waitForTimeout(300);
   expect((await appCalls(page)).filter((c) => c.call === "notes_summarise")).toEqual([]);
-  await page.getByRole("button", { name: "Summarise" }).click();
+  await act(page, "Summarise");
   const summary = page.getByRole("region", { name: "Summary" });
   await expect(summary).toContainText("Milk, eggs and bread.");
   await expect(summary.getByText("on this device")).toBeVisible();
@@ -148,7 +162,7 @@ test("summary shows where tag", async ({ page }) => {
   await page.evaluate(() => {
     window.__mockApp!.summary = { kind: "done", message: "Pretend cloud words.", place: "cloud" };
   });
-  await page.getByRole("button", { name: "Summarise" }).click();
+  await act(page, "Summarise");
   await expect(summary).toContainText("Pretend cloud words.");
   await expect(summary.getByText("Sent to the cloud")).toBeVisible();
   // Another note starts without a summary of the last.
@@ -163,7 +177,7 @@ test("needs approval reply shows the stopped message and sends decline", async (
     window.__mockApp!.summary = { kind: "stopped", message };
   }, stopped);
   await open(page, "Shopping list");
-  await page.getByRole("button", { name: "Summarise" }).click();
+  await act(page, "Summarise");
   await expect(page.getByRole("region", { name: "Summary" })).toContainText(stopped);
   // The decline of the approval is the host's, to agentd (tested in the app
   // host and the rig); the page never approves or declines anything itself,
@@ -174,7 +188,7 @@ test("needs approval reply shows the stopped message and sends decline", async (
   await page.evaluate(() => {
     window.__mockApp!.summary = { kind: "down", message: "Plutos's assistant isn't running." };
   });
-  await page.getByRole("button", { name: "Summarise" }).click();
+  await act(page, "Summarise");
   await expect(page.getByRole("region", { name: "Summary" })).toContainText("Plutos's assistant isn't running.");
 });
 
@@ -193,7 +207,7 @@ test("markup in a note stays text", async ({ page }) => {
   await page.evaluate(() => {
     window.__mockApp!.summary = { kind: "done", message: "<img src=http://x/z> done", place: null };
   });
-  await page.getByRole("button", { name: "Summarise" }).click();
+  await act(page, "Summarise");
   await expect(page.getByRole("region", { name: "Summary" })).toContainText("<img src=http://x/z> done");
   expect(await page.locator("img[src*='x/']").count()).toBe(0);
   expect(requests.filter((u) => u.includes("x/z"))).toEqual([]);
@@ -203,7 +217,7 @@ test("delete offers undo for 10 seconds", async ({ page }) => {
   await mountApp(page, "notes", { notes: NOTES });
   await page.clock.install();
   await open(page, "Trip plan");
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await act(page, "Delete note");
   const toast = page.getByRole("status", { name: "Deleted" });
   await expect(toast).toContainText("Note deleted");
   await expect(page.getByRole("button", { name: /^Trip plan/ })).toHaveCount(0);
@@ -217,7 +231,7 @@ test("delete offers undo for 10 seconds", async ({ page }) => {
   await expect(page.getByRole("status", { name: "Deleted" })).toHaveCount(0);
   // ... and an Undo in time brings the note back.
   await open(page, "Shopping list");
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await act(page, "Delete note");
   await page.getByRole("button", { name: "Undo" }).click();
   expect((await appCalls(page)).filter((c) => c.call === "notes_restore")).toEqual([
     { call: "notes_restore", args: { id: SHOP } },
@@ -286,7 +300,8 @@ test("Notes is a white window: the chosen note on the chosen fill, dates quiet, 
       title: [css(".sheet-title").fontSize, css(".sheet-title").fontWeight],
       noteText: css(".sheet").color,
       tick: [css(".tick.done .box").backgroundColor, css(".tick.done .box").borderRadius, css(".tick:not(.done) .box").borderTopColor],
-      done: [css(".tick.done").color, css(".tick.done").textDecorationLine],
+      done: [css(".tick.done").color, css(".tick.done > span[dir]").textDecorationLine],
+      open: css(".tick:not(.done) > span[dir]").textDecorationLine,
       newNote: [css(".primary").backgroundColor, css(".primary").color],
     };
   });
@@ -299,23 +314,44 @@ test("Notes is a white window: the chosen note on the chosen fill, dates quiet, 
     title: ["17px", "600"],
     noteText: "rgb(18, 21, 28)",
     tick: ["rgb(31, 79, 196)", "5px", "rgb(102, 109, 124)"],
-    done: ["rgb(102, 109, 124)", "none"],
+    done: ["rgb(102, 109, 124)", "line-through"],
+    open: "none",
     newNote: ["rgb(31, 79, 196)", "rgb(255, 255, 255)"],
   });
 });
 
-test("notes golden", async ({ page }) => {
+test("the note's menu works by the keyboard, and gives the button back", async ({ page }) => {
   await mountApp(page, "notes", { notes: NOTES });
   await open(page, "Shopping list");
-  await expect(page.getByRole("checkbox", { name: "Milk" })).toBeVisible();
-  await page.getByRole("button", { name: "Summarise" }).click();
-  await expect(page.getByRole("region", { name: "Summary" })).toContainText("Milk, eggs and bread.");
-  // The saved time depends on the clock and zone of the run: pin it.
-  await page.evaluate(() => {
-    for (const el of document.querySelectorAll("[data-time]")) el.textContent = "10:30";
+  await actions(page).press("Enter");
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  await expect(item("Edit text")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item("Unpin note")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(actions(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  expect((await appCalls(page)).filter((c) => c.call === "notes_save").at(-1)?.args).toMatchObject({ id: SHOP, pinned: false });
+  await expect(actions(page)).toBeFocused();
+});
+
+test.describe("on the day of the drawing", () => {
+  test.use({ timezoneId: "UTC" });
+  test("notes golden", async ({ page }) => {
+    await page.clock.setFixedTime((T0 + 600) * 1000);
+    const DAY = 86_400;
+    await mountApp(page, "notes", { notes: NOTES.map((n, i) => ({ ...n, updated: T0 - [0, DAY, 4 * DAY][i]! })) });
+    await expect(page.locator(".row [data-time]")).toHaveText(["10:30", "Yesterday", "Monday"]);
+    await open(page, "Shopping list");
+    await expect(page.getByRole("checkbox", { name: "Milk" })).toBeVisible();
+    await act(page, "Summarise");
+    await expect(page.getByRole("region", { name: "Summary" })).toContainText("Milk, eggs and bread.");
+    // Off every button, so none is drawn hovered.
+    await page.mouse.move(0, 0);
+    await expect(page).toHaveScreenshot("notes.png");
+    expect(await serious(page)).toEqual([]);
   });
-  // Off every button, so none is drawn hovered.
-  await page.mouse.move(0, 0);
-  await expect(page).toHaveScreenshot("notes.png");
-  expect(await serious(page)).toEqual([]);
 });

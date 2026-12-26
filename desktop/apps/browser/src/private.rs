@@ -40,10 +40,17 @@ pub const PRIVATE_TITLE: &str = "Private window";
 /// The words above a private window's page.
 pub const PRIVATE_LABEL: &str = "Private";
 
+/// The windows' own colours, behind the chrome and in the plain refusal: an
+/// ordinary window is white and a private one dark, whatever the system's
+/// theme (the chrome's are `ui/src/apps/browser/browser.css`).
 const CSS: &str = "
+window.pikko-browser {
+  background-color: #FFFFFF;
+  color: #12151C;
+}
 window.pikko-private, window.pikko-private .pikko-private-bar {
-  background-color: #1b1b1f;
-  color: #f2f2f5;
+  background-color: #12151C;
+  color: #F2F4F8;
 }
 window.pikko-private .pikko-private-bar {
   padding: 6px 12px;
@@ -61,6 +68,12 @@ pub fn open_private_window_at(
 ) -> gtk4::ApplicationWindow {
     let url = url.filter(|u| is_web_address(u));
     crate::window::open_window(app, true, url)
+}
+
+/// Makes `window` an ordinary one: white.
+pub fn light(window: &gtk4::ApplicationWindow) {
+    window.add_css_class("pikko-browser");
+    style_once(window);
 }
 
 /// Makes `window` a private window before it is shown: the dark style, the

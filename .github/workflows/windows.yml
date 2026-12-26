@@ -24,9 +24,9 @@ jobs:
       run:
         working-directory: windows
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.93.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: windows
       # The bundle tests write one real bundle on this NTFS disk for the
@@ -36,7 +36,7 @@ jobs:
           PLUTOS_E2E_BUNDLE: ${{ runner.temp }}\e2e\PlutosBundle
       # The folder goes as it is (the artifact keeps the non-English names).
       # The Windows test itself checks that the copy kept the photo's date.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-bundle
           path: ${{ runner.temp }}\e2e
@@ -47,7 +47,7 @@ jobs:
       - name: Sign the exe (FOUNDER-TODO-WINDOWS-SIGNING, off until a certificate exists)
         if: ${{ false }}
         run: 'echo "signing placeholder: add the signing step and its secret here"'
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pikko-assistant-unsigned
           path: windows/target/release/pikko-assistant.exe
@@ -59,14 +59,14 @@ jobs:
     runs-on: ubuntu-latest
     needs: windows
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.93.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b957b0ce2af4e5d12bd1b5f9c4201ec3b8b9da96 # 1.93.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: os
       - run: cargo test --manifest-path os/Cargo.toml --locked -p pikko-migrate -p pikko-import
       - run: cargo build --manifest-path os/Cargo.toml --locked -p pikko-import
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: e2e-bundle
           path: ${{ runner.temp }}/drive

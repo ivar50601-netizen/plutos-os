@@ -131,6 +131,11 @@ impl Registry {
             .map(|t| t.as_ref())
     }
 
+    /// The action names of the registered tools, for checking permission names.
+    pub fn actions(&self) -> Vec<&'static str> {
+        self.tools.iter().map(|t| t.action()).collect()
+    }
+
     /// Tool definitions in OpenAI tool-call format, for a model.
     pub fn schemas(&self) -> Vec<Value> {
         self.tools

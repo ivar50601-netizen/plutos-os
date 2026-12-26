@@ -26,6 +26,10 @@
 //! launch hands its command line to the running browser:
 //! `pikko-browser [--private-window] [ADDRESS]`.
 //!
+//! Task 45g: an ordinary window is a PAP provider ([`crate::pap`]): its
+//! chrome and its front tab's page, as one tree over the window's ring. A
+//! private window and a web app's never are.
+//!
 //! A ready-made web app (`pikko-browser --web-app ID`, [`crate::webapp`]) is
 //! a process of its own with one ordinary window and its own profile: the
 //! chrome shows the app's name and the real site instead of an address bar,
@@ -65,8 +69,8 @@ use crate::restore::{self, Updates};
 use crate::tabs::{Keep, PageHost, PageTabs};
 use crate::views::PageViews;
 use crate::{
-    Opening, PageGate, assets, doctor, downloads, filters, find, permissions, popover, private,
-    reader, webapp,
+    Opening, PageGate, assets, doctor, downloads, filters, find, pap, permissions, popover,
+    private, reader, sites, webapp,
 };
 
 const TITLE: &str = "Plutos Browser";
@@ -177,6 +181,8 @@ pub struct Browser {
     fills: RefCell<Vec<(WebView, Rc<PageFill>)>>,
     // Task 45c.
     updates: RefCell<Option<Rc<Updates>>>,
+    /// Task 45g: the window's PAP provider (ordinary windows only).
+    pap: OnceCell<Rc<pap::WindowPap>>,
 }
 
 /// The browser application (`org.pikkoos.Browser`), or a ready-made web
@@ -337,6 +343,9 @@ impl PageHost for Host {
 
     fn remove(&self, view: &WebView) {
         if let Some(b) = self.0.upgrade() {
+            if let Some(p) = b.pap.get() {
+                p.forget(view);
+            }
             b.area.forget(view);
             // Its saved-password helper goes with the view.
             b.fills.borrow_mut().retain(|(v, _)| v != view);
@@ -354,6 +363,10 @@ impl PageHost for Host {
             b.emit_raw(r#"{"event":"browser_key","data":{"offered":false}}"#);
         }
         b.area.show(view);
+        b.area.set_blank(b.is_blank());
+        if let Some(p) = b.pap.get() {
+            p.set_front(Some(view));
+        }
         b.changed();
     }
 
@@ -387,6 +400,8 @@ impl Browser {
             .build();
         if private {
             private::mark(&window);
+        } else {
+            private::light(&window);
         }
         let prefix = scheme::app_prefix("browser");
         let chrome = views.create_in(prefix.clone());
@@ -396,8 +411,6 @@ impl Browser {
         overlay.set_child(Some(&chrome));
         overlay.set_vexpand(true);
         let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        // The tracker list's one-line notice when it couldn't be loaded.
-        column.append(&filters::notice());
         column.append(&overlay);
         window.set_child(Some(&column));
         let area = crate::area::PageArea::new(&overlay);
@@ -444,8 +457,29 @@ impl Browser {
             keyring,
             fills: RefCell::new(Vec::new()),
             updates: RefCell::new(None),
+            pap: OnceCell::new(),
             profile,
         });
+        // The chrome and the front page, as one PAP tree (Task 45g): never a
+        // private window's, nor a web app's.
+        if !private && web_app.is_none() {
+            let p = pap::WindowPap::new(
+                AppId::Browser.app_id(),
+                &b.window,
+                &b.chrome,
+                &overlay,
+                sites::for_this_process(),
+                assets::PAP_OUTSIDE_JS,
+            );
+            // The tab strip names only the allowed sites' pages.
+            let weak = Rc::downgrade(&b);
+            p.on_sites_changed(move || {
+                if let Some(b) = weak.upgrade() {
+                    b.changed();
+                }
+            });
+            let _ = b.pap.set(p);
+        }
         // Every event but the state goes to the chrome as it comes; the
         // state is sent by `emit`, with the window's tools.
         let weak = Rc::downgrade(&b);
@@ -458,6 +492,13 @@ impl Browser {
             }
         });
         bridge::attach(&b, &b.chrome);
+        // The tracker list's one-line notice, when it couldn't be put on.
+        let weak = Rc::downgrade(&b);
+        filters::when_ready(move || {
+            if let Some(b) = weak.upgrade() {
+                b.filters_notice();
+            }
+        });
         b.watch_chrome();
         b.keys();
         b.idle_input();
@@ -694,6 +735,11 @@ impl Browser {
         tabs.view(tabs.front())
     }
 
+    /// The front tab shows the chrome's new tab page.
+    pub fn is_blank(&self) -> bool {
+        self.tabs.get().is_some_and(|t| t.is_blank(t.front()))
+    }
+
     /// Whether `view` is the front tab's.
     pub fn is_front(&self, view: &WebView) -> bool {
         self.page().as_ref() == Some(view)
@@ -873,6 +919,7 @@ impl Browser {
         match cmd {
             Command::Ready => {
                 self.chrome_ready.set(true);
+                self.filters_notice();
                 self.first_run();
                 let state = self.state();
                 self.dump(&state);
@@ -939,6 +986,20 @@ impl Browser {
 
     /// The app frame's calls and every call past Task 45b's.
     async fn app_call(self: &Rc<Self>, call: AppCall) -> Result<Value, String> {
+        // The chrome's tree (Task 45g); a window without a provider takes
+        // none.
+        if matches!(
+            call,
+            AppCall::PapOpen { .. }
+                | AppCall::PapClose
+                | AppCall::PapFrame { .. }
+                | AppCall::PapResult { .. }
+        ) {
+            return match self.pap.get() {
+                Some(p) => p.chrome_call(call),
+                None => Err(NOT_UNDERSTOOD.to_owned()),
+            };
+        }
         match call {
             AppCall::AppReady => return Ok(json!({ "state": null })),
             // The window's title follows the page (see `emit`), not the chrome.
@@ -1016,6 +1077,7 @@ impl Browser {
             }
             call @ (AppCall::BrowserTab { .. }
             | AppCall::BrowserSuggest { .. }
+            | AppCall::BrowserStart
             | AppCall::BrowserFirstRun { .. }
             | AppCall::BrowserRestart
             | AppCall::BrowserResend { .. }) => {
@@ -1141,7 +1203,12 @@ impl Browser {
 
     pub fn state(&self) -> BrowserState {
         let mut state = match self.tabs.get() {
-            Some(tabs) => tabs.state(),
+            // A tab is named to the assistant only on an allowed site, and
+            // only in a window it may read at all (Task 45h).
+            Some(tabs) => match self.pap.get() {
+                Some(p) => tabs.state_with(&|url| p.readable(url)),
+                None => tabs.state(),
+            },
             None => BrowserState {
                 window: 0,
                 private: self.private,
@@ -1155,6 +1222,16 @@ impl Browser {
         state.tools = self.tools();
         state.web_app = self.web_app_view();
         state
+    }
+
+    /// Tells the chrome to show the tracker list's notice, if the list
+    /// couldn't be put on.
+    fn filters_notice(&self) {
+        if filters::failed() {
+            let event =
+                json!({ "event": "browser_filters", "data": { "notice": filters::NOTICE } });
+            view::emit_json(&self.chrome, &event.to_string());
+        }
     }
 
     /// Something changed: one `browser_state` on the next turn of the main
@@ -1192,6 +1269,7 @@ impl Browser {
 
     fn emit(&self) {
         let state = self.state();
+        self.area.set_blank(self.is_blank());
         // The window's title names the site from the browser's own record of
         // the page on screen, never the page's words, so no page can dress
         // its window up as something else. A private window's title never
@@ -1264,6 +1342,7 @@ fn web_app_takes(call: &AppCall) -> bool {
         AppCall::BrowserTab { op } => !matches!(op, TabOp::New | TabOp::Reopen),
         AppCall::BrowserBookmark { .. }
         | AppCall::BrowserSuggest { .. }
+        | AppCall::BrowserStart
         | AppCall::BrowserFirstRun { .. } => false,
         _ => true,
     }
@@ -1331,6 +1410,8 @@ fn plain_refusal(
         .build();
     if private {
         private::mark(&window);
+    } else {
+        private::light(&window);
     }
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
     column.set_halign(gtk4::Align::Center);

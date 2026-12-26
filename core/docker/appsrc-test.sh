@@ -47,6 +47,15 @@ else fail plan_reports_nonzero_download_and_installed_sizes_and_permission_lines
 # a plan downloads nothing
 [ -z "$($H installed | last | jq_py 'print("".join(a["name"] for a in d["ok"]))')" ] || fail plan_is_read_only "plan installed something"
 
+# details_come_from_the_local_catalogue: the words and the release, with no network
+fresh
+$H refresh >/dev/null
+OUT=$($H details flatpak $ID); RC=$?
+CHECK=$(echo "$OUT" | last | jq_py 'o=d["ok"]; print(o["entry"]["name"], "|", o["description"][0]["text"], "|", o["releases"][0]["version"], "|", o["license"], "|", o["pictures"])' 2>/dev/null)
+WANT="Plutos Fixture | Only used to test the Flathub source. | 1.0 | MIT | 0"
+if [ "$RC" = 0 ] && [ "$CHECK" = "$WANT" ]; then ok details_come_from_the_local_catalogue
+else fail details_come_from_the_local_catalogue "rc=$RC got=$CHECK out=$OUT"; fi
+
 # install_then_listed_then_uninstall
 fresh
 $H refresh >/dev/null

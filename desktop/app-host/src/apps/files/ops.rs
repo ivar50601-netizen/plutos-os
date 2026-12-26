@@ -11,6 +11,8 @@
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,8 +22,13 @@ use gtk4::glib;
 use pikko_app_bridge::token::TokenTable;
 use pikko_app_bridge::{Entry, FilesDone, OpenReply, OpenWithApp, PasteMode};
 use pikko_apps_core::files::{
-    FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
+    Copied, FileId, Kind, UndoStep, display_name, kind_of, unique_name, valid_new_name,
 };
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fchmod, fstat, mkdirat, openat,
+    openat2, readlinkat, statat, symlinkat,
+};
+use rustix::io::Errno;
 
 use super::trash::{RestoreError, TrashError};
 use super::zip::ZIP;
@@ -207,6 +214,7 @@ pub(super) fn entry_at(tokens: &RefCell<TokenTable<TokenTarget>>, path: &Path) -
         modified,
         is_dir,
         link_outside: false,
+        items: None,
     }
 }
 
@@ -430,9 +438,9 @@ async fn one(
     let target = dest.join(free_name(name, dest));
     match mode {
         PasteMode::Copy => {
-            copy_any(src, &target, &md).await?;
+            let id = copy_any(src, &target, &md).await?;
             Ok(Some(UndoStep::TrashCopies {
-                paths: vec![target],
+                copies: vec![Copied { path: target, id }],
             }))
         }
         PasteMode::Move => {
@@ -503,7 +511,8 @@ fn part_path(target: &Path) -> PathBuf {
     }
 }
 
-async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(), String> {
+/// Which file or folder the copy is: a new name keeps that.
+async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<FileId, String> {
     let part = part_path(target);
     let made = if md.file_type().is_symlink() {
         // A link is copied as a link (never the thing it leads to).
@@ -525,10 +534,19 @@ async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(
     } else {
         Err("That kind of file can't be copied.".into())
     };
-    if let Err(e) = made {
-        remove_part(&part);
-        return Err(e);
-    }
+    // Read before it takes its name, which something else may have by then.
+    let made = made.and_then(|()| {
+        std::fs::symlink_metadata(&part)
+            .map(|m| FileId::of(&m))
+            .map_err(|e| io_words(&e))
+    });
+    let id = match made {
+        Ok(id) => id,
+        Err(e) => {
+            remove_part(&part);
+            return Err(e);
+        }
+    };
     // Whole: it takes its real name, replacing nothing.
     let renamed = gio::File::for_path(&part)
         .move_future(
@@ -542,7 +560,7 @@ async fn copy_any(src: &Path, target: &Path, md: &std::fs::Metadata) -> Result<(
         remove_part(&part);
         return Err(gio_words(&e));
     }
-    Ok(())
+    Ok(id)
 }
 
 /// Removes a partial copy this code made (and only that).
@@ -562,47 +580,119 @@ fn remove_part(part: &Path) {
 /// Copies a folder's contents into the new folder `part`. Links inside are
 /// copied as links; anything but files, folders and links is skipped.
 async fn copy_tree(src: &Path, part: &Path) -> Result<(), String> {
-    std::fs::create_dir(part).map_err(|e| io_words(&e))?;
-    let mut stack = vec![(src.to_path_buf(), part.to_path_buf())];
-    let mut modes: Vec<(PathBuf, std::fs::Permissions)> = Vec::new();
-    modes.push((
-        part.to_path_buf(),
-        std::fs::metadata(src)
-            .map_err(|e| io_words(&e))?
-            .permissions(),
-    ));
-    while let Some((from_dir, to_dir)) = stack.pop() {
-        for entry in std::fs::read_dir(&from_dir).map_err(|e| io_words(&e))? {
-            let entry = entry.map_err(|e| io_words(&e))?;
-            let ft = entry.file_type().map_err(|e| io_words(&e))?;
-            let from = from_dir.join(entry.file_name());
-            let to = to_dir.join(entry.file_name());
-            if ft.is_symlink() {
-                let t = std::fs::read_link(&from).map_err(|e| io_words(&e))?;
-                symlink(t, &to).map_err(|e| io_words(&e))?;
-            } else if ft.is_dir() {
-                std::fs::create_dir(&to).map_err(|e| io_words(&e))?;
-                let perms = entry.metadata().map_err(|e| io_words(&e))?.permissions();
-                modes.push((to.clone(), perms));
-                stack.push((from, to));
-            } else if ft.is_file() {
-                gio::File::for_path(&from)
-                    .copy_future(
-                        &gio::File::for_path(&to),
-                        gio::FileCopyFlags::NONE,
-                        glib::Priority::DEFAULT,
-                    )
-                    .0
-                    .await
-                    .map_err(|e| gio_words(&e))?;
-            }
+    let (src, part) = (src.to_path_buf(), part.to_path_buf());
+    let copied = gio::spawn_blocking(move || copy_folder(&src, &part, &mut |_| {})).await;
+    copied.unwrap_or_else(|_| Err("That didn't work.".into()))
+}
+
+/// [`copy_tree`] on a worker thread. `made` hears of each folder it made, before
+/// anything is put in it.
+///
+/// All it writes is reached from the folder it made, held open, and never by a
+/// whole path: another program can put a link in the place of a folder the copy
+/// made, and the files would land wherever that leads. A folder that is no longer
+/// the one it made ends the copy. What it reads is reached the same way.
+fn copy_folder(src: &Path, part: &Path, made: &mut dyn FnMut(&Path)) -> Result<(), String> {
+    let copied = (|| -> io::Result<()> {
+        let (dest, name) = part
+            .parent()
+            .zip(part.file_name())
+            .ok_or(io::ErrorKind::NotFound)?;
+        // Both had no links in them when they were checked.
+        let from = open_folder(CWD, src, ResolveFlags::NO_SYMLINKS)?;
+        let dest = open_folder(CWD, dest, ResolveFlags::NO_SYMLINKS)?;
+        let to = make_folder(&dest, name, part, &mut |_| {})?;
+        fill(&from, &to, part, made)?;
+        set_mode(&to, &fstat(&from)?);
+        Ok(())
+    })();
+    copied.map_err(|e| io_words(&e))
+}
+
+/// Copies what is in the folder `from` into the new folder `to`, which is at
+/// `at` (only for `made`). Links are copied as links; anything but files,
+/// folders and links is left out. Folders get their modes once they are full,
+/// so a read-only one can be filled.
+fn fill(from: &OwnedFd, to: &OwnedFd, at: &Path, made: &mut dyn FnMut(&Path)) -> io::Result<()> {
+    let mut names = Vec::new();
+    let mut all = Dir::read_from(from)?;
+    while let Some(entry) = all.read() {
+        let name = OsStr::from_bytes(entry?.file_name().to_bytes()).to_owned();
+        if name != "." && name != ".." {
+            names.push(name);
         }
     }
-    // Folder modes last, deepest first, so a read-only folder could be filled.
-    for (p, perms) in modes.into_iter().rev() {
-        let _ = std::fs::set_permissions(p, perms);
+    drop(all);
+    for name in names {
+        let facts = match statat(from, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(facts) => facts,
+            // Deleted since the folder was read: it isn't in it any more.
+            Err(Errno::NOENT) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        match FileType::from_raw_mode(facts.st_mode) {
+            FileType::Symlink => {
+                let leads_to = readlinkat(from, &name, Vec::new())?;
+                symlinkat(leads_to.as_c_str(), to, &name)?;
+            }
+            FileType::Directory => {
+                let inner = open_folder(from, &name, ResolveFlags::NO_SYMLINKS)?;
+                let to_inner = make_folder(to, &name, &at.join(&name), made)?;
+                fill(&inner, &to_inner, &at.join(&name), made)?;
+                set_mode(&to_inner, &fstat(&inner)?);
+            }
+            FileType::RegularFile => {
+                // A pipe in a file's place isn't waited for.
+                let how = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let mut file = std::fs::File::from(openat(from, &name, how, Mode::empty())?);
+                let facts = fstat(&file)?;
+                if FileType::from_raw_mode(facts.st_mode) != FileType::RegularFile {
+                    continue;
+                }
+                let new = OFlags::WRONLY
+                    | OFlags::CREATE
+                    | OFlags::EXCL
+                    | OFlags::NOFOLLOW
+                    | OFlags::CLOEXEC;
+                let copy = openat(to, &name, new, Mode::RUSR | Mode::WUSR)?;
+                let mut copy = std::fs::File::from(copy);
+                io::copy(&mut file, &mut copy)?;
+                set_mode(&copy, &facts);
+            }
+            _ => {}
+        }
     }
     Ok(())
+}
+
+/// Makes the folder `name` in `folder` and opens it. Where a link or anything
+/// but a folder is in its place by then, it isn't there.
+fn make_folder(
+    folder: &OwnedFd,
+    name: &OsStr,
+    at: &Path,
+    made: &mut dyn FnMut(&Path),
+) -> io::Result<OwnedFd> {
+    mkdirat(folder, name, Mode::RWXU)?;
+    made(at);
+    open_folder(folder, name, ResolveFlags::NO_SYMLINKS)
+}
+
+/// Opens a folder through no link. A link or a file in its place, or in the
+/// place of one on the way, means it isn't there any more.
+fn open_folder(from: impl AsFd, at: impl AsRef<Path>, by: ResolveFlags) -> io::Result<OwnedFd> {
+    let how = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let by = by | ResolveFlags::NO_MAGICLINKS;
+    match openat2(from, at.as_ref(), how, Mode::empty(), by) {
+        Err(Errno::LOOP | Errno::NOTDIR | Errno::XDEV) => Err(io::ErrorKind::NotFound.into()),
+        opened => Ok(opened?),
+    }
+}
+
+/// Gives the copy the permissions of what `facts` are about. A disk that has
+/// no permissions (a FAT stick) refuses, and the copy is no less whole.
+fn set_mode(copy: impl AsFd, facts: &Stat) {
+    let _ = fchmod(copy, Mode::from_raw_mode(facts.st_mode & 0o7777));
 }
 
 // --------------------------------------------------------------------- trash
@@ -786,22 +876,35 @@ async fn undo_one(files: &Files, ctx: &AppCtx, step: UndoStep) -> Result<(), Str
                 .ok_or_else(|| ALREADY_MOVED.to_owned())?;
             super::bin::put_back(files, ctx, &item).await
         }
-        UndoStep::TrashCopies { paths } => {
+        UndoStep::TrashCopies { copies } => {
             let mut present = Vec::new();
-            for p in paths {
-                if let Ok(p) = check(&ctx.roots, &p, Via::Link) {
-                    present.push(p);
+            // Something else can have a copy's name by now. That one stays.
+            let mut other = None;
+            for c in copies {
+                let Ok(p) = check(&ctx.roots, &c.path, Via::Link) else {
+                    continue;
+                };
+                match std::fs::symlink_metadata(&p) {
+                    Ok(now) if FileId::of(&now) == c.id => present.push(p),
+                    Ok(_) => {
+                        other.get_or_insert(c.path);
+                    }
+                    Err(_) => {}
                 }
             }
+            let left = other.map(|p| {
+                let name = p.file_name().map(display_name).unwrap_or_default();
+                format!("{name} isn't the copy that was made, so it was left as it is.")
+            });
             if present.is_empty() {
-                return Err("Those copies are already gone.".into());
+                return Err(left.unwrap_or_else(|| "Those copies are already gone.".into()));
             }
             for r in files.trash.trash(&present).await {
                 if r.is_err() {
                     return Err("Plutos couldn't move the copies to the Bin.".into());
                 }
             }
-            Ok(())
+            left.map_or(Ok(()), Err)
         }
         UndoStep::TrashMade { path, id, folder } => {
             let name = path.file_name().map(display_name).unwrap_or_default();
@@ -844,3 +947,6 @@ pub fn restore_words(e: &RestoreError) -> String {
         RestoreError::Failed(_) => pikko_shell_core::bin::CANT_RESTORE.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests;
