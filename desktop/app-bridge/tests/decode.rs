@@ -525,8 +525,8 @@ fn no_call_takes_a_path_or_command() {
         // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, the
         // new tab page 1. (The System monitor's 2 went with it to its own
         // folder.) The App store's front page, categories and app pages: 4.
-        // Office's `office_preview`. Calendar's 10.
-        345,
+        // Office's `office_preview`. Calendar's 11.
+        346,
         "{call_inline}"
     );
 
@@ -569,6 +569,7 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
         .chain(inline_types_from::<pikko_app_bridge::ClockEvent>())
         .chain(inline_types_from::<pikko_app_bridge::CalendarView>())
+        .chain(inline_types_from::<pikko_app_bridge::CalendarPreview>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -630,6 +631,7 @@ fn bindings_are_current() {
     pikko_app_bridge::CalendarDetails::export_all(&cfg).unwrap();
     pikko_app_bridge::CalendarSaved::export_all(&cfg).unwrap();
     pikko_app_bridge::CalendarImported::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarPreview::export_all(&cfg).unwrap();
     pikko_app_bridge::CalendarKept::export_all(&cfg).unwrap();
     pikko_app_bridge::CalendarNews::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
@@ -1249,6 +1251,7 @@ fn the_calendar_calls_belong_to_calendar_alone() {
         call("calendar_put_back", r#"{"id":"a/b/c","once":true}"#),
         call("calendar_import", "null"),
         call("calendar_opened", "null"),
+        call("calendar_add", "null"),
         call("calendar_take_back", "null"),
         call("calendar_kept", "null"),
         call("calendar_keep", r#"{"form":null}"#),

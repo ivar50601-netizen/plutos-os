@@ -3,7 +3,8 @@
 # - An event typed in with the keyboard is in the window and in the calendar's file, in the person's
 #   time zone. Deleted, it is gone; Undo brings it back.
 # - One that isn't saved yet is there again after Calendar was killed.
-# - `pikko-app calendar FILE` imports the file in the window that is open, and says what it did.
+# - `pikko-app calendar FILE` shows the file in the window that is open; nothing is added until
+#   Add, which says what it did.
 # - The page follows a change to 12 hours.
 # - Calendar may only make its own calls, and atspi_check finds nothing without a name.
 # rig_wait takes its command in single quotes on purpose; it is eval'd later.
@@ -108,15 +109,21 @@ event() { # UID START TITLE
   printf 'END:VCALENDAR\r\n'
 } >"$RIG_RUNTIME/again.ics"
 timeout 10 "$APP_BIN" calendar "$RIG_RUNTIME/again.ics"
-expect "Added 2 events. 1 event couldn't be read." "what was imported, and what couldn't be read"
-expect "<b>Swimming</b>" "the day with the new events, a title as it was written"
+# Shown first: nothing of it is kept until Add.
+expect "Add 2 events to your calendar? 1 event couldn't be read." "what the file would add, and what couldn't be read"
+expect "<b>Swimming</b>" "its events, a title as it was written"
 rig_assert_eq "$(app_procs calendar)" 1 "in the window that is open"
+kept_is "SUMMARY:Lunch" 0 "nothing is added before Add"
+call() { app_call_as calendar "{\"id\":9,\"body\":$1}"; }
+reply="$(call '{"call":"calendar_add"}')"
+rig_assert_eq "$(json_get "$reply" 'j["ok"]["message"]')" \
+  "Added 2 events. 1 event couldn't be read." "what was added"
+kept_is "SUMMARY:Lunch" 1 "Add added it"
 rig_shot calendar-imported
 
-call() { app_call_as calendar "{\"id\":9,\"body\":$1}"; }
 reply="$(call '{"call":"calendar_import"}')"
 rig_assert_eq "$(json_get "$reply" 'j["ok"]["message"]')" \
-  "Nothing new: those 2 events were here already. 1 event couldn't be read." "Import… with the same file"
+  "Nothing new: those 2 events are here already. 1 event couldn't be read." "Import… with the same file"
 
 # ------------------------------------------------------------- 12 hours
 gsettings set org.gnome.desktop.interface clock-format 12h

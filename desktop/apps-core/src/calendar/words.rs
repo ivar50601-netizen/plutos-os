@@ -1,7 +1,7 @@
 //! What Calendar says about an event.
 
 use super::edit::{Choice, Wall, draft};
-use super::{Event, Freq, Imported, Repeat, Rule};
+use super::{CalendarError, Event, Freq, Imported, Repeat, Rule};
 use crate::clock::words::{DAY_NAMES, full_date, time};
 use chrono::{Datelike, NaiveDate};
 use chrono_tz::Tz;
@@ -167,17 +167,51 @@ pub fn imported(done: &Imported) -> String {
         (n, 1) => format!("Added {}. 1 more was here already.", events(n)),
         (n, more) => format!("Added {}. {more} more were here already.", events(n)),
     };
+    with_rest(
+        first,
+        done,
+        [
+            "1 event is here already with other details, and wasn't changed.",
+            "{n} events are here already with other details, and weren't changed.",
+        ],
+    )
+}
+
+/// What an import would do, said before anything is added.
+pub fn to_add(done: &Imported) -> String {
+    let first = match (done.added, done.already) {
+        (0, 0) if done.skipped + done.different == 0 => {
+            "There are no events in that file.".to_string()
+        }
+        (0, 0) if done.different > 0 => "There is nothing to add.".to_string(),
+        (0, 0) => String::new(),
+        (0, 1) => "Nothing new: that event is here already.".to_string(),
+        (0, n) => format!("Nothing new: those {n} events are here already."),
+        (n, 0) => format!("Add {} to your calendar?", events(n)),
+        (n, 1) => format!("Add {} to your calendar? 1 more is here already.", events(n)),
+        (n, more) => format!(
+            "Add {} to your calendar? {more} more are here already.",
+            events(n)
+        ),
+    };
+    with_rest(
+        first,
+        done,
+        [
+            "1 event is here already with other details, and won't be changed.",
+            "{n} events are here already with other details, and won't be changed.",
+        ],
+    )
+}
+
+fn with_rest(first: String, done: &Imported, different: [&str; 2]) -> String {
     let said = |n: usize, one: &str, many: &str| match n {
         0 => String::new(),
         1 => one.to_string(),
         n => many.replace("{n}", &n.to_string()),
     };
     let rest = [
-        said(
-            done.different,
-            "1 event is here already with other details, and wasn't changed.",
-            "{n} events are here already with other details, and weren't changed.",
-        ),
+        said(done.different, different[0], different[1]),
         said(
             done.skipped,
             "1 event couldn't be read.",
@@ -197,6 +231,20 @@ pub fn imported(done: &Imported) -> String {
     let all: Vec<String> = [first].into_iter().chain(rest).collect();
     let all = all.iter().map(String::as_str).filter(|s| !s.is_empty());
     all.collect::<Vec<_>>().join(" ")
+}
+
+/// What Calendar says when it couldn't save.
+pub fn unsaved(e: CalendarError) -> String {
+    match e {
+        CalendarError::Io(e) if e.kind() == std::io::ErrorKind::StorageFull => {
+            "There is no room left on this computer, so nothing was saved. Delete something, then try again."
+                .to_owned()
+        }
+        CalendarError::Io(e) => {
+            format!("Calendar couldn't save that, so nothing has changed: {e}. Try again.")
+        }
+        e => e.to_string(),
+    }
 }
 
 /// What an Undo of an import left there. Nothing when it left nothing.

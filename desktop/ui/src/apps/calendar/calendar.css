@@ -558,6 +558,22 @@ textarea.field {
 .note .btn {
   flex: none;
 }
+/* A file shown before Add: its events on their own lines, the buttons under them. */
+.note > div:has(.shown) {
+  flex-wrap: wrap;
+}
+.note .shown {
+  flex: 1 0 100%;
+  max-height: 10rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+.note .shown li {
+  padding: 2px 0;
+}
 .note .icon {
   display: block;
 }

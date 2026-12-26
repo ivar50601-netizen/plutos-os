@@ -2,7 +2,6 @@
 //! calendar. `CalendarCore` has no toolkit in it, so its tests need no display.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,14 +17,16 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use pikko_app_bridge::{
     AppCall, CalendarDetails, CalendarDraft, CalendarForm, CalendarImported, CalendarItem,
-    CalendarKept, CalendarNews, CalendarRepeat, CalendarSaved, CalendarView,
+    CalendarKept, CalendarNews, CalendarPreview, CalendarPreviewItem, CalendarRepeat,
+    CalendarSaved, CalendarView,
 };
 use pikko_apps_core::calendar::edit::{
     self, Choice, Draft, Refused, Wall, alone, changed, followed, is_on, wall,
 };
+use pikko_apps_core::calendar::opening::Opening;
 use pikko_apps_core::calendar::{
-    CalendarError, CalendarStore, Event, Imported, Occurrence, Repeat, YEARS, here, occurrences_of,
-    span_at, to_utc, words,
+    CalendarError, CalendarStore, Event, Occurrence, Repeat, YEARS, here, occurrences_of, span_at,
+    to_utc, words,
 };
 use pikko_apps_core::private;
 use serde::Serialize;
@@ -38,8 +39,6 @@ use crate::backend::{AppBackend, AppCtx, TokenTarget};
 use crate::pick::{self, PickKind};
 use crate::window::WindowHandle;
 
-/// Ten busy years of events are a few MB.
-const MAX_FILE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_FORM_BYTES: u64 = 1024 * 1024;
 /// How an id names a repeat: by its start in the event's own zone.
 const REPEAT: &str = "%Y%m%dT%H%M%S";
@@ -56,8 +55,8 @@ pub struct CalendarCore {
     store: CalendarStore,
     now: Now,
     h12: Arc<AtomicBool>,
-    /// What the last import added.
-    imported: Option<(Uuid, Vec<Event>)>,
+    /// Files shown and not added yet, and what the last Add added.
+    opening: Opening,
     /// The open form as typed so far.
     form_file: PathBuf,
 }
@@ -67,16 +66,7 @@ fn unread(e: io::Error) -> String {
 }
 
 fn unsaved(e: CalendarError) -> String {
-    match e {
-        CalendarError::Io(e) if e.kind() == io::ErrorKind::StorageFull => {
-            "There is no room left on this computer, so nothing was saved. Delete something, then try again."
-                .to_owned()
-        }
-        CalendarError::Io(e) => {
-            format!("Calendar couldn't save that, so nothing has changed: {e}. Try again.")
-        }
-        e => e.to_string(),
-    }
+    words::unsaved(e)
 }
 
 fn day_of(text: &str) -> Result<NaiveDate, String> {
@@ -159,35 +149,6 @@ fn draft_of(form: &CalendarDraft) -> Result<Draft, String> {
     })
 }
 
-fn read_file(file: &Path) -> Result<Vec<u8>, String> {
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let lost = |_| {
-        format!(
-            "Calendar couldn't open {name}. Check that the file is still there, then try again."
-        )
-    };
-    let about = fs::metadata(file).map_err(lost)?;
-    if about.len() > MAX_FILE_BYTES {
-        return Err(format!("{name} is too big for Calendar."));
-    }
-    let bytes = if about.is_file() {
-        fs::read(file).map_err(lost)?
-    } else {
-        Vec::new()
-    };
-    const BEGIN: &[u8] = b"BEGIN:VCALENDAR";
-    let is_calendar = bytes
-        .windows(BEGIN.len())
-        .any(|part| part.eq_ignore_ascii_case(BEGIN));
-    if is_calendar {
-        Ok(bytes)
-    } else {
-        Err(format!(
-            "{name} isn't a calendar file. Choose one whose name ends in .ics."
-        ))
-    }
-}
-
 /// A day with one of `events` on it: the next one, else the last.
 fn next_day(events: &[Event], now: DateTime<Utc>, zone: &Tz) -> Option<NaiveDate> {
     let far = now + TimeDelta::days(366);
@@ -212,7 +173,7 @@ impl CalendarCore {
             store,
             now,
             h12: Arc::default(),
-            imported: None,
+            opening: Opening::default(),
             form_file,
         })
     }
@@ -373,66 +334,48 @@ impl CalendarCore {
         }
     }
 
-    fn import(&mut self, files: &[PathBuf]) -> Result<CalendarImported, String> {
+    /// What adding `files` would do. Nothing is added until [`add`](Self::add).
+    fn preview(&mut self, files: &[PathBuf]) -> Result<CalendarPreview, String> {
         let (now, zone) = (self.now)();
         let calendar = self.first()?;
-        let events = || {
-            self.store
-                .calendar(calendar)
-                .map(|c| c.events)
-                .map_err(unread)
-        };
-        let before: HashSet<String> = events()?.into_iter().map(|e| e.uid).collect();
-        let mut done = Imported::default();
-        let mut wrong = Vec::new();
-        for file in files {
-            let one = read_file(file).and_then(|bytes| {
-                let done = self.store.import_ics(calendar, &bytes, now.timestamp());
-                done.map_err(|e| match e {
-                    CalendarError::TooMany => format!(
-                        "{} has more than 10,000 events, which is too many for Calendar. Nothing in it was added.",
-                        file.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    e => unsaved(e),
-                })
-            });
-            match one {
-                Ok(one) => {
-                    done.added += one.added;
-                    done.already += one.already;
-                    done.different += one.different;
-                    done.skipped += one.skipped;
-                    done.no_zone += one.no_zone;
-                    done.no_reminder += one.no_reminder;
-                }
-                Err(why) => wrong.push(why),
+        let shown = self
+            .opening
+            .preview(&self.store, calendar, files, now.timestamp())?;
+        let today = now.with_timezone(&zone).date_naive();
+        let events = shown.events.iter().map(|e| {
+            let title = e.title.trim();
+            let wall = wall(&span_at(e, e.when.start_local(), &zone), &zone);
+            CalendarPreviewItem {
+                title: if title.is_empty() { "No title" } else { title }.to_owned(),
+                when: words::when(&wall, self.h12(), today),
             }
-        }
-        if wrong.len() == files.len() {
-            return Err(wrong.join(" "));
-        }
-        let new: Vec<Event> = events()?
-            .into_iter()
-            .filter(|e| !before.contains(&e.uid))
-            .collect();
-        let day = next_day(&new, now, &zone);
-        self.imported = Some((calendar, new));
-        let mut said = vec![words::imported(&done)];
-        said.extend(wrong);
-        Ok(CalendarImported {
-            message: said.join(" "),
-            added: done.added.try_into().unwrap_or(u32::MAX),
-            day: day.map(|day| day.to_string()),
+        });
+        let events: Vec<CalendarPreviewItem> = events.collect();
+        let more = shown.adds.saturating_sub(events.len());
+        Ok(CalendarPreview {
+            message: shown.message,
+            events,
+            more: more.try_into().unwrap_or(u32::MAX),
+            adds: shown.adds.try_into().unwrap_or(u32::MAX),
         })
     }
 
-    fn take_back(&mut self) -> Result<Option<String>, String> {
-        let Some((calendar, added)) = &self.imported else {
+    /// Adds what the last preview showed: null when there is none.
+    fn add(&mut self) -> Result<Option<CalendarImported>, String> {
+        let (now, zone) = (self.now)();
+        let Some(done) = self.opening.add(&self.store, now.timestamp())? else {
             return Ok(None);
         };
-        let left = self.store.undo_import(*calendar, added).map_err(unsaved)?;
-        self.imported = None;
-        Ok(words::left(left))
+        let day = next_day(&done.new, now, &zone);
+        Ok(Some(CalendarImported {
+            message: done.message,
+            added: done.added.try_into().unwrap_or(u32::MAX),
+            day: day.map(|day| day.to_string()),
+        }))
+    }
+
+    fn take_back(&mut self) -> Result<Option<String>, String> {
+        self.opening.take_back(&self.store)
     }
 
     /// Keeps what is typed so far, or forgets it.
@@ -584,7 +527,7 @@ impl AppBackend for CalendarApp {
                 self.run(move |core| core.put_back(&id, once)).await
             }
             AppCall::CalendarImport => match pick::pick_file(PickKind::Calendar).await {
-                Some(file) => self.run(move |core| core.import(&[file])).await,
+                Some(file) => self.run(move |core| core.preview(&[file])).await,
                 None => Ok(Value::Null),
             },
             AppCall::CalendarOpened if ctx.launch.is_empty() => Ok(Value::Null),
@@ -594,8 +537,9 @@ impl AppBackend for CalendarApp {
                     _ => Err(NOT_HERE),
                 });
                 let files = files.collect::<Result<Vec<_>, _>>()?;
-                self.run(move |core| core.import(&files)).await
+                self.run(move |core| core.preview(&files)).await
             }
+            AppCall::CalendarAdd => self.run(CalendarCore::add).await,
             AppCall::CalendarTakeBack => self.run(CalendarCore::take_back).await,
             AppCall::CalendarKeep { form } => {
                 self.run(move |core| core.keep(form.as_deref())).await
@@ -659,6 +603,12 @@ mod tests {
 
         fn whens(&self) -> Vec<String> {
             self.week().into_iter().map(|e| e.when).collect()
+        }
+
+        /// Shows `file`, then adds it.
+        fn import(&mut self, file: PathBuf) {
+            self.core.preview(&[file]).unwrap();
+            self.core.add().unwrap().unwrap();
         }
 
         fn file(&self, name: &str, text: &str) -> PathBuf {
@@ -786,40 +736,34 @@ END:VEVENT
 END:VCALENDAR";
 
     #[test]
-    fn an_import_says_what_it_did_and_can_be_taken_back() {
+    fn a_file_is_shown_first_and_added_only_with_add() {
         let mut f = fixture();
         let file = f.file("holidays.ics", HOLIDAYS);
-        let done = f.core.import(std::slice::from_ref(&file)).unwrap();
+        let shown = f.core.preview(std::slice::from_ref(&file)).unwrap();
+        assert_eq!(
+            shown.message,
+            "Add 3 events to your calendar? 1 event couldn't be read."
+        );
+        assert_eq!((shown.adds, shown.more, shown.events.len()), (3, 0, 3));
+        assert_eq!(shown.events[0].title, "Office party");
+        assert_eq!(shown.events[0].when, "Thursday 24 December, 17:30 to 19:30");
+        // Nothing is there before Add.
+        assert!(f.week().is_empty());
+        let done = f.core.add().unwrap().unwrap();
         assert_eq!(done.message, "Added 3 events. 1 event couldn't be read.");
         assert_eq!((done.added, done.day.as_deref()), (3, Some("2026-12-24")));
         assert_eq!(f.week().len(), 2);
+        // Add adds once.
+        assert_eq!(f.core.add().unwrap(), None);
         f.core.take_back().unwrap();
         assert!(f.week().is_empty());
-
-        // A second time, and with a file that is no calendar.
-        f.core.import(std::slice::from_ref(&file)).unwrap();
-        let notes = f.file("notes.ics", "Buy milk");
-        let done = f.core.import(&[file, notes.clone()]).unwrap();
-        assert_eq!(
-            done.message,
-            "Nothing new: those 3 events were here already. 1 event couldn't be read. \
-             notes.ics isn't a calendar file. Choose one whose name ends in .ics."
-        );
-        assert_eq!((done.added, done.day), (0, None));
-        assert!(f.core.import(&[notes]).is_err());
-        assert!(f.core.import(&[f.dir.path().to_path_buf()]).is_err());
-        let gone = f.core.import(&[f.dir.path().join("gone.ics")]).unwrap_err();
-        assert!(
-            gone.starts_with("Calendar couldn't open gone.ics."),
-            "{gone}"
-        );
     }
 
     #[test]
     fn a_repeat_that_cant_be_shown_is_never_rewritten() {
         let mut f = fixture();
         let file = f.file("holidays.ics", HOLIDAYS);
-        f.core.import(&[file]).unwrap();
+        f.import(file);
         let id = f.week().remove(0).id;
         let details = f.core.details(&id).unwrap();
         assert!(details.fixed && details.repeats.is_empty() && details.once.is_none());
@@ -849,7 +793,7 @@ END:VCALENDAR";
     fn taking_an_import_back_leaves_what_was_changed_since() {
         let mut f = fixture();
         let file = f.file("holidays.ics", HOLIDAYS);
-        f.core.import(&[file]).unwrap();
+        f.import(file);
         let id = f.week().remove(1).id;
         let mut form = f.core.details(&id).unwrap().event;
         form.title = "Office party, bring a cake".into();
@@ -866,52 +810,12 @@ END:VCALENDAR";
     #[test]
     fn taking_back_can_be_tried_again() {
         let mut f = fixture();
-        f.core.import(&[f.file("one.ics", ONE)]).unwrap();
+        f.import(f.file("one.ics", ONE));
         let (there, away) = (f.dir.path().join("calendar"), f.dir.path().join("away"));
         fs::rename(&there, &away).unwrap();
         assert!(f.core.take_back().is_err());
         fs::rename(&away, &there).unwrap();
         f.core.take_back().unwrap();
-        assert!(f.week().is_empty());
-    }
-
-    #[test]
-    fn an_import_says_what_is_different_from_the_file() {
-        let mut f = fixture();
-        f.core.import(&[f.file("one.ics", ONE)]).unwrap();
-        let moved = f.file("moved.ics", &ONE.replace("T12", "T11"));
-        let said = f.core.import(&[moved]).unwrap().message;
-        assert_eq!(
-            said,
-            "Nothing was added. 1 event is here already with other details, and wasn't changed."
-        );
-        let odd = ONE.replace("UID:a", "UID:b").replace(
-            "DTSTART:20261224T120000Z\nDTEND:20261224T140000Z",
-            "DTSTART;TZID=Mars:20261224T120000\nBEGIN:VALARM\nACTION:DISPLAY\nTRIGGER:PT5M\nEND:VALARM\n\
-             BEGIN:VALARM\nACTION:NONE\nTRIGGER;VALUE=DATE-TIME:19760401T005545Z\nEND:VALARM",
-        );
-        let said = f.core.import(&[f.file("odd.ics", &odd)]).unwrap().message;
-        assert_eq!(
-            said,
-            "Added 1 event. The time zone of 1 event isn't known, so it is at your own time. \
-             1 event has a reminder Calendar can't show."
-        );
-    }
-
-    #[test]
-    fn a_file_with_too_many_events_adds_none() {
-        let mut f = fixture();
-        let one =
-            |i: usize| format!("BEGIN:VEVENT\nUID:{i}\nDTSTART:20261224T120000Z\nEND:VEVENT\n");
-        let events: String = (0..10_001).map(one).collect();
-        let file = f.file(
-            "many.ics",
-            &format!("BEGIN:VCALENDAR\n{events}END:VCALENDAR"),
-        );
-        assert_eq!(
-            f.core.import(&[file]).unwrap_err(),
-            "many.ics has more than 10,000 events, which is too many for Calendar. Nothing in it was added."
-        );
         assert!(f.week().is_empty());
     }
 

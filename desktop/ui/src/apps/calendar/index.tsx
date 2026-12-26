@@ -5,6 +5,7 @@ import type { CalendarDetails } from "../../gen/apps/CalendarDetails";
 import type { CalendarImported } from "../../gen/apps/CalendarImported";
 import type { CalendarItem } from "../../gen/apps/CalendarItem";
 import type { CalendarKept } from "../../gen/apps/CalendarKept";
+import type { CalendarPreview } from "../../gen/apps/CalendarPreview";
 import type { CalendarSaved } from "../../gen/apps/CalendarSaved";
 import type { CalendarView } from "../../gen/apps/CalendarView";
 import { followContrast } from "../../lib/a11y";
@@ -43,6 +44,8 @@ interface Note {
   undo?: () => Promise<string | null>;
   /** Until it is closed. */
   stays?: boolean;
+  /** A file shown before anything of it is added: its events, and Add. */
+  preview?: CalendarPreview;
 }
 
 function restore(state: string | null): Kept {
@@ -340,9 +343,17 @@ function Calendar({ app }: { app: AppApi }) {
     setNote({ words: got.message, undo: got.added > 0 ? undo : undefined, stays: true });
     keep({ day: to });
     again();
+    // The Add button is gone: the keyboard goes to Undo.
+    if (got.added > 0) go("undo");
   };
-  const takeOpened = async () => took(await ask<CalendarImported | null>({ call: "calendar_opened" }));
-  const chooseFile = () => act("import", async () => took(await ask<CalendarImported | null>({ call: "calendar_import" })));
+  /** A file is shown first: nothing of it is added before Add. */
+  const shown = (got: CalendarPreview | null | undefined) => {
+    if (!got) return;
+    setNote({ words: got.message, preview: got.adds > 0 ? got : undefined, stays: true });
+  };
+  const addShown = () => act("add", async () => took(await ask<CalendarImported | null>({ call: "calendar_add" })));
+  const takeOpened = async () => shown(await ask<CalendarPreview | null>({ call: "calendar_opened" }));
+  const chooseFile = () => act("import", async () => shown(await ask<CalendarPreview | null>({ call: "calendar_import" })));
 
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -472,7 +483,26 @@ function Calendar({ app }: { app: AppApi }) {
         {note && (
           <div>
             <p>{note.words}</p>
-            {note.undo && <Button onClick={undo}>Undo</Button>}
+            {note.preview && (
+              <ul class="shown" aria-label="Events in the file">
+                {note.preview.events.map((e, i) => (
+                  <li key={i}>
+                    <b>{e.title}</b> {e.when}
+                  </li>
+                ))}
+                {note.preview.more > 0 && <li>And {note.preview.more} more</li>}
+              </ul>
+            )}
+            {note.preview && (
+              <Button primary onClick={addShown}>
+                Add
+              </Button>
+            )}
+            {note.undo && (
+              <Button data-at="undo" onClick={undo}>
+                Undo
+              </Button>
+            )}
             <Button aria-label="Close this message" onClick={() => setNote(null)}>
               <Icon name="close" />
             </Button>

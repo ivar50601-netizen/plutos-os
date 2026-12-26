@@ -429,10 +429,19 @@ test("a form that was open while the time zone changed says which one its times 
 
 // ---- importing
 
-test("an import says what it did, shows it, and can be undone", async ({ page }) => {
+test("a file is shown first, and only Add adds it; then it can be undone", async ({ page }) => {
   await open(page);
   await button(page, "Import…").click();
+  await expect(page.getByRole("status").filter({ hasText: "Add 12 events to your calendar? 2 events couldn't be read." })).toBeVisible();
+  const list = page.getByRole("list", { name: "Events in the file" });
+  await expect(list.getByRole("listitem")).toHaveText([/New Year's Day/, /Team lunch/, "And 10 more"]);
+  expect(await sent(page, "calendar_add")).toHaveLength(0);
+  await expect(button(page, "Undo")).toHaveCount(0);
+  await button(page, "Add").click();
   await expect(page.getByRole("status").filter({ hasText: "Added 12 events. 2 events couldn't be read." })).toBeVisible();
+  expect(await sent(page, "calendar_add")).toHaveLength(1);
+  await expect(button(page, "Add")).toHaveCount(0);
+  await expect(button(page, "Undo")).toBeFocused();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("January 2027");
   await button(page, "Undo").click();
   await expect(day(page, "Tuesday 5 January 2027")).toBeFocused();
@@ -441,12 +450,20 @@ test("an import says what it did, shows it, and can be undone", async ({ page })
   // What was changed since stays, and it says so.
   await setReply(page, "calendar_take_back", "1 event that you changed since then was left.");
   await button(page, "Import…").click();
+  await button(page, "Add").click();
   await button(page, "Undo").click();
   await expect(page.getByText("1 event that you changed since then was left.")).toBeVisible();
   await expect(button(page, "Undo")).toHaveCount(0);
 
+  // Closed without Add: nothing is added.
+  await button(page, "Import…").click();
+  await page.getByRole("button", { name: "Close this message" }).click();
+  await expect(button(page, "Add")).toHaveCount(0);
+  expect(await sent(page, "calendar_add")).toHaveLength(2);
+
   // After a save there is nothing to undo any more.
   await button(page, "Import…").click();
+  await button(page, "Add").click();
   await expect(button(page, "Undo")).toBeVisible();
   await button(page, "New event").click();
   await button(page, "Save").click();
@@ -458,14 +475,25 @@ test("an import says what it did, shows it, and can be undone", async ({ page })
   await expect(alert(page)).toHaveText("notes.txt isn't a calendar file. Choose one whose name ends in .ics.");
 });
 
-test("files that Calendar was opened with are taken in, at the start and later", async ({ page }) => {
-  const words = (n: number) => ({ message: `Added ${n} events.`, added: n, day: null });
+test("a file with nothing to add has no Add", async ({ page }) => {
+  await open(page, { calendar_import: { message: "Nothing new: those 3 events are here already.", events: [], more: 0, adds: 0 } });
+  await button(page, "Import…").click();
+  await expect(page.getByRole("status").filter({ hasText: "Nothing new: those 3 events are here already." })).toBeVisible();
+  await expect(button(page, "Add")).toHaveCount(0);
+  await expect(button(page, "Undo")).toHaveCount(0);
+});
+
+test("files that Calendar was opened with are shown, at the start and later, and not added", async ({ page }) => {
+  const words = (n: number) => ({ message: `Add ${n} events to your calendar?`, events: [], more: n, adds: n });
   await open(page, { calendar_opened: words(2) });
-  await expect(page.getByRole("status").filter({ hasText: "Added 2 events." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Add 2 events to your calendar?" })).toBeVisible();
   await setReply(page, "calendar_opened", words(3));
   await emitApp(page, { event: "calendar_opened" });
-  await expect(page.getByRole("status").filter({ hasText: "Added 3 events." })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Add 3 events to your calendar?" })).toBeVisible();
   expect(await sent(page, "calendar_opened")).toHaveLength(2);
+  expect(await sent(page, "calendar_add")).toHaveLength(0);
+  await button(page, "Add").click();
+  await expect(page.getByRole("status").filter({ hasText: "Added 12 events." })).toBeVisible();
 });
 
 test("a file that couldn't be taken in at the start is said", async ({ page }) => {
@@ -548,6 +576,8 @@ for (const { how, size, scale } of [
     await open(page, { calendar_view: { ...VIEW, h12: true }, calendar_opened: REPLIES.calendar_import });
     await page.setViewportSize(size);
     await page.evaluate((s) => document.documentElement.style.setProperty("--text-scale", String(s)), scale);
+    expect(await cutOff(page)).toEqual([]);
+    await button(page, "Add").click();
     expect(await cutOff(page)).toEqual([]);
     await button(page, "Undo").click();
     await show(page, "Week");

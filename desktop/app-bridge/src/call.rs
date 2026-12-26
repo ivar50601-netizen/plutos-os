@@ -1096,10 +1096,14 @@ pub enum AppCall {
         id: String,
         once: bool,
     },
-    /// Calendar: asks for a file and adds its events (a [`crate::CalendarImported`], or null).
+    /// Calendar: asks for a file and shows what adding it would do (a
+    /// [`crate::CalendarPreview`], or null). Nothing is added before `CalendarAdd`.
     CalendarImport,
-    /// Calendar: adds the events of files it was opened with, once (as `CalendarImport`).
+    /// Calendar: the same for the files it was opened with, once.
     CalendarOpened,
+    /// Calendar: adds what the last preview showed (a [`crate::CalendarImported`], or null when
+    /// none waits).
+    CalendarAdd,
     /// Calendar: Undo, for the last import. What was changed since stays: words that say so, or
     /// null.
     CalendarTakeBack,
@@ -2515,6 +2519,7 @@ impl AppCall {
             | AppCall::CalendarPutBack { .. }
             | AppCall::CalendarImport
             | AppCall::CalendarOpened
+            | AppCall::CalendarAdd
             | AppCall::CalendarTakeBack
             | AppCall::CalendarKeep { .. }
             | AppCall::CalendarKept => AppNs::Calendar,

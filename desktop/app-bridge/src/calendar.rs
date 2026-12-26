@@ -134,7 +134,31 @@ pub struct CalendarSaved {
     pub day: String,
 }
 
-/// The reply to `CalendarImport` and `CalendarOpened`.
+/// The reply to `CalendarImport` and `CalendarOpened`: what Add would add. Nothing is added
+/// until the page sends `CalendarAdd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct CalendarPreview {
+    /// "Add 12 events to your calendar? 1 event couldn't be read."
+    pub message: String,
+    /// The first of the events Add would add.
+    pub events: Vec<CalendarPreviewItem>,
+    /// How many more Add would add than are listed.
+    pub more: u32,
+    /// How many Add would add: none, and there is no Add.
+    pub adds: u32,
+}
+
+/// One event of a [`CalendarPreview`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct CalendarPreviewItem {
+    pub title: String,
+    /// "Thursday 24 December, 17:30 to 19:30"
+    pub when: String,
+}
+
+/// The reply to `CalendarAdd`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../ui/src/gen/apps/")]
 pub struct CalendarImported {

@@ -56,6 +56,15 @@ export const REPLIES = {
   calendar_opened: null,
   calendar_kept: null,
   calendar_keep: null,
-  calendar_import: { message: "Added 12 events. 2 events couldn't be read.", added: 12, day: "2027-01-05" },
+  calendar_import: {
+    message: "Add 12 events to your calendar? 2 events couldn't be read.",
+    events: [
+      { title: "New Year's Day", when: "Friday 1 January 2027, all day" },
+      { title: "Team lunch", when: "Tuesday 5 January 2027, 12:30 to 13:30" },
+    ],
+    more: 10,
+    adds: 12,
+  },
+  calendar_add: { message: "Added 12 events. 2 events couldn't be read.", added: 12, day: "2027-01-05" },
   calendar_take_back: null,
 };

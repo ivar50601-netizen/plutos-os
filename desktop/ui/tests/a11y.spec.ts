@@ -906,8 +906,13 @@ const CALENDAR_APP = {
     await page.getByRole("button", { name: /^Starts on/ }).click();
     await expect(page.getByRole("alert").filter({ hasText: "That isn't a time." })).toBeVisible();
   },
+  "a file shown, with Add": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  },
   "an import, with Undo": async (page: Page) => {
     await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
     await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   },
 } as const;

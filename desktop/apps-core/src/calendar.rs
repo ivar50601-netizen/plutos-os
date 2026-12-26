@@ -8,6 +8,7 @@
 
 pub mod edit;
 pub mod here;
+pub mod opening;
 pub mod reminders;
 pub mod words;
 
@@ -427,7 +428,7 @@ fn starts(
         return vec![first];
     };
     let zone = own_zone(event, person);
-    if rule.count.is_some() || from <= first {
+    if rule.count.is_none() || from <= first {
         return walk(rule, first, from, last, zone);
     }
     // A number of times is the same as an end at the last of them, which lets the walk start
