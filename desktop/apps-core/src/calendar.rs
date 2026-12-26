@@ -17,10 +17,12 @@ use chrono::{
     TimeDelta, TimeZone, Utc, Weekday,
 };
 use chrono_tz::Tz;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
 const BIN_DAYS: i64 = 30;
@@ -31,6 +33,9 @@ const MAX_STEPS: i64 = 100_000;
 pub const MAX_OCCURRENCES: usize = 10_000;
 /// How many repeats that are still on may have begun before the days asked for.
 const MAX_BEFORE: usize = 50;
+/// How many last starts of rules with a number of times are remembered (see [`count_end`]);
+/// past that, the memory starts again.
+const MAX_ENDS: usize = 2 * MAX_IMPORT;
 /// The most events one file may add.
 pub const MAX_IMPORT: usize = 10_000;
 /// As a file can write them.
@@ -88,7 +93,7 @@ impl When {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Freq {
     Daily,
     Weekly,
@@ -96,7 +101,7 @@ pub enum Freq {
     Yearly,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Until {
     Date(NaiveDate),
     /// In the event's own zone.
@@ -105,7 +110,7 @@ pub enum Until {
 }
 
 /// The part of RFC 5545's RRULE that Calendar follows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Rule {
     pub freq: Freq,
     pub interval: u32,
@@ -300,6 +305,7 @@ fn days_in(rule: &Rule, y: i32, m: u32, start_day: u32) -> Vec<u32> {
 /// The first day of period `k` of `rule`, and the starts in it, for an event that first starts at
 /// `first`. Nothing when it is further away than a date can say.
 fn period(rule: &Rule, first: NaiveDateTime, k: i64) -> Option<(NaiveDate, Vec<NaiveDateTime>)> {
+    WALKED.with(|n| n.set(n.get() + 1));
     let step = k.checked_mul(rule.interval.into())?;
     let (date, time) = (first.date(), first.time());
     let days = |n: i64| Some(Days::new(n.try_into().ok()?));
@@ -365,6 +371,45 @@ fn skipped(rule: &Rule, first: NaiveDateTime, from: NaiveDateTime) -> i64 {
     (periods / i64::from(rule.interval.max(1)) - MAX_BEFORE as i64 - 1).max(0)
 }
 
+thread_local! {
+    static WALKED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many periods of repeat rules this thread has walked: what the queries cost. For tests.
+#[doc(hidden)]
+pub fn periods_walked() -> u64 {
+    WALKED.with(Cell::get)
+}
+
+/// The first start, the rule and the name of the zone it is followed in.
+type EndKey = (NaiveDateTime, Rule, &'static str);
+
+fn count_ends() -> &'static Mutex<HashMap<EndKey, NaiveDateTime>> {
+    static ENDS: OnceLock<Mutex<HashMap<EndKey, NaiveDateTime>>> = OnceLock::new();
+    ENDS.get_or_init(Mutex::default)
+}
+
+/// The last start of `rule` (which has a number of times) for an event that first starts at
+/// `first`. Finding it means walking every start from the first, so it is found once and
+/// remembered: a view or a reminder's wake far from the first start doesn't walk it again.
+fn count_end(rule: &Rule, first: NaiveDateTime, zone: Tz) -> NaiveDateTime {
+    let key = (first, rule.clone(), zone.name());
+    let known = count_ends().lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied();
+    if let Some(end) = known {
+        return end;
+    }
+    let end = walk(rule, first, first, NaiveDateTime::MAX, zone)
+        .last()
+        .copied()
+        .unwrap_or(first);
+    let mut all = count_ends().lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() >= MAX_ENDS {
+        all.clear();
+    }
+    all.insert(key, end);
+    end
+}
+
 /// The starts of `event`, in its own zone, up to and including `last`, before the excepted
 /// ones are taken out: its first one, then those from `from` on and some before it. The first
 /// start always counts, as RFC 5545 says, and so does every excepted one towards COUNT.
@@ -382,6 +427,28 @@ fn starts(
         return vec![first];
     };
     let zone = own_zone(event, person);
+    if rule.count.is_some() || from <= first {
+        return walk(rule, first, from, last, zone);
+    }
+    // A number of times is the same as an end at the last of them, which lets the walk start
+    // near `from` instead of at the first start.
+    let end = count_end(rule, first, zone);
+    let ended = Rule {
+        count: None,
+        until: Some(Until::Local(end)),
+        ..rule.clone()
+    };
+    walk(&ended, first, from, last, zone)
+}
+
+/// [`starts`] for a repeat by `rule`.
+fn walk(
+    rule: &Rule,
+    first: NaiveDateTime,
+    from: NaiveDateTime,
+    last: NaiveDateTime,
+    zone: Tz,
+) -> Vec<NaiveDateTime> {
     let within_until = |t: NaiveDateTime| match &rule.until {
         None => true,
         Some(Until::Date(d)) => t.date() <= *d,
@@ -917,11 +984,37 @@ impl CalendarStore {
         bytes: &[u8],
         now: i64,
     ) -> Result<Imported, CalendarError> {
+        let (c, done, _) = self.plan_import(calendar, bytes, now)?;
+        self.write(&c)?;
+        Ok(done)
+    }
+
+    /// What [`import_ics`](Self::import_ics) would do, and the events it would add, in the
+    /// file's order. Nothing is written.
+    pub fn preview_ics(
+        &self,
+        calendar: Uuid,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<(Imported, Vec<Event>), CalendarError> {
+        let (mut c, done, new) = self.plan_import(calendar, bytes, now)?;
+        Ok((done, c.events.split_off(new)))
+    }
+
+    /// `calendar` with the file's new events at its end (from the index returned), and what
+    /// an import does.
+    fn plan_import(
+        &self,
+        calendar: Uuid,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<(Calendar, Imported, usize), CalendarError> {
         let read = crate::ical::read(bytes, now);
         if read.events.len() + read.skipped > MAX_IMPORT {
             return Err(CalendarError::TooMany);
         }
         let mut c = self.existing(calendar)?;
+        let new = c.events.len();
         let mut there: HashMap<String, usize> = HashMap::new();
         for (i, e) in c.events.iter().enumerate() {
             there.entry(e.uid.clone()).or_insert(i);
@@ -949,8 +1042,7 @@ impl CalendarStore {
             there.insert(ev.uid.clone(), c.events.len());
             c.events.push(ev);
         }
-        self.write(&c)?;
-        Ok(done)
+        Ok((c, done, new))
     }
 
     pub fn export_ics(&self, calendar: Uuid) -> Result<String, CalendarError> {
