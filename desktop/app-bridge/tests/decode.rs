@@ -1219,7 +1219,6 @@ fn the_editors_calls_belong_to_the_editor_alone() {
     }
 }
 
-
 #[test]
 fn the_editors_calls_are_bounded_and_name_no_file() {
     let change = |n: usize| {

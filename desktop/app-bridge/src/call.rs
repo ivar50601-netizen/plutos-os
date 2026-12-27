@@ -129,7 +129,7 @@ pub const SETTINGS_PAGES: [&str; 20] = [
 /// aliases (`docs`, `sheets`, `slides`) included. The host's command line
 /// knows no other old words, and apps-gen refuses an app in its own folder
 /// whose command or alias is one of these.
-pub const LEGACY_COMMANDS: [&str; 17] = [
+pub const LEGACY_COMMANDS: [&str; 18] = [
     "calculator",
     "contacts",
     "notes",
