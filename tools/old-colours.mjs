@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Fails when a file still uses a colour from the old brown look.
 //   node tools/old-colours.mjs          exit 1 and name each line
-//   node tools/old-colours.mjs --list   counts per file, exit 0
-// tools/old-colours.allow lists the exceptions, each with its reason.
+//   node tools/old-colours.mjs --list   counts per file, exit 0 (1 if an exception is stale)
+// tools/old-colours.allow lists the exceptions, each with its reason. An
+// exception that matches no tracked file fails too: a moved or deleted file's
+// line would otherwise quietly allow a new file at that path later.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -41,12 +43,24 @@ export function parseAllow(text) {
     });
 }
 
+/** Whether a path is one of the exceptions (a path ending in / is a folder). */
+export function allowed(file, allow) {
+  return allow.some((a) => (a.endsWith("/") ? file.startsWith(a) : file === a));
+}
+
+/** The exceptions that match none of the files. */
+export function staleAllow(allow, files) {
+  return allow.filter((a) => !files.some((f) => allowed(f, [a])));
+}
+
 function main() {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
   const allow = parseAllow(readFileSync(join(root, "tools/old-colours.allow"), "utf8"));
-  const skip = (f) => /^(docs|mobile)\//.test(f) || allow.some((a) => (a.endsWith("/") ? f.startsWith(a) : f === a));
   // In a test container the checkout belongs to another user, and git refuses it unless told to trust it.
-  const files = execFileSync("git", ["-c", `safe.directory=${root}`, "ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((f) => f && !skip(f));
+  const tracked = execFileSync("git", ["-c", `safe.directory=${root}`, "ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter(Boolean);
+  const stale = staleAllow(allow, tracked);
+  for (const a of stale) console.log(`tools/old-colours.allow: ${a} matches no file in the repository; remove its line (or fix the path)`);
+  const files = tracked.filter((f) => !allowed(f, allow));
   const list = process.argv.includes("--list");
   let total = 0;
   for (const f of files) {
@@ -64,6 +78,6 @@ function main() {
     else for (const { line, colour } of found) console.log(`${f}:${line}: ${colour}`);
   }
   console.log(total === 0 ? "No old colours." : `${total} old colours. Use a role from desktop/ui/packages/app/src/tokens.css, or its value.`);
-  if (total > 0 && !list) process.exit(1);
+  if ((total > 0 && !list) || stale.length > 0) process.exit(1);
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

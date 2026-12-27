@@ -15,5 +15,6 @@ pub mod podcasts;
 pub mod private;
 pub mod term;
 pub mod vcard;
+pub mod video;
 pub mod viewer;
 pub mod zips;

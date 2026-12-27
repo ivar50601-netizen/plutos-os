@@ -588,8 +588,9 @@ fn no_call_takes_a_path_or_command() {
         // them to their own folders.) The App store's front page, categories
         // and app pages: 4; its picks, updates, Open and Save: 5; charts and
         // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
-        // repeated jobs: 3. Contacts: 11. Calendar: 11.
-        352,
+        // repeated jobs: 3.
+        // Contacts: 11. The Video player's 10. Calendar's 11.
+        362,
         "{call_inline}"
     );
 
@@ -632,6 +633,7 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalendarView>())
         .chain(inline_types_from::<pikko_app_bridge::CalendarPreview>())
+        .chain(inline_types_from::<pikko_app_bridge::VideoEvent>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -1282,6 +1284,63 @@ fn the_calendar_calls_are_bounded() {
         typed(&[("first", "".into())]),
     ] {
         assert!(decode(AppId::Calendar, &raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn the_video_calls_belong_to_the_video_player_alone() {
+    assert_eq!(AppId::Video.app_id(), "org.pikkoos.Video");
+    for raw in [
+        call("video_state", "null"),
+        call("video_open", "null"),
+        call("video_play", r#"{"on":true}"#),
+        call("video_seek", r#"{"at":5400000}"#),
+        call("video_volume", r#"{"percent":100}"#),
+        call("video_mute", r#"{"on":false}"#),
+        call("video_speed", r#"{"percent":50}"#),
+        call("video_speed", r#"{"percent":200}"#),
+        call("video_full_screen", r#"{"on":true}"#),
+        call("video_subtitles", r#"{"track":2}"#),
+        call("video_subtitles", r#"{"track":null}"#),
+        call("video_controls", r#"{"covers":0}"#),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Video, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Video, "{raw}");
+        for other in [
+            AppId::Files,
+            AppId::Photos,
+            AppId::Music,
+            AppId::Settings,
+            AppId::MadeApp,
+        ] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    use AppNs::*;
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Video, ns), ns == App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Video, Music) && !allowed(AppId::Video, Store));
+}
+
+#[test]
+fn the_video_calls_are_bounded() {
+    for raw in [
+        call("video_volume", r#"{"percent":101}"#),
+        call("video_volume", r#"{"percent":-1}"#),
+        call("video_speed", r#"{"percent":49}"#),
+        call("video_speed", r#"{"percent":201}"#),
+        call("video_seek", r#"{"at":-1}"#),
+        call("video_seek", r#"{"at":1.5}"#),
+        call("video_subtitles", r#"{"track":256}"#),
+        call("video_controls", r#"{"covers":101}"#),
+        call("video_open", r#"{"path":"/home/ann/film.webm"}"#),
+    ] {
+        assert!(
+            matches!(decode(AppId::Video, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
     }
 }
 

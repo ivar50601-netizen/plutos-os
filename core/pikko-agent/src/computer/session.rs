@@ -1835,11 +1835,15 @@ impl Session {
         let asked = self.wait_for.take();
         let cond = asked.clone().unwrap_or_else(|| settled.clone());
         let mut out = self.wait(deps, &cond, most).await;
-        if asked.is_some() && matches!(&out, Err(HelperError::Failed(w)) if w == CANT_WAIT) {
-            self.log(format!(
-                "Didn't wait for \"{}\": {CANT_WAIT}",
-                capped(&cond)
-            ));
+        // The helper's refusal starts with `CANT_WAIT` and may say why after it.
+        let refusal = match &out {
+            Err(HelperError::Failed(w)) if asked.is_some() && w.starts_with(CANT_WAIT) => {
+                Some(capped(w))
+            }
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            self.log(format!("Didn't wait for \"{}\": {refusal}", capped(&cond)));
             out = self.wait(deps, &settled, most).await;
         }
         match out {
@@ -2109,7 +2113,7 @@ impl Session {
                     self.pause(SHOW_ME_PAUSED);
                 }
             }
-            Err(HelperError::Failed(w)) if w == CANT_WAIT || w == CANT_WAIT_HERE => {
+            Err(HelperError::Failed(w)) if w.starts_with(CANT_WAIT) || w == CANT_WAIT_HERE => {
                 self.log(format!(
                     "I can't tell when you've done this step: {}",
                     capped(cond)

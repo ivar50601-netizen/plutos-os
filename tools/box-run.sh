@@ -12,10 +12,12 @@
 #
 # Environment: PIKKO_BOX, the SSH destination (default "pikko-box": a Host entry
 # in ~/.ssh/config, e.g.  Host pikko-box / HostName <name>.local / User <you>).
+# Remote paths are built here on purpose (DEST is local; ~ expands on the box).
+# Above the first command, so it covers the whole file (below `set`, it
+# covered only the next line).
+# shellcheck disable=SC2029
 set -euo pipefail
 
-# Remote paths are built here on purpose (DEST is local; ~ expands on the box).
-# shellcheck disable=SC2029
 BOX="${PIKKO_BOX:-pikko-box}"
 FETCH=0
 while [ $# -gt 0 ]; do

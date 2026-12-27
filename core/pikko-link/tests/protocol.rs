@@ -75,6 +75,55 @@ fn frames_round_trip() {
 }
 
 #[test]
+fn an_answer_that_never_reached_agentd_can_be_given_again() {
+    let t0 = Instant::now();
+    let mut q = Questions::new(Duration::from_secs(600));
+    let id = Uuid::new_v4();
+    q.opened(id, t0);
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    assert_eq!(q.take_for_answer(id, true, t0), Err(ALREADY_ANSWERED));
+    q.reopen(id);
+    assert!(q.is_open(id));
+    // It keeps the time it had: the clock did not start again.
+    assert!(q.remaining(id, t0 + Duration::from_secs(590)).is_some());
+    assert!(q.remaining(id, t0 + Duration::from_secs(601)).is_none());
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    // One that agentd or the computer closed is not brought back.
+    let id2 = Uuid::new_v4();
+    q.opened(id2, t0);
+    q.closed(id2, t0);
+    q.reopen(id2);
+    assert_eq!(q.take_for_answer(id2, true, t0), Err(ALREADY_ANSWERED));
+    // Nor one that was never taken, or that ran out of time.
+    q.reopen(Uuid::new_v4());
+    let id3 = Uuid::new_v4();
+    q.opened(id3, t0);
+    assert_eq!(q.take_for_answer(id3, true, t0), Ok(()));
+    q.reopen(id3);
+    assert_eq!(
+        q.take_for_answer(id3, true, t0 + Duration::from_secs(601)),
+        Err(TOO_LATE)
+    );
+}
+
+#[test]
+fn a_question_agentd_settled_is_not_brought_back_by_a_late_failure() {
+    let t0 = Instant::now();
+    let mut q = Questions::new(Duration::from_secs(600));
+    let id = Uuid::new_v4();
+    q.opened(id, t0);
+    assert_eq!(q.take_for_answer(id, true, t0), Ok(()));
+    // agentd ran the answer and closed the question; the phone's call then
+    // timed out, which asks for the question to be put back.
+    q.closed(id, t0);
+    q.reopen(id);
+    assert!(!q.is_open(id));
+    assert_eq!(q.take_for_answer(id, true, t0), Err(ALREADY_ANSWERED));
+    // Nor does it expire later as if nobody had answered.
+    assert!(q.sweep(t0 + Duration::from_secs(601)).is_empty());
+}
+
+#[test]
 fn a_question_takes_one_answer_only() {
     let t0 = Instant::now();
     let mut q = Questions::new(Duration::from_secs(600));
@@ -185,6 +234,139 @@ fn a_handshake_for_one_room_fails_in_another() {
     let mut c = noise::ik_responder(&computer.private, &[2; 16]).unwrap();
     let m1 = noise::write(&mut p, &[]).unwrap();
     assert!(noise::read(&mut c, &m1).is_err());
+}
+
+/// A keyring that can fail to answer, as when its unlock prompt is dismissed.
+struct FlakyKeyring {
+    inner: MemoryStore,
+    fail_reads: std::sync::atomic::AtomicBool,
+}
+
+impl SecretStore for FlakyKeyring {
+    fn get(&self, name: &str) -> Option<String> {
+        self.inner.get(name)
+    }
+    fn read(&self, name: &str) -> Result<Option<String>, pikko_agent::secrets::SecretError> {
+        if self.fail_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            Err(pikko_agent::secrets::SecretError("no answer".into()))
+        } else {
+            Ok(self.inner.get(name))
+        }
+    }
+    fn set(&self, name: &str, value: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        self.inner.set(name, value)
+    }
+}
+
+#[test]
+fn a_keyring_that_does_not_answer_does_not_forget_the_phones() {
+    let keyring = Arc::new(FlakyKeyring {
+        inner: MemoryStore::default(),
+        fail_reads: false.into(),
+    });
+    let store = Store::open(keyring.clone()).unwrap();
+    let key = store.public_key();
+    store
+        .add_phone("Pixel 8", &[9u8; 32], &[4u8; 65], Level::ViewAndApprove)
+        .unwrap();
+    let before = keyring.inner.get(SECRET_NAME).unwrap();
+    // The keyring gives no answer: opening says so, and changes nothing.
+    keyring
+        .fail_reads
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = Store::open(keyring.clone()).err().expect("an error");
+    assert!(err.to_string().contains("keyring"), "{err}");
+    assert_eq!(keyring.inner.get(SECRET_NAME).unwrap(), before);
+    // When it answers again, the phones and the key are still there.
+    keyring
+        .fail_reads
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let again = Store::open(keyring.clone()).unwrap();
+    assert_eq!(again.phones().len(), 1);
+    assert_eq!(again.public_key(), key);
+}
+
+#[test]
+fn a_saved_record_that_cannot_be_read_is_kept_aside_and_the_link_starts_afresh() {
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set(SECRET_NAME, "{ not json").unwrap();
+    let store = Store::open(secrets.clone()).unwrap();
+    assert!(store.phones().is_empty(), "the phones are paired again");
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "{ not json"
+    );
+    // The new record is good, and a second damage keeps the first copy.
+    assert!(Store::open(secrets.clone()).is_ok());
+    secrets.set(SECRET_NAME, "{ again").unwrap();
+    Store::open(secrets.clone()).unwrap();
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "{ not json"
+    );
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad.1")).unwrap(),
+        "{ again"
+    );
+    // Nothing saved at all is a first start, as before.
+    assert!(Store::open(Arc::new(MemoryStore::default())).is_ok());
+}
+
+#[test]
+fn a_record_that_is_not_text_is_kept_aside_as_bytes_and_the_link_starts_afresh() {
+    // The keyring hands back non-text records as NOT_TEXT and hex.
+    let bytes = vec![0xff, 0xfe, 0x00, 0x41];
+    let text = pikko_agent::secrets::text_or_hex(bytes);
+    assert_eq!(text, "not-text:fffe0041");
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set(SECRET_NAME, &text).unwrap();
+    let store = Store::open(secrets.clone()).unwrap();
+    assert!(store.phones().is_empty());
+    assert_eq!(
+        secrets.get(&format!("{SECRET_NAME}.bad")).unwrap(),
+        "not-text:fffe0041"
+    );
+    // Text is returned as it is.
+    assert_eq!(pikko_agent::secrets::text_or_hex(b"ok".to_vec()), "ok");
+}
+
+#[test]
+fn twenty_old_copies_say_so_and_change_nothing() {
+    let secrets = Arc::new(MemoryStore::default());
+    for n in 0..20 {
+        let name = if n == 0 {
+            format!("{SECRET_NAME}.bad")
+        } else {
+            format!("{SECRET_NAME}.bad.{n}")
+        };
+        secrets.set(&name, "old").unwrap();
+    }
+    secrets.set(SECRET_NAME, "{ not json").unwrap();
+    let err = Store::open(secrets.clone()).err().expect("an error");
+    assert!(err.to_string().contains("20 old copies"), "{err}");
+    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
+}
+
+#[test]
+fn a_damaged_record_that_cannot_be_kept_is_left_alone() {
+    struct NoRoom(MemoryStore);
+    impl SecretStore for NoRoom {
+        fn get(&self, name: &str) -> Option<String> {
+            self.0.get(name)
+        }
+        fn set(&self, name: &str, value: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+            if name.contains(".bad") {
+                Err(pikko_agent::secrets::SecretError("full".into()))
+            } else {
+                self.0.set(name, value)
+            }
+        }
+    }
+    let secrets = Arc::new(NoRoom(MemoryStore::default()));
+    secrets.0.set(SECRET_NAME, "{ not json").unwrap();
+    let err = Store::open(secrets.clone()).err().expect("an error");
+    assert!(err.to_string().contains("left them as they are"), "{err}");
+    assert_eq!(secrets.get(SECRET_NAME).unwrap(), "{ not json");
 }
 
 #[test]

@@ -593,3 +593,67 @@ fn the_system_runner_lets_a_program_run_up_to_the_limit_it_is_given() {
         .unwrap();
     assert_eq!(out, "done");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_put_back_is_in_plain_words_with_no_system_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Downloads");
+    fs::create_dir_all(&folder).unwrap();
+    let a = folder.join("a.zip");
+    fs::write(&a, b"a").unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let snap = store
+        .before(&plan("storage.delete", "x", vec![a.display().to_string()]))
+        .await
+        .unwrap();
+
+    // The folder it came from can't be written to now.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = fs::write(folder.join("probe"), b"x");
+    let result = store.restore(&snap).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    if probe.is_ok() {
+        eprintln!("skipped: permissions don't apply here (running as root?)");
+        return;
+    }
+
+    let err = result.unwrap_err().to_string();
+    assert!(!err.contains("os error"), "{err}");
+    assert!(err.contains("not allowed"), "{err}");
+}
+
+#[test]
+fn every_kind_of_file_error_has_a_plain_sentence() {
+    use std::io::Error;
+    // Real system errors carry "(os error N)" in their own text; none may
+    // reach the person. (EACCES, ENOSPC, ENOENT, EROFS, EIO.)
+    for (code, want) in [
+        (13, "not allowed"),
+        (28, "disk is full"),
+        (2, "isn't there"),
+        (30, "read-only"),
+        (5, "something unexpected"),
+    ] {
+        let raw = Error::from_raw_os_error(code);
+        assert!(
+            raw.to_string().contains("os error"),
+            "the input must be a system error"
+        );
+        let text = UndoError::from(raw).to_string();
+        assert!(!text.contains("os error"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
+}
+
+#[test]
+fn an_error_this_crate_wrote_keeps_its_own_plain_words() {
+    let e = std::io::Error::other("it contains a special file I can't copy");
+    let text = UndoError::from(e).to_string();
+    assert!(
+        text.contains("it contains a special file I can't copy"),
+        "{text}"
+    );
+    assert!(!text.contains("unexpected"), "{text}");
+}

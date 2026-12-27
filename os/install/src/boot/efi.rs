@@ -7,8 +7,11 @@
 use pikko_os_core::Runner;
 use std::path::{Path, PathBuf};
 
-/// The label of our firmware entry.
-pub const PIKKO_LABEL: &str = "Pikko OS";
+/// The label of our firmware entry, as the computer's own boot menu shows it.
+pub const PIKKO_LABEL: &str = "Plutos OS";
+/// Labels our entry had before. An entry with one of these, pointing at our shim, is still
+/// ours: it is used as it is (entries are never renamed) and no second one is added.
+pub const OLD_PIKKO_LABELS: &[&str] = &["Pikko OS"];
 /// Where our shim lives on the ESP (firmware path syntax, as efibootmgr wants it).
 pub const PIKKO_LOADER: &str = "\\EFI\\pikko\\shimx64.efi";
 /// Windows' loader on the ESP, in the path form GRUB and the file system use.
@@ -89,10 +92,10 @@ impl BootState {
         self.entries.iter().find(|e| e.num == num)
     }
 
-    /// Our entry: our label, pointing at our shim.
+    /// Our entry: our label (or one it had before), pointing at our shim.
     pub fn pikko(&self) -> Option<&BootEntry> {
         self.entries.iter().find(|e| {
-            e.label == PIKKO_LABEL
+            (e.label == PIKKO_LABEL || OLD_PIKKO_LABELS.contains(&e.label.as_str()))
                 && e.detail
                     .to_ascii_lowercase()
                     .replace('/', "\\")

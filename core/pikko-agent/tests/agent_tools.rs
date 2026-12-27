@@ -525,3 +525,54 @@ async fn the_schemas_forbid_extra_keys_and_bound_their_lists() {
 
 #[allow(dead_code)]
 fn _unused(_: &Path) {}
+
+#[tokio::test]
+async fn refusals_for_missing_or_odd_arguments_use_no_field_names() {
+    let e = env();
+    e.file("Downloads/a.pdf", b"A");
+    let cases = [
+        ("files.create", json!({"name": "n.txt"})),
+        ("files.create", json!({"folder": e.p("Documents")})),
+        (
+            "files.create",
+            json!({"folder": e.p("Documents"), "name": "n.txt", "text": 5}),
+        ),
+        (
+            "files.create",
+            json!({"folder": e.p("Documents"), "name": "n.txt", "bogus_key": 1}),
+        ),
+        (
+            "files.move",
+            json!({"moves": [{"from": e.p("Downloads/a.pdf")}]}),
+        ),
+        ("files.rename", json!({"file": e.p("Downloads/a.pdf")})),
+        ("files.rename", json!({"new_name": "b.pdf"})),
+        ("files.trash", json!({"paths": [7]})),
+    ];
+    for (tool, args) in cases {
+        let r = e
+            .exec
+            .submit(
+                ToolCall {
+                    tool: tool.into(),
+                    args: args.clone(),
+                },
+                false,
+            )
+            .await;
+        let Submit::Refused(msg) = r else {
+            panic!("{tool} {args}: {r:?}");
+        };
+        for word in [
+            "to_folder",
+            "new_name",
+            "bogus_key",
+            "copy_from",
+            "from_",
+            "must be",
+        ] {
+            assert!(!msg.contains(word), "{tool} {args}: {msg}");
+        }
+        assert!(msg.ends_with('.'), "{tool} {args}: {msg}");
+    }
+}

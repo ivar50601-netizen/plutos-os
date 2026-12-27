@@ -12,6 +12,58 @@ fn eight_gb_boundary() {
     assert_eq!(part(&r, Part::Memory).verdict, Verdict::Works);
 }
 
+/// `/proc/meminfo` as the kernel writes it: `MemTotal` in KiB, a little
+/// under the sticker size because the firmware and kernel keep a share.
+fn mem_kib(kib: u64) -> Fake {
+    Fake::laptop().file(
+        "/proc/meminfo",
+        &format!("MemTotal:       {kib} kB\nMemFree: 1 kB\n"),
+    )
+}
+
+#[test]
+fn memory_reads_as_the_size_on_the_sticker() {
+    // MemTotal values from machines sold as 8, 16 and 32 GB.
+    for (kib, sticker) in [
+        (7_990_000, "8 GB"),
+        (8_046_000, "8 GB"),
+        (16_223_000, "16 GB"),
+        (16_340_000, "16 GB"),
+        (32_648_000, "32 GB"),
+        (32_852_000, "32 GB"),
+    ] {
+        let r = check(&mem_kib(kib));
+        let m = part(&r, Part::Memory);
+        assert_eq!(m.verdict, Verdict::Works, "{kib}");
+        assert_eq!(m.words, format!("{sticker} of memory. Plenty."), "{kib}");
+    }
+}
+
+#[test]
+fn too_little_memory_names_the_size_on_the_sticker() {
+    // A 4 GB machine.
+    let r = check(&mem_kib(3_920_000));
+    let m = part(&r, Part::Memory);
+    assert_eq!(m.verdict, Verdict::WontWorkYet);
+    assert_eq!(
+        m.words,
+        "This computer has 4 GB of memory. Plutos OS needs at least 8 GB."
+    );
+}
+
+#[test]
+fn just_under_the_limit_never_reads_as_8_gb() {
+    // 7.3 GiB is under the 8 000 000 000-byte limit but rounds up to 8:
+    // "has 8 GB ... needs at least 8 GB" would make no sense.
+    let r = check(&mem_kib(7_650_000));
+    let m = part(&r, Part::Memory);
+    assert_eq!(m.verdict, Verdict::WontWorkYet);
+    assert_eq!(
+        m.words,
+        "This computer has a little less than 8 GB of memory. Plutos OS needs at least 8 GB."
+    );
+}
+
 #[test]
 fn nvidia_gpu_is_works_after_fix() {
     let s = Fake::laptop().cmd(&["lspci", "-nn"], include_str!("fixtures/lspci_nvidia.txt"));

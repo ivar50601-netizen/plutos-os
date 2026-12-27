@@ -90,7 +90,9 @@ impl StorageCleanup {
         self.staging.canonicalize().ok()
     }
 
-    fn candidates(&self) -> Vec<PathBuf> {
+    /// What cleanup would move, and how many items were left out because
+    /// their names aren't valid text (the plan lists paths as text).
+    fn candidates(&self) -> (Vec<PathBuf>, usize) {
         let dirs = self.platform.cleanup_dirs(&self.home);
         let downloads = dirs.downloads.canonicalize().ok();
         let cache = dirs.cache.canonicalize().ok();
@@ -143,8 +145,11 @@ impl StorageCleanup {
             Some(s) => !p.starts_with(s) && !s.starts_with(p),
             None => true,
         });
+        let before = out.len();
+        out.retain(|p| p.to_str().is_some());
+        let skipped = before - out.len();
         out.sort();
-        out
+        (out, skipped)
     }
 
     /// Checks a path from a plan. `Ok(None)` means it is already gone.
@@ -173,18 +178,29 @@ impl StorageCleanup {
 
 impl StorageCleanup {
     fn plan_sync(&self) -> Result<ActionPlan, ToolError> {
-        let items = self.candidates();
+        let (items, skipped) = self.candidates();
         if items.is_empty() {
-            return Err(ToolError::Failed(
-                "There's nothing to clean up right now.".into(),
-            ));
+            return Err(ToolError::Failed(if skipped == 0 {
+                "There's nothing to clean up right now.".into()
+            } else {
+                "The only things left have names with characters I can't read, so I left them alone."
+                    .into()
+            }));
         }
         let total: u64 = items.iter().map(|p| tree_size(p)).sum();
         Ok(ActionPlan {
             action: "storage.delete".into(),
             summary: format!(
-                "Moves {} to a recoverable area; the space is freed after {STAGING_KEEP_DAYS} days or when you empty it now.",
-                human_size(total)
+                "Moves {} to a recoverable area; the space is freed after {STAGING_KEEP_DAYS} days or when you empty it now.{}",
+                human_size(total),
+                match skipped {
+                    0 => String::new(),
+                    1 =>
+                        " I left 1 item alone because its name has characters I can't read.".into(),
+                    n => format!(
+                        " I left {n} items alone because their names have characters I can't read."
+                    ),
+                }
             ),
             details: items.iter().map(|p| p.display().to_string()).collect(),
             needs_undo: true,

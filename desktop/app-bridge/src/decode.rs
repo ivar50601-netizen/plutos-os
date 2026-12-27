@@ -10,6 +10,7 @@ use crate::calendar::{
 };
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
 use crate::contacts::MAX_CONTACTS_QUERY;
+use crate::video::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED};
 use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
 use pikko_bridge::MAX_MESSAGE_BYTES;
 
@@ -178,6 +179,7 @@ fn decode_as(
     check_music(&env.body)?;
     check_calendar(&env.body)?;
     check_prefs(&env.body)?;
+    check_video(&env.body)?;
     check_ai(&env.body)?;
     check_phone(&env.body)?;
     check_notify(&env.body)?;
@@ -722,6 +724,23 @@ fn check_photos(call: &AppCall) -> Result<(), AppError> {
 
 /// The longest Music search, in characters.
 pub const MAX_MUSIC_QUERY_CHARS: usize = 100;
+
+fn check_video(call: &AppCall) -> Result<(), AppError> {
+    match call {
+        AppCall::VideoVolume { percent } if *percent > 100 => {
+            Err(AppError::Malformed("volume out of range".into()))
+        }
+        AppCall::VideoControls { covers } if *covers > 100 => {
+            Err(AppError::Malformed("controls out of range".into()))
+        }
+        AppCall::VideoSpeed { percent }
+            if !(MIN_VIDEO_SPEED..=MAX_VIDEO_SPEED).contains(percent) =>
+        {
+            Err(AppError::Malformed("speed out of range".into()))
+        }
+        _ => Ok(()),
+    }
+}
 
 /// Music's size limits.
 fn check_music(call: &AppCall) -> Result<(), AppError> {

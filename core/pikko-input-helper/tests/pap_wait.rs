@@ -681,7 +681,11 @@ async fn what_cant_be_watched_is_refused_in_words() {
         .id;
     let d = w.desktop.lock().unwrap();
     let cant = || Err(HelperError::Failed(CANT_WAIT.into()));
-    assert_eq!(prepare(&d, "wait a bit").map(|_| ()), cant());
+    // A condition it can't read is refused with CANT_WAIT and a reason.
+    match prepare(&d, "wait a bit") {
+        Err(HelperError::Failed(why)) => assert!(why.starts_with(CANT_WAIT), "{why}"),
+        other => panic!("{other:?}"),
+    }
     assert_eq!(
         prepare(&d, &format!("exists #{bridge_node}")).map(|_| ()),
         cant(),

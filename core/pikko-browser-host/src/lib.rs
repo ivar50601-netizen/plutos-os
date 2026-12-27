@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 /// Page text beyond this many bytes is cut (on a character boundary).
 pub const MAX_TEXT_BYTES: usize = 200 * 1024;
 pub const MAX_TITLE_CHARS: usize = 300;
+/// The most one request line to agentd may take: agentd's own limit, shared
+/// through `pikko-ipc`. The page text is cut to fit under it, escaping and all.
+pub const MAX_AGENTD_REQUEST_BYTES: usize = pikko_ipc::MAX_REQUEST_LINE_BYTES;
 /// The most a frame from the browser may hold: the text cap plus room for JSON
 /// escaping of it and the title.
 pub const MAX_FRAME: usize = 1024 * 1024;
@@ -100,6 +103,35 @@ pub fn truncate_on_char_boundary(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
+/// Cuts page `text` so the whole summarise request, as one JSON line, is at
+/// most [`MAX_AGENTD_REQUEST_BYTES`]. Quotes, new lines and the like grow when
+/// written as JSON, so the line itself is measured, not just the text.
+fn fit_in_one_line<'a>(title: &str, text: &'a str) -> &'a str {
+    let line_len = |text: &str| {
+        let req = Request::SummarisePage {
+            title: title.to_string(),
+            text: text.to_string(),
+        };
+        // One more byte for the new line that ends it.
+        serde_json::to_string(&req).map_or(usize::MAX, |s| s.len() + 1)
+    };
+    let mut text = text;
+    loop {
+        let len = line_len(text);
+        if len <= MAX_AGENTD_REQUEST_BYTES {
+            return text;
+        }
+        // A byte cut removes at least one byte of the line, and at most six
+        // (a control character written as \u0001), so cut no more than the
+        // excess over six and look again.
+        let cut = (len - MAX_AGENTD_REQUEST_BYTES).div_ceil(6).min(text.len());
+        text = truncate_on_char_boundary(text, text.len() - cut);
+        if text.is_empty() {
+            return text;
+        }
+    }
+}
+
 fn cap_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
@@ -160,7 +192,8 @@ pub fn handle(raw: &[u8], agent: &dyn Agent) -> Value {
         },
         Incoming::Summarise { title, text } => {
             let title = cap_chars(&title, MAX_TITLE_CHARS);
-            let text = truncate_on_char_boundary(&text, MAX_TEXT_BYTES).to_string();
+            let text = truncate_on_char_boundary(&text, MAX_TEXT_BYTES);
+            let text = fit_in_one_line(&title, text).to_string();
             match agent.send(&Request::SummarisePage { title, text }) {
                 None => error(NOT_RUNNING),
                 Some(Response::Done { message, place, .. }) => {
@@ -221,5 +254,75 @@ pub fn run(r: &mut impl Read, w: &mut impl Write, agent: &dyn Agent) -> io::Resu
             }
             Err(HostError::Io(e)) => return Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Seen(RefCell<Vec<String>>);
+
+    impl Agent for Seen {
+        fn send(&self, req: &Request) -> Option<Response> {
+            let mut line = serde_json::to_string(req).unwrap();
+            line.push('\n');
+            assert!(
+                line.len() <= MAX_AGENTD_REQUEST_BYTES,
+                "{} bytes is more than agentd reads",
+                line.len()
+            );
+            if let Request::SummarisePage { text, .. } = req {
+                self.0.borrow_mut().push(text.clone());
+            }
+            Some(Response::Done {
+                message: "ok".into(),
+                place: Some(Where::Device),
+                change_id: None,
+                result: None,
+            })
+        }
+    }
+
+    fn summarise(title: &str, text: &str) -> (Value, Vec<String>) {
+        let agent = Seen(RefCell::new(Vec::new()));
+        let raw =
+            serde_json::to_vec(&json!({"type":"summarise","title":title,"text":text})).unwrap();
+        let reply = handle(&raw, &agent);
+        (reply, agent.0.into_inner())
+    }
+
+    #[test]
+    fn a_long_page_is_cut_to_fit_agentds_line() {
+        for (name, text) in [
+            ("plain", "a".repeat(100 * 1024)),
+            ("quotes", "\"".repeat(100 * 1024)),
+            ("newlines", "x\n".repeat(60 * 1024)),
+            ("tamil", "தமிழ்".repeat(10_000)),
+            ("emoji", "😀".repeat(40_000)),
+            ("controls", "\u{1}".repeat(100 * 1024)),
+        ] {
+            let (reply, seen) = summarise("A long article", &text);
+            assert_eq!(reply["type"], "summary", "{name}: {reply}");
+            assert_eq!(seen.len(), 1, "{name}");
+            assert!(!seen[0].is_empty(), "{name}");
+            assert!(text.starts_with(&seen[0]), "{name}: a cut keeps the start");
+        }
+    }
+
+    #[test]
+    fn a_short_page_goes_whole() {
+        let (_, seen) = summarise("t", "A short page.");
+        assert_eq!(seen, vec!["A short page.".to_string()]);
+        let page = "b".repeat(20 * 1024);
+        let (_, seen) = summarise("t", &page);
+        assert_eq!(seen[0], page);
+    }
+
+    #[test]
+    fn most_of_a_plain_page_survives() {
+        let (_, seen) = summarise("t", &"a".repeat(100 * 1024));
+        assert!(seen[0].len() > 60 * 1024, "{}", seen[0].len());
     }
 }

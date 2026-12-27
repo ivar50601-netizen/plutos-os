@@ -4,7 +4,10 @@ Description=Give a prepared update a few minutes to reach the sign-in screen
 ConditionPathExists=/var/lib/pikko/snapup/enabled
 
 [Timer]
-OnBootSec=5min
+# Counted from when this timer starts with the system, so after the disk password on an
+# encrypted computer: OnBootSec would count from power-on, and a password typed more than
+# five minutes later would make the guard restart a start that never had its chance.
+OnActiveSec=5min
 AccuracySec=10s
 
 [Install]

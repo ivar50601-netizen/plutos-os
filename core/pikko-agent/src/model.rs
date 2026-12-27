@@ -119,11 +119,25 @@ pub enum Reply {
     ToolCalls(Vec<ToolCall>),
 }
 
+/// What a refusal code means for the person, in plain words. The code itself
+/// stays in the error's debug form, for logs.
+fn status_words(code: u16) -> &'static str {
+    match code {
+        401 | 403 => "The cloud didn't accept your cloud AI key. You can check it in Settings.",
+        402 => {
+            "Your cloud AI account has run out of credit. Add some with your provider, then try again."
+        }
+        429 => "The cloud AI is busy, or has had too many requests. Wait a minute, then try again.",
+        500..=599 => "The cloud AI service has a problem on its side. Try again in a little while.",
+        _ => "The cloud AI turned my request down. Try again, or check your key in Settings.",
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     #[error("I couldn't reach the model.")]
     Unreachable,
-    #[error("The model turned me away (code {0}).")]
+    #[error("{}", status_words(*.0))]
     Status(u16),
     #[error("You've reached your monthly limit for cloud AI.")]
     CapReached,
@@ -716,6 +730,13 @@ fn cloud_fallback_notice(e: &ModelError) -> &'static str {
         }
         ModelError::CapReached => {
             "You've reached your monthly limit for cloud AI, so I used this device instead."
+        }
+        ModelError::Status(402) => {
+            "Your cloud AI account has run out of credit, so I used this device instead."
+        }
+        ModelError::Status(429) => "The cloud AI is busy right now, so I used this device instead.",
+        ModelError::Status(500..=599) => {
+            "The cloud AI service has a problem, so I used this device instead."
         }
         ModelError::KeyringLocked => {
             "I couldn't get your OpenRouter key because the keyring is locked or not answering. Unlock it, or add your OpenRouter key in Settings again. I used this device instead."

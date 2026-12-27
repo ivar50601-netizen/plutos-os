@@ -66,7 +66,7 @@ cat >"$M/usr/sbin/unattended-upgrade" <<'S'
 update-grub
 grub-install
 case "$(cat /etc/uu-mode)" in
-  sleep) : >/run/uu-started; sleep 300 ;;
+  sleep) : >/var/log/uu-started; sleep 300 ;;
   none) exit 0 ;;
   upgrade)
     sed -i 's/^Version: 1$/Version: 2/' /var/lib/dpkg/status
@@ -88,6 +88,12 @@ export PIKKO_ROOT="$M" PIKKO_VAR="$M/var/lib/pikko" PIKKO_CMDLINE="$W/cmdline"
 mode() { echo "$1" >"$M/etc/uu-mode"; }
 envv() { grub-editenv "$M/boot/grub/grubenv" list; }
 subvols() { btrfs subvolume list "$M" | sed -n 's|.* path ||p'; }
+# A prepared (or half-made) root: a subvolume under @roots, seen as /.pikko-roots. The layout's own
+# @roots subvolume is not one.
+roots_made() { subvols | grep -E '(^|/)(\.pikko-roots|@roots)/'; }
+# The update gets its own empty /run (os/snapup/src/chroot.rs), so the stub says it has started in
+# the snapshot's /var/log, which is visible from here under /.pikko-roots.
+uu_started() { compgen -G "$M/.pikko-roots/*/var/log/uu-started" >/dev/null; }
 
 # `/` outside /.pikko-roots, /var/lib/pikko and /boot/grub (plus this root's own kernel folder)
 rhash() {
@@ -105,19 +111,18 @@ mode upgrade
 mv "$M/etc/apt/apt.conf.d/52pikko-auto-updates" "$M/etc/apt/apt.conf.d/52pikko-auto-updates.disabled"
 H0="$(rhash)"; E0="$(envv)"
 out="$("$BIN" prepare 2>&1)"; rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "Automatic updates are off" && [ -z "$(subvols | grep '^.pikko-roots\|@roots')" ] \
+[ "$rc" != 0 ] && echo "$out" | grep -q "Automatic updates are off" && [ -z "$(roots_made)" ] \
   && [ "$(envv)" = "$E0" ] && [ "$(rhash)" = "$H0" ] \
   && ok pikko_updates_off_stops_prepare || bad pikko_updates_off_stops_prepare "rc=$rc out=$out"
 mv "$M/etc/apt/apt.conf.d/52pikko-auto-updates.disabled" "$M/etc/apt/apt.conf.d/52pikko-auto-updates"
 
 # ---- killed_prepare_leaves_no_try_variable_and_next_run_cleans_up ---------------------------------
 mode sleep
-rm -f "$M/run/uu-started" /run/uu-started
 H0="$(rhash)"; E0="$(envv)"
 setsid "$BIN" prepare >"$W/killed.out" 2>&1 &
 KPID=$!
-for _ in $(seq 1 100); do [ -e /run/uu-started ] && break; sleep 0.3; done
-if [ ! -e /run/uu-started ]; then
+for _ in $(seq 1 100); do uu_started && break; sleep 0.3; done
+if ! uu_started; then
   bad killed_prepare "the update never started: $(cat "$W/killed.out")"
 else
   mapfile -t half < <(ls -A "$M/.pikko-roots" | grep -v incomplete)

@@ -133,6 +133,11 @@ pub struct MadeApp {
     pub updated_unix: u64,
 }
 
+/// The most one request line to agentd may take, newline included. A longer
+/// line is refused with one error. agentd reads with it, and the browser
+/// helper cuts page text to fit under it, so the two can't drift.
+pub const MAX_REQUEST_LINE_BYTES: usize = 64 * 1024;
+
 fn is_false(b: &bool) -> bool {
     !*b
 }

@@ -151,6 +151,23 @@ pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64
     Some(latest + period)
 }
 
+/// Moves a jobs file that can't be used to `jobs.json.bad`, or to the first
+/// `jobs.json.bad.<n>` not taken, so an earlier damaged copy is never written
+/// over. False when it could not be moved.
+fn keep_aside(p: &Path) -> bool {
+    let first = p.with_extension("json.bad");
+    let mut to = first.clone();
+    for n in 1..=100 {
+        if !to.exists() {
+            return std::fs::rename(p, &to).is_ok();
+        }
+        let mut name = first.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{n}"));
+        to = first.with_file_name(name);
+    }
+    false
+}
+
 /// The first moment the local clock reads `wall` (a local time, as seconds counted on the clock),
 /// in a zone whose offset changes (summer time). A time in an hour that happens twice (clocks going
 /// back) is its first pass; a time the clocks skip (going forward) is the moment they jump.
@@ -411,7 +428,7 @@ impl JobManager {
         JobManager::build(None, clock)
     }
 
-    fn build(path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
+    fn build(mut path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
         let mut jobs: Vec<Entry> = Vec::new();
         if let Some(p) = &path {
             match std::fs::read_to_string(p) {
@@ -429,12 +446,27 @@ impl JobManager {
                     }
                     _ => {
                         // Never lose what was there: keep it beside, start over.
-                        let _ = std::fs::rename(p, p.with_extension("json.bad"));
-                        eprintln!("agentd: standing jobs file was damaged; moved aside");
+                        if keep_aside(p) {
+                            eprintln!("agentd: standing jobs file was damaged; moved aside");
+                        } else {
+                            eprintln!(
+                                "agentd: standing jobs file was damaged and could not be moved; left as it is"
+                            );
+                            path = None;
+                        }
                     }
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("agentd: standing jobs file not read: {e}"),
+                Err(e) => {
+                    // Not found is a first start; anything else (bad bytes,
+                    // a passing read error) must not be written over.
+                    eprintln!("agentd: standing jobs file not read: {e}");
+                    if !keep_aside(p) {
+                        // Could not keep it aside: leave the file alone and
+                        // keep this run's jobs in memory only.
+                        path = None;
+                    }
+                }
             }
         }
         if !jobs.iter().any(|e| e.stored.id == BRIEF_ID) {

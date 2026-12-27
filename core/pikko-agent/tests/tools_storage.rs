@@ -634,3 +634,55 @@ fn one_stuck_batch_does_not_keep_the_others_on_the_disk() {
         "a new batch stays"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_name_that_is_not_valid_text_is_skipped_and_the_rest_is_cleared() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let e = env();
+    let bin = e.home.join(".local/share/Trash/files");
+    write(&bin.join("good.iso"), b"good");
+    // "café.txt" saved in Latin-1: the single byte E9.
+    let odd = bin.join(OsStr::from_bytes(b"caf\xe9.txt"));
+    if fs::write(&odd, b"odd").is_err() {
+        eprintln!("skipped: this file system refuses names that aren't valid text");
+        return;
+    }
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 1);
+    assert!(plan.details[0].ends_with("good.iso"));
+    assert!(
+        plan.summary.contains("left 1 item alone"),
+        "{}",
+        plan.summary
+    );
+
+    let mut reg = Registry::new();
+    reg.register(Box::new(tool));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let Submit::NeedsApproval { id, .. } = exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    else {
+        panic!("expected a question");
+    };
+    assert!(matches!(
+        exec.approve(id).await.unwrap().0,
+        Outcome::Done { .. }
+    ));
+    assert!(!bin.join("good.iso").exists());
+    assert!(odd.exists(), "the odd file is left where it was");
+}

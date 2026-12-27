@@ -42,8 +42,26 @@ pub enum UndoError {
 
 impl From<io::Error> for UndoError {
     fn from(e: io::Error) -> Self {
-        UndoError::Failed(format!("A file operation didn't work ({e})"))
+        UndoError::Failed(format!("A file operation didn't work ({})", plain_io(&e)))
     }
+}
+
+/// What went wrong with a file, in words for someone who has never used
+/// Linux. Never the system's own text ("os error 13").
+pub fn plain_io(e: &io::Error) -> String {
+    // An error this crate made itself ("it contains a special file I can't
+    // copy") already says it in plain words; only the system's are mapped.
+    if e.raw_os_error().is_none() && e.get_ref().is_some() {
+        return e.to_string();
+    }
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "I'm not allowed to change it",
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "the disk is full",
+        io::ErrorKind::NotFound => "it isn't there",
+        io::ErrorKind::ReadOnlyFilesystem => "that place is read-only",
+        _ => "something unexpected went wrong",
+    }
+    .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,7 +294,7 @@ impl CommandRunner for SystemRunner {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
-                let detail = format!("I couldn't start {prog} ({e})");
+                let detail = format!("I couldn't start {prog} ({})", plain_io(&e));
                 if e.kind() == std::io::ErrorKind::NotFound {
                     UndoError::CommandMissing {
                         prog: prog.to_string(),
@@ -305,7 +323,7 @@ impl CommandRunner for SystemRunner {
                     )));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(UndoError::Failed(format!("I lost track of {prog} ({e})"))),
+                Err(_) => return Err(UndoError::Failed(format!("I lost track of {prog}"))),
             }
         };
         let out = reader.join().unwrap_or_default();
@@ -1707,7 +1725,7 @@ fn add_task_path(
         .and_then(|()| copy_tree(p, &to));
     if let Err(e) = copied {
         let _ = fs::remove_dir_all(dir.join(n.to_string()));
-        return vec![format!("I couldn't copy {} ({e}).", shown(p))];
+        return vec![format!("I couldn't copy {} ({}).", shown(p), plain_io(&e))];
     }
     *room.bytes += size;
     *room.entries += count + watched.as_ref().map_or(0, Vec::len);
@@ -2045,7 +2063,9 @@ fn restore_entry(path: &Path, copy: &Path, left: &HashSet<PathBuf>, aside: &mut 
                         restore_entry(&path.join(e.file_name()), &e.path(), left, aside);
                     }
                 }
-                Err(e) => aside.failed.push(format!("{} ({e})", path.display())),
+                Err(e) => aside
+                    .failed
+                    .push(format!("{} ({})", path.display(), plain_io(&e))),
             }
             return;
         }
@@ -2073,7 +2093,9 @@ fn restore_entry(path: &Path, copy: &Path, left: &HashSet<PathBuf>, aside: &mut 
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| copy_tree(copy, path))
     {
-        aside.failed.push(format!("{} ({e})", path.display()));
+        aside
+            .failed
+            .push(format!("{} ({})", path.display(), plain_io(&e)));
     }
 }
 

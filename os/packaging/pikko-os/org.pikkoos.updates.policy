@@ -4,7 +4,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Plutos OS</vendor>
-  <vendor_url>https://pikkoos.org</vendor_url>
+  <vendor_url>https://plutos-os.com</vendor_url>
 
   <!-- Settings' Updates & recovery page runs `pkexec /usr/bin/pikko updates channel ...` and
        `pkexec /usr/bin/pikko updates now`, the same commands as `sudo pikko updates ...`.

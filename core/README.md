@@ -6,6 +6,7 @@ talks to a local or cloud model. `pikko` is a small command-line client.
 
 - `pikko-agent`: the library with all the logic (tiers, tools, undo, executor, router, models, guard).
 - `agentd`: the daemon. Listens on `$XDG_RUNTIME_DIR/pikko/agentd.sock` (mode 0600), one JSON line per message.
+- `pikko-ipc`: the messages on the socket. [Its README](pikko-ipc/README.md) is the guide for writing your own client.
 - `pikko-input-helper`: the one process that sees the screen and sends mouse and keyboard input; `agentd` starts it as a child ([README](pikko-input-helper/README.md)).
 - `pikko-cli`: the `pikko` command (`ask`, `approve`, `undo`, `history`, `updates` and more; `pikko --help` lists them all).
 

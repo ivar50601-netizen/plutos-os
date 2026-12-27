@@ -40,6 +40,7 @@ mod storage;
 mod system;
 pub mod token;
 mod updates;
+mod video;
 
 pub use access::AccessReply;
 pub use accounts::{AccountView, AccountsListReply, PasswordChangeReply};
@@ -124,4 +125,7 @@ pub use system::{AboutInfoReply, DevInfoReply, SshState, TimeInfoReply};
 pub use updates::{
     MajorUpgradeView, UpdateChannel, UpdateChannelReply, UpdateItemView, UpdateMode,
     UpdateRecordView, UpdatesReply,
+};
+pub use video::{
+    MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, VideoEvent, VideoStatus, VideoView, VideoWords, speed_of_rate,
 };
