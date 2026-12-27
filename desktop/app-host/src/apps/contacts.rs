@@ -734,7 +734,9 @@ impl ContactsCore {
                 Err(e) => return Err(SaveError::Io(e)),
             };
             let text = vcard::write(&people);
-            editor::save(&file, text.as_bytes(), was).map(|_| text.len() as u64)
+            // The cards stay in the address book, so a file written over in
+            // place has nothing else to keep first.
+            editor::save(&file, text.as_bytes(), was, || Ok(())).map(|_| text.len() as u64)
         };
         let size = save().map_err(|e| match e {
             SaveError::ChangedOnDisk => {
