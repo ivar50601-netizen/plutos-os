@@ -26,6 +26,7 @@ pub const APPS: [&str; 7] = [
     "org.pikkoos.Viewer",
     "org.pikkoos.Editor",
     "org.pikkoos.Settings",
+    "org.pikkoos.Video",
 ];
 
 /// Whether every window of `app_id` is minimised: `None` when it has no

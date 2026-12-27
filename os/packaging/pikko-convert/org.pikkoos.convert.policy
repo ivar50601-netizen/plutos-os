@@ -4,7 +4,7 @@
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
   <vendor>Plutos OS</vendor>
-  <vendor_url>https://pikkoos.org</vendor_url>
+  <vendor_url>https://plutos-os.com</vendor_url>
 
   <action id="org.pikkoos.convert">
     <description>Switch this computer to Plutos OS, or go back to the Ubuntu desktop</description>

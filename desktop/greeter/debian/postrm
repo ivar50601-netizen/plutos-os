@@ -1,0 +1,9 @@
+#!/bin/sh
+# On purge, removes the sign-in screen's own data folder, which postinst made
+# with systemd-tmpfiles (dpkg does not know about it). The pikko-greeter user
+# is kept, as Debian does for system users. Never fails.
+set -e
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/pikko-greeter || true
+fi
+exit 0

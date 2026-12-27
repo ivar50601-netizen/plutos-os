@@ -249,6 +249,27 @@ fn status_over_the_socket() {
 }
 
 #[test]
+fn a_request_line_that_is_too_long_gets_one_error_and_the_next_request_works() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("agentd.sock");
+    let _d = Guard(spawn(&socket));
+    wait_for(&socket);
+    let mut c = Conn::open(&socket);
+    // 70 KB of text in one ask, then an ordinary request on the same line stream.
+    let big = format!(r#"{{"type":"ask","text":"{}"}}"#, "x".repeat(70 * 1024));
+    c.write.write_all(big.as_bytes()).unwrap();
+    c.send("");
+    c.send(r#"{"type":"status"}"#);
+    let first = c.line();
+    assert_eq!(first["type"], "error", "{first}");
+    assert_eq!(first["data"]["message"], "That request is too long.");
+    // Exactly one error: the next reply is the status.
+    let second = c.line();
+    assert_eq!(second["type"], "status", "{second}");
+}
+
+#[test]
 fn subscriber_gets_status_first() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("agentd.sock");

@@ -304,6 +304,8 @@ jobs:
       - run: sh core/packaging/release/phase-fetch-test.sh
       - run: sh core/packaging/release/testing-channel-test.sh
       - run: sh core/packaging/release/workflow-test.sh
+      # The image tests refuse a wrong test name before their long build (no Docker needed).
+      - run: bash os/docker/image-tests/names-test.sh
       # No brown left over from the old look (tools/old-colours.allow has the exceptions).
       - run: node --test tools/old-colours.test.mjs && node tools/old-colours.mjs
       # The shell's restart rules on a real systemd: the safe desktop only once

@@ -155,9 +155,11 @@ class Contract(unittest.TestCase):
     def test_check_json_is_read_by_prep(self):
         out = prep.run_check(BIN)
         self.assertIsInstance(out, dict, "prep.py could not read check --json")
-        self.assertEqual(set(out), {"refusals", "disk", "resume", "notes"})
+        # "disks": every drive to pick from, which prep.py passes on to the screens.
+        self.assertEqual(set(out), {"refusals", "disk", "disks", "resume", "notes"})
         build = prep.build(out, SCREENS, tomllib.loads((CAL / "copy/words.toml").read_text(encoding="utf-8")))
         self.assertIsInstance(build["blocking"], list)
+        self.assertIsInstance(build["disks"], list)
         if not out["disk"]:
             # no disk in the test root: the install is blocked in plain words
             self.assertFalse(build["install_enabled"])

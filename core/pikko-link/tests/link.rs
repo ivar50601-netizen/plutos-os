@@ -657,6 +657,25 @@ async fn the_same_signed_answer_sent_twice_reaches_agentd_once() {
     assert_eq!(approves(&rig), 1);
 }
 
+#[tokio::test]
+async fn an_answer_agentd_never_got_can_be_sent_again() {
+    let rig = rig().await;
+    let (mut p, _k, _paired) = paired_phone(&rig).await;
+    let qid = shown_question(&mut p).await;
+    // agentd isn't answering: move its socket out of the way for one try.
+    let (sock, away) = (rig.agentd.socket(), rig.agentd.dir.path().join("away.sock"));
+    std::fs::rename(&sock, &away).unwrap();
+    let (lost, _) = p.answer(3, &qid, true).await.unwrap();
+    assert_eq!(lost["refused"], "The assistant isn't answering right now.");
+    std::fs::rename(&away, &sock).unwrap();
+    // The same answer, again: it goes through, and is not "already answered".
+    let (ok, _) = p.answer(4, &qid, true).await.unwrap();
+    assert_eq!(ok["res"]["type"], "done", "{ok}");
+    assert_eq!(approves(&rig), 1, "agentd was asked once");
+    let (again, _) = p.answer(5, &qid, true).await.unwrap();
+    assert_eq!(again["refused"], "That question was already answered.");
+}
+
 // ---------------------------------------------------------------- protocol 3
 
 const APNS: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";

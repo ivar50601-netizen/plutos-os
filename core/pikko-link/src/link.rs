@@ -679,7 +679,16 @@ impl Link {
         in_flight: &Arc<tokio::sync::Semaphore>,
         after_subscribe: bool,
     ) {
+        // A phone's answer closed its question when it was taken; if it never
+        // reaches agentd the question is put back, so the phone can try again.
+        let answering = match &req {
+            Request::Approve { id } | Request::Decline { id } => Some(*id),
+            _ => None,
+        };
         let Ok(permit) = in_flight.clone().try_acquire_owned() else {
+            if let Some(qid) = answering {
+                lock(&self.inner.questions).reopen(qid);
+            }
             let _ = out_tx.send(refused(id, "Too many things are running at once."));
             return;
         };
@@ -696,7 +705,12 @@ impl Link {
             };
             let v = match link.inner.agent.call(&wrapped).await {
                 Ok(r) => link.phone_reply(id, r, &shown),
-                Err(_) => refused(id, "The assistant isn't answering right now."),
+                Err(_) => {
+                    if let Some(qid) = answering {
+                        lock(&link.inner.questions).reopen(qid);
+                    }
+                    refused(id, "The assistant isn't answering right now.")
+                }
             };
             let _ = out.send(v);
             if after_subscribe {

@@ -6,7 +6,8 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const LSBLK: &[&str] = &["lsblk", "-J", "-o", "NAME,TYPE,SIZE,RM,ROTA"];
+/// `-b`: sizes in bytes, so the disk can be named as its maker sells it.
+pub const LSBLK: &[&str] = &["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,RM,ROTA"];
 pub const LSPCI: &[&str] = &["lspci", "-nn"];
 pub const LIBINPUT: &[&str] = &["libinput", "list-devices"];
 pub const SB_STATE: &[&str] = &["mokutil", "--sb-state"];

@@ -68,6 +68,7 @@ app_start() {
     viewer) APP_BUS=org.pikkoos.Viewer ;;
     editor) APP_BUS=org.pikkoos.Editor ;;
     office) APP_BUS=org.pikkoos.Office ;;
+    video) APP_BUS=org.pikkoos.Video ;;
     *)
       # An app in its own folder (desktop/apps/<dir>/app.toml).
       APP_BUS="$(apps_gen_bus "$app")" || { echo "app_start: no app $app" >&2; return 1; }

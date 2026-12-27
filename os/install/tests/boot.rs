@@ -285,6 +285,59 @@ fn register_twice_adds_no_second_entry() {
 }
 
 #[test]
+fn the_firmware_entry_is_called_plutos_os() {
+    assert_eq!(efi::PIKKO_LABEL, "Plutos OS");
+    let h = world(Fw::with_windows(), |_| None);
+    let (before, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    let added: Vec<&str> = after
+        .entries
+        .iter()
+        .filter(|e| !before.entries.contains(e))
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(added, ["Plutos OS"]);
+    assert_eq!(after.pikko().map(|e| e.label.as_str()), Some("Plutos OS"));
+}
+
+#[test]
+fn an_entry_from_before_the_rename_is_still_ours() {
+    // A machine installed when the entry was called "Pikko OS": a second run (or a resumed
+    // install) must find it, not add a second entry.
+    let mut fw = Fw::with_windows();
+    fw.entries.push((
+        4,
+        "Pikko OS".into(),
+        "HD(1,GPT,bbbb,0x800,0x32000)/File(\\EFI\\pikko\\shimx64.efi)".into(),
+    ));
+    fw.order.insert(0, 4);
+    let h = world(fw, |_| None);
+    let (before, after) = efi::register(&h, "/dev/sda", 1, efi::PIKKO_LOADER).unwrap();
+    assert_eq!(before.pikko().map(|e| e.num), Some(4));
+    let creates = h
+        .called("efibootmgr")
+        .iter()
+        .filter(|c| c.iter().any(|a| a == "--create"))
+        .count();
+    assert_eq!(creates, 0, "no second entry");
+    assert_eq!(after.entries.len(), before.entries.len());
+    assert_eq!(after.order.first(), Some(&4), "the old entry stays first");
+    // It is never renamed: the installer does not edit entries.
+    assert_eq!(after.entry(4).unwrap().label, "Pikko OS");
+}
+
+#[test]
+fn another_label_on_our_loader_is_not_ours() {
+    let st = efi::parse(
+        "BootOrder: 0004\nBoot0004* ubuntu\tHD(1,GPT,b,0x800,0x32000)/File(\\EFI\\pikko\\shimx64.efi)\n",
+    );
+    assert_eq!(st.pikko(), None);
+    let old = efi::parse(
+        "BootOrder: 0004\nBoot0004* Pikko OS\tHD(1,GPT,b,0x800,0x32000)/File(\\EFI\\ubuntu\\shimx64.efi)\n",
+    );
+    assert_eq!(old.pikko(), None, "the old name on another loader");
+}
+
+#[test]
 fn a_firmware_that_loses_an_old_entry_stops_the_install() {
     let fw = Fw {
         drops_old_on_create: true,

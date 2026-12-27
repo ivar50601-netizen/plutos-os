@@ -185,7 +185,11 @@ class Palette(unittest.TestCase):
             return
         pal = tomllib.loads((CAL / "branding/pikko/palette.toml").read_text())["colors"]
         css = tokens.read_text().upper()
-        drawn = " ".join(p.read_text(encoding="utf-8").upper() for p in (REPO / "desktop/ui/src").rglob("*.css"))
+        # The desktop's stylesheets: its own (src) and its shared packages (tokens.css and the
+        # components), never a dependency's.
+        sheets = [p for d in ("desktop/ui/src", "desktop/ui/packages") for p in (REPO / d).rglob("*.css")
+                  if "node_modules" not in p.parts]
+        drawn = " ".join(p.read_text(encoding="utf-8").upper() for p in sheets)
         for k, v in pal.items():
             self.assertIn(v.upper(), drawn, f"palette {k}={v} is not a colour the desktop draws")
         # the main colours are roles, not one-off values

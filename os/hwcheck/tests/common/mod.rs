@@ -34,7 +34,7 @@ impl Fake {
             .file("/proc/cpuinfo", include_str!("../fixtures/cpuinfo.txt"))
             .mem_bytes(16_000_000_000)
             .cmd(
-                &["lsblk", "-J", "-o", "NAME,TYPE,SIZE,RM,ROTA"],
+                &["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,RM,ROTA"],
                 include_str!("../fixtures/lsblk.json"),
             )
             .cmd(

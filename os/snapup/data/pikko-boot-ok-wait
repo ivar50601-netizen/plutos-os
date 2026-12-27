@@ -8,7 +8,8 @@
 #     child processes (the greeter, or the worker of a session) has itself lived 60 s.
 # A greeter that crash-loops never has a 60-second child, so it never confirms.
 # PIKKO_BOOT_OK_MAX (seconds, default 240) bounds the wait: the boot guard timer, 5 minutes
-# after power-on, decides what to do with a start that never confirms.
+# after the system starts (after the disk password, if there is one), decides what to do with
+# a start that never confirms.
 set -u
 need=60
 max=${PIKKO_BOOT_OK_MAX:-240}

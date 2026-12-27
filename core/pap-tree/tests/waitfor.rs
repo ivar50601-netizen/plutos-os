@@ -180,8 +180,63 @@ fn bad_condition_is_refused_in_words() {
         too_many.as_str(),
         too_long.as_str(),
     ] {
-        assert_eq!(parse(bad), Err(CANT_WAIT.to_string()), "{bad:?}");
+        let why = parse(bad).expect_err(bad);
+        assert!(why.starts_with(CANT_WAIT), "{bad:?}: {why}");
+        assert!(
+            why.len() > CANT_WAIT.len() + 1,
+            "{bad:?} has a reason: {why}"
+        );
     }
+}
+
+#[test]
+fn the_refusal_says_which_part_could_not_be_read() {
+    let too_deep = "all(".repeat(10) + "exists #1" + &")".repeat(10);
+    let too_many = format!("any({})", vec!["exists #1"; 40].join(", "));
+    let too_long = format!(r#"value #1 = "{}""#, "x".repeat(4096));
+    for (bad, reason) in [
+        (too_long.as_str(), "too long"),
+        (too_deep.as_str(), "too deeply"),
+        (too_many.as_str(), "too many parts"),
+        ("wait a bit", r#"I couldn't read "wait"."#),
+        (
+            "exists #1 and more",
+            r#"I couldn't read "and" after the end."#,
+        ),
+        ("exists #1)", r#"I couldn't read ")" after the end."#),
+        ("node save shiny", r#"I couldn't read "shiny"."#),
+        ("exists sa ve", r#"I couldn't read "ve" after the end."#),
+        ("exists #12x", r##"I couldn't read "#12x"."##),
+        ("settled soon", r#"I couldn't read "soon"."#),
+        ("not exists save", r#""not" only goes with "node""#),
+        ("all(exists #1", "ends too soon"),
+        ("", "ends too soon"),
+        (r#"value #1 = "open"#, "quote"),
+        ("value #12 Done", r#"I couldn't read "Done"."#),
+        ("all exists #1", r#"I couldn't read "exists"."#),
+    ] {
+        let why = parse(bad).expect_err(bad);
+        assert_eq!(
+            why.strip_prefix(CANT_WAIT)
+                .map(str::trim_start)
+                .map(|r| r.contains(reason)),
+            Some(true),
+            "{bad:?}: {why}"
+        );
+    }
+}
+
+#[test]
+fn a_word_in_the_refusal_is_cut_short_and_quoted() {
+    let long = "x".repeat(500);
+    let why = parse(&format!("{long} save")).unwrap_err();
+    assert!(why.len() < CANT_WAIT.len() + 80, "{why}");
+    assert!(why.contains('…'), "{why}");
+    // A quote or a newline in the word can't break out of the reason.
+    let why = parse("ex\"ists\nsave").unwrap_err();
+    assert!(!why.contains('\n'), "{why:?}");
+    let why = parse(r#"exists save)""#).unwrap_err();
+    assert!(why.starts_with(CANT_WAIT), "{why}");
 }
 
 #[test]

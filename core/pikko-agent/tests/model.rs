@@ -127,7 +127,47 @@ async fn cloud_down_falls_back_to_local() {
     let (reply, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert!(matches!(reply, Reply::Text(t) if t == "local"));
     assert_eq!(used, Used::Local);
-    assert!(notice.unwrap().contains("couldn't reach"));
+    // A 503 is the service's own problem, and the notice says so.
+    assert!(notice.unwrap().contains("service has a problem"));
+}
+
+#[tokio::test]
+async fn an_unreachable_cloud_says_it_couldnt_be_reached() {
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    // A cloud that was there and is gone: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let gone = format!("http://127.0.0.1:{port}/v1");
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "local-model")),
+        gone,
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.unwrap().contains("couldn't reach the cloud"));
+}
+
+#[tokio::test]
+async fn a_busy_or_unpaid_cloud_says_so_when_this_device_answers() {
+    for (code, said) in [(429, "busy"), (402, "run out of credit")] {
+        let local =
+            server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+        let cloud = server_with(ResponseTemplate::new(code)).await;
+        let c = chooser(&local, &cloud, Some("k"), 5.0);
+        let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+        assert_eq!(used, Used::Local);
+        let notice = notice.unwrap();
+        assert!(notice.contains(said), "{code}: {notice}");
+        assert!(!notice.contains(&code.to_string()), "{notice}");
+    }
 }
 
 #[tokio::test]
@@ -855,6 +895,28 @@ async fn a_reply_without_usage_leaves_none() {
     let client = OpenAiCompatClient::local(url(&s), "m");
     client.chat(&msgs(), &[]).await.unwrap();
     assert_eq!(client.last_usage(), None);
+}
+
+#[test]
+fn cloud_refusals_are_explained_in_plain_words() {
+    for (code, must_say) in [
+        (401, "key"),
+        (403, "key"),
+        (402, "credit"),
+        (429, "busy"),
+        (500, "problem"),
+        (502, "problem"),
+        (503, "problem"),
+        (418, "turned my request down"),
+    ] {
+        let text = ModelError::Status(code).to_string();
+        assert!(text.contains(must_say), "{code}: {text}");
+        assert!(
+            !text.contains(&code.to_string()),
+            "{code} stays out of the words: {text}"
+        );
+        assert!(!text.contains("code"), "{code}: {text}");
+    }
 }
 
 #[test]

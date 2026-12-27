@@ -4,7 +4,7 @@
 // What Files does is in files-zip.spec.ts and pap-apps.spec.ts; its
 // accessibility (axe, high contrast, motion) in a11y.spec.ts.
 import { expect, test } from "@playwright/test";
-import { filesView, NOW, showDocuments, showZipLines } from "./files-view";
+import { DOCUMENTS, filesView, NOW, showDocuments, showZipLines } from "./files-view";
 import { mountApp } from "./harness";
 
 // Dates are said as they are on the drawing's day.
@@ -169,4 +169,17 @@ test("golden files-high-contrast", async ({ page }) => {
   await showDocuments(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("files-high-contrast.png");
+});
+
+test("a size just under the next unit is said in that unit", async ({ page }) => {
+  await page.evaluate((parent) => {
+    const fs = window.__mockApp!.fs!;
+    const file = (n: number, name: string, size: number) => ({ token: `c00000000000000000000000000003${String(n).padStart(2, "0")}`, name, parent, is_dir: false, size });
+    fs.items.push(file(0, "Almost a megabyte.bin", 999_600), file(1, "Almost a gigabyte.bin", 999_600_000), file(2, "Small.txt", 1_500));
+  }, DOCUMENTS);
+  await showDocuments(page);
+  const size = (name: string) => page.getByRole("option", { name: `${name},` }).locator(".size");
+  await expect(size("Almost a megabyte.bin")).toHaveText("1.0 MB");
+  await expect(size("Almost a gigabyte.bin")).toHaveText("1.0 GB");
+  await expect(size("Small.txt")).toHaveText("1.5 KB");
 });

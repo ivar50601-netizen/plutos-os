@@ -151,7 +151,8 @@ for b in /usr/libexec/pikko/pikko-greeter /usr/libexec/pikko/pikko-lock; do
   done
 done
 
-# Purge: the package's files go; the PAM divert is undone; the home folder stays.
+# Purge: the package's files and its data folder go; the PAM divert is undone; the home folder
+# stays.
 FILES="$(dpkg-query -L pikko-greeter | while read -r f; do [ -f "$f" ] && echo "$f"; done)"
 apt-get purge -y -qq pikko-greeter >/tmp/purge.log 2>&1 || {
   cat /tmp/purge.log
@@ -160,6 +161,7 @@ apt-get purge -y -qq pikko-greeter >/tmp/purge.log 2>&1 || {
 while read -r f; do
   [ ! -e "$f" ] || fail "purge left $f"
 done <<<"$FILES"
+[ ! -e /var/lib/pikko-greeter ] || fail "purge left /var/lib/pikko-greeter"
 ! dpkg-divert --list | grep -q 'pikko-greeter' || fail "purge left the PAM divert"
 [ "$(sha256sum "$STOCK" | cut -d' ' -f1)" = "$STOCK_HASH" ] || fail "after purge greetd's PAM file is not the stock one"
 [ -f /etc/greetd/config.toml ] || fail "purge removed greetd's own config"

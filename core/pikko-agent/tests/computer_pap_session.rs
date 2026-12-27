@@ -688,6 +688,37 @@ async fn model_wait_for_is_passed_through() {
     assert_eq!(s.state(), &SessionState::Running);
 }
 
+/// A refusal that gives a reason after `CANT_WAIT` is still "can't wait": the
+/// screen settles instead, and the reason reaches the log.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_with_a_reason_still_falls_back_to_settled() {
+    let r = rig(PapSettings {
+        settle_max_ms: 900,
+        ..text_on()
+    });
+    r.helper.push_pap(snap(&desk(), 10));
+    let mut s = session();
+    let reason = format!("{} I couldn't read \"when\".", pap_tree::CANT_WAIT);
+    r.helper.push_wait(Err(HelperError::Failed(reason.clone())));
+    let st = step(
+        &r,
+        &mut s,
+        ACT,
+        json!({ "node": "#7", "action": "set_value", "params": { "value": "z" },
+                "wait_for": "when it feels right" }),
+    )
+    .await;
+    assert_eq!(st, SessionState::Running);
+    let waits = r.helper.pap_waits();
+    assert_eq!(waits[0].0, "when it feels right");
+    assert_eq!(waits[1].0, "settled 150", "{waits:?}");
+    let said = logs(&s);
+    assert!(
+        said.iter().any(|l| l.contains("I couldn't read")),
+        "the reason is said: {said:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn limits_unchanged() {
     let r = rig(text_on());

@@ -23,6 +23,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import "./background.css";
+import { letterTile } from "@plutos/app/components/AppIcon";
 import { call, on } from "../../lib/bridge";
 import type { BackgroundView } from "../../gen/BackgroundView";
 import type { MediaAction } from "../../gen/MediaAction";
@@ -118,7 +119,8 @@ function Face({ title, icon }: { title: string; icon: string | null }) {
   if (icon && ICON_ADDRESS.test(icon) && !broken) {
     return <img class="bg-icon" src={icon} alt="" width={16} height={16} onError={() => setBroken(true)} />;
   }
-  const letter = Array.from(title.trim())[0] ?? "?";
+  // A whole letter, vowel signs and all: நிலா is நி, not ந.
+  const { letter } = letterTile(title.trim());
   return (
     <span class="bg-letter" aria-hidden="true">
       {letter}

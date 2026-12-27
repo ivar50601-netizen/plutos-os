@@ -590,3 +590,26 @@ fn find_matches_accented_names_however_they_were_saved() {
         assert!(paths.iter().any(|p| p.ends_with(composed)), "{paths:?}");
     }
 }
+
+#[test]
+fn file_search_refusals_are_plain_sentences_without_field_names() {
+    use pikko_agent::tools::files::FindArgs;
+    let bad = [
+        json!({"ext": "pdf"}),
+        json!({"ext": [5]}),
+        json!({"ext": ["pdf!"]}),
+        json!({"name": 7}),
+        json!({"name": "a/b"}),
+        json!({"min_size": "big"}),
+        json!({"max_size": -1}),
+        json!({"modified_within_days": "soon"}),
+        json!({"modified_before_days": 1.5}),
+    ];
+    for args in bad {
+        let err = FindArgs::from_json(&args).unwrap_err().to_string();
+        for word in ["ext", "min_size", "max_size", "modified_", "must be"] {
+            assert!(!err.contains(word), "{args}: {err}");
+        }
+        assert!(err.ends_with('.'), "{args}: {err}");
+    }
+}

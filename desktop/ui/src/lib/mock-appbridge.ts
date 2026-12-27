@@ -144,8 +144,9 @@ export interface MockApp {
   grouping: "western" | "indian";
   history: HistoryRow[];
   /** Canned answers by call name (Settings' pages): a value, or a host
-   * refusal as `{ err: "words" }`. A call with none falls through to the
-   * Calculator and Notes answers, else null. */
+   * refusal as `{ err: "words" }`. "prefs_get:<key>" and "prefs_set:<key>"
+   * answer one setting, ahead of the plain call name. A call with none falls
+   * through to the Calculator and Notes answers, else null. */
   replies: Record<string, unknown>;
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
@@ -801,13 +802,25 @@ function answerDoc(body: AppCall): unknown {
   return r;
 }
 
+/** The `replies` name a call is answered by: "prefs_get:<key>" (or
+ * "prefs_set:<key>") when the test gave that setting its own answer, else the
+ * call's name. */
+function replyName(body: AppCall): string {
+  if (body.call === "prefs_get" || body.call === "prefs_set") {
+    const keyed = `${body.call}:${body.args.pref}`;
+    if (Object.prototype.hasOwnProperty.call(mock.replies, keyed)) return keyed;
+  }
+  return body.call;
+}
+
 function answer(body: AppCall): unknown {
   // Office: each recent file's picture, by its token.
   if (body.call === "office_preview") {
     return (mock.replies.office_preview as Record<string, unknown> | undefined)?.[body.args.token] ?? { state: "none", why: "gone" };
   }
-  if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
-    const r = mock.replies[body.call] as { err?: unknown } | null;
+  const name = replyName(body);
+  if (Object.prototype.hasOwnProperty.call(mock.replies, name)) {
+    const r = mock.replies[name] as { err?: unknown } | null;
     if (r && typeof r === "object" && typeof r.err === "string" && Object.keys(r).length === 1) {
       throw new HostErr(r.err);
     }

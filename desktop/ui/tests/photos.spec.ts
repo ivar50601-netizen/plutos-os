@@ -1,7 +1,7 @@
 // Photos as a white window (board PvPhotos): a month over the photos, with no
 // bar on top; by month or by place, and the note about edits, beside them.
 import { expect, test } from "@playwright/test";
-import { appCalls } from "./harness";
+import { appCalls, setReply } from "./harness";
 import { drawn, openPhotos } from "./photos-view";
 
 test.beforeEach(async ({ page }) => {
@@ -45,4 +45,11 @@ test("golden photos", async ({ page }) => {
   await drawn(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("photos.png");
+});
+
+test("a size just under a megabyte is said as one", async ({ page }) => {
+  await setReply(page, "photos_open", { id: 1, name: "Photo 1.jpg", w: 1600, h: 1100, taken: null, place: null, size: 999_600, view: "/wallpaper/thumbs/dawn.jpg" });
+  await page.getByRole("button", { name: "Photo 1.jpg" }).click();
+  await page.getByRole("button", { name: "Info" }).click();
+  await expect(page.getByRole("definition").filter({ hasText: "×" })).toHaveText("1600 × 1100, 1.0 MB");
 });

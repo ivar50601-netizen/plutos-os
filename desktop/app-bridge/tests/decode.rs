@@ -589,8 +589,9 @@ fn no_call_takes_a_path_or_command() {
         // and app pages: 4; its picks, updates, Open and Save: 5; charts and
         // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
         // repeated jobs: 3.
-        // Contacts: 11. The text editor's 12 (one is Viewer's).
-        353,
+        // Contacts: 11. The Video player's 10. The text editor's 12 (one is
+        // Viewer's).
+        363,
         "{call_inline}"
     );
 
@@ -631,6 +632,7 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<AppAgentReply>())
         .chain(inline_types_from::<CalcEvalReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
+        .chain(inline_types_from::<pikko_app_bridge::VideoEvent>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -688,13 +690,6 @@ fn bindings_are_current() {
     pikko_app_bridge::NotesEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorView::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorChanged::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorSaved::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorFound::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorReplaced::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorDisk::export_all(&cfg).unwrap();
-    pikko_app_bridge::EditorEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
     pikko_app_bridge::Preview::export_all(&cfg).unwrap();
@@ -1224,6 +1219,7 @@ fn the_editors_calls_belong_to_the_editor_alone() {
     }
 }
 
+
 #[test]
 fn the_editors_calls_are_bounded_and_name_no_file() {
     let change = |n: usize| {
@@ -1273,45 +1269,59 @@ fn the_editors_calls_are_bounded_and_name_no_file() {
 }
 
 #[test]
-fn the_clock_calls_are_bounded() {
-    let text = |n: usize| format!(r#"{{"text":"{}"}}"#, "ழ".repeat(n));
-    let timer = |seconds: u32, name: usize| {
-        let name = "ழ".repeat(name);
-        call(
-            "clock_start_timer",
-            &format!(r#"{{"seconds":{seconds},"name":"{name}"}}"#),
-        )
-    };
-    let named = |n: usize| alarm(&[("name", "ழ".repeat(n).into())]);
+fn the_video_calls_belong_to_the_video_player_alone() {
+    assert_eq!(AppId::Video.app_id(), "org.pikkoos.Video");
     for raw in [
-        call("clock_say", &text(200)),
-        call("clock_find_city", &text(200)),
-        alarm(&[("hour", 23.into()), ("minute", 59.into())]),
-        alarm(&[("days", 127.into())]),
-        named(60),
-        timer(1, 60),
-        timer(86_400, 0),
+        call("video_state", "null"),
+        call("video_open", "null"),
+        call("video_play", r#"{"on":true}"#),
+        call("video_seek", r#"{"at":5400000}"#),
+        call("video_volume", r#"{"percent":100}"#),
+        call("video_mute", r#"{"on":false}"#),
+        call("video_speed", r#"{"percent":50}"#),
+        call("video_speed", r#"{"percent":200}"#),
+        call("video_full_screen", r#"{"on":true}"#),
+        call("video_subtitles", r#"{"track":2}"#),
+        call("video_subtitles", r#"{"track":null}"#),
+        call("video_controls", r#"{"covers":0}"#),
     ] {
-        assert!(decode(AppId::Clock, &raw).is_ok(), "{raw}");
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Video, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Video, "{raw}");
+        for other in [
+            AppId::Files,
+            AppId::Photos,
+            AppId::Music,
+            AppId::Settings,
+            AppId::MadeApp,
+        ] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
     }
+    use AppNs::*;
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Video, ns), ns == App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Video, Music) && !allowed(AppId::Video, Store));
+}
+
+#[test]
+fn the_video_calls_are_bounded() {
     for raw in [
-        call("clock_say", &text(201)),
-        call("clock_say", r#"{"text":"at 7","half":"evening"}"#),
-        call("clock_find_city", &text(201)),
-        alarm(&[("hour", 24.into())]),
-        alarm(&[("minute", 60.into())]),
-        alarm(&[("days", 128.into())]),
-        alarm(&[("hour", (-1).into())]),
-        alarm(&[("hour", "7".into())]),
-        alarm(&[("date", "2026-12-24".into())]),
-        named(61),
-        timer(0, 0),
-        timer(86_401, 0),
-        timer(600, 61),
-        call("clock_stopwatch", r#"{"press":"again"}"#),
-        call("clock_add_city", r#"{"id":1275339,"zone":"Asia/Kolkata"}"#),
+        call("video_volume", r#"{"percent":101}"#),
+        call("video_volume", r#"{"percent":-1}"#),
+        call("video_speed", r#"{"percent":49}"#),
+        call("video_speed", r#"{"percent":201}"#),
+        call("video_seek", r#"{"at":-1}"#),
+        call("video_seek", r#"{"at":1.5}"#),
+        call("video_subtitles", r#"{"track":256}"#),
+        call("video_controls", r#"{"covers":101}"#),
+        call("video_open", r#"{"path":"/home/ann/film.webm"}"#),
     ] {
-        assert!(decode(AppId::Clock, &raw).is_err(), "{raw}");
+        assert!(
+            matches!(decode(AppId::Video, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
     }
 }
 

@@ -3,6 +3,17 @@
 //!
 //! Linux only (R24): on other systems this crate is empty.
 
+/// The protocols the macros below read. They read them unseen: cargo is told
+/// by build.rs, but a compiler cache (sccache, for the packages built on our
+/// runners) only knows the files rustc names, and gave back the bindings of an
+/// older protocol. Named here, they count as part of this crate's source.
+const _: [&[u8]; 4] = [
+    include_bytes!("../../../os/pikko-labwc/protocols/pikko-toplevel-info-v1.xml"),
+    include_bytes!("../../../os/pikko-labwc/protocols/pikko-input-activity-v1.xml"),
+    include_bytes!("../../../os/pikko-labwc/protocols/pikko-shell-control-v1.xml"),
+    include_bytes!("../../../os/pikko-labwc/protocols/plutos-agent-v1.xml"),
+];
+
 /// `pikko_toplevel_info_v1`: the window list (ids, client-area geometry, pid,
 /// stacking, state). Served by pikko-labwc on the trusted socket only.
 pub mod toplevel_info {

@@ -139,13 +139,68 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+/// Keeps a damaged record under `link.state.bad` (or the first of
+/// `link.state.bad.<n>` not taken), so it is never written over.
+fn keep_damaged(secrets: &dyn SecretStore, text: &str) -> Result<(), StoreError> {
+    let cant = || {
+        StoreError(
+            "The saved phones couldn't be read, and I couldn't keep a copy, so I left them as they are."
+                .into(),
+        )
+    };
+    let full = || {
+        StoreError(
+            "The saved phones couldn't be read, and 20 old copies of damaged records already exist, so I left them as they are. Remove the old link.state.bad entries from the keyring, then try again."
+                .into(),
+        )
+    };
+    for n in 0..20 {
+        let name = if n == 0 {
+            format!("{SECRET_NAME}.bad")
+        } else {
+            format!("{SECRET_NAME}.bad.{n}")
+        };
+        match secrets.read(&name) {
+            Ok(None) => {
+                secrets.set(&name, text).map_err(|_| cant())?;
+                // Said once, in plain words; never what the record held.
+                eprintln!(
+                    "pikko-link: the saved link record couldn't be read. A copy was kept as \"{name}\" in the keyring, and your phones need pairing again."
+                );
+                return Ok(());
+            }
+            Ok(Some(_)) => continue,
+            Err(_) => return Err(cant()),
+        }
+    }
+    Err(full())
+}
+
 impl Store {
     /// Reads the state, or makes the computer's key pair the first time.
     pub fn open(secrets: Arc<dyn SecretStore>) -> Result<Store, StoreError> {
-        let existing = secrets
-            .get(SECRET_NAME)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| serde_json::from_str::<State>(&s).ok());
+        // Only "nothing saved" is a first start. A keyring that doesn't answer,
+        // or a record that can't be read, must not be written over: that would
+        // forget every paired phone.
+        let saved = secrets.read(SECRET_NAME).map_err(|_| {
+            StoreError(
+                "The keyring didn't answer, so I left your phones as they are. Unlock it, then try again."
+                    .into(),
+            )
+        })?;
+        let existing = match saved.filter(|s| !s.is_empty()) {
+            None => None,
+            Some(text) => match serde_json::from_str::<State>(&text) {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    // The record is damaged and can't be used: keep it beside
+                    // under another name, then start afresh (phones are paired
+                    // again). If it can't be kept, leave everything as it is.
+                    keep_damaged(secrets.as_ref(), &text)?;
+                    None
+                }
+            },
+        };
         let state = match existing {
             Some(s) => s,
             None => {

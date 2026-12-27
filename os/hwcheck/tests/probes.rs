@@ -40,12 +40,76 @@ fn fingerprint_reader_matched_against_libfprint_list() {
 fn live_usb_stick_is_not_the_storage() {
     let only_stick = Fake::laptop().cmd(
         tools::LSBLK,
-        r#"{"blockdevices":[{"name":"sda","type":"disk","size":"14.9G","rm":true,"rota":false}]}"#,
+        r#"{"blockdevices":[{"name":"sda","type":"disk","size":15997075456,"rm":true,"rota":false}]}"#,
     );
     assert_eq!(
         part(&check(&only_stick), Part::Storage).verdict,
         Verdict::WontWorkYet
     );
+}
+
+/// The laptop with one inside disk of `size` (as lsblk -b writes it, a
+/// number or, on older lsblk, a string of digits).
+fn disk_of(size: &str) -> Fake {
+    Fake::laptop().cmd(
+        tools::LSBLK,
+        &format!(
+            r#"{{"blockdevices":[{{"name":"nvme0n1","type":"disk","size":{size},"rm":false,"rota":false}}]}}"#
+        ),
+    )
+}
+
+#[test]
+fn lsblk_is_asked_for_bytes() {
+    assert_eq!(
+        tools::LSBLK,
+        &["lsblk", "-J", "-b", "-o", "NAME,TYPE,SIZE,RM,ROTA"]
+    );
+}
+
+#[test]
+fn disk_size_reads_as_the_maker_sells_it() {
+    let st = check(&Fake::laptop());
+    assert_eq!(
+        part(&st, Part::Storage).words,
+        "512 GB disk, and it reports being healthy."
+    );
+    for (bytes, sold) in [
+        ("256060514304", "256 GB"),
+        ("480103981056", "480 GB"),
+        ("500107862016", "500 GB"),
+        ("1000204886016", "1 TB"),
+        ("1920383410176", "1.92 TB"),
+        ("2000398934016", "2 TB"),
+        ("4000787030016", "4 TB"),
+    ] {
+        let st = check(&disk_of(bytes));
+        let st = part(&st, Part::Storage);
+        assert_eq!(
+            st.words,
+            format!("{sold} disk, and it reports being healthy."),
+            "{bytes}"
+        );
+    }
+}
+
+#[test]
+fn disk_size_from_older_lsblk_as_text_is_read_too() {
+    let st = check(&disk_of(r#""512110190592""#));
+    assert_eq!(
+        part(&st, Part::Storage).words,
+        "512 GB disk, and it reports being healthy."
+    );
+}
+
+#[test]
+fn disk_size_that_cannot_be_read_is_not_made_up() {
+    for size in [r#""476.9G""#, "null", r#""""#] {
+        let st = check(&disk_of(size));
+        let st = part(&st, Part::Storage);
+        assert_eq!(st.verdict, Verdict::Works, "{size}");
+        assert_eq!(st.words, "A disk, and it reports being healthy.", "{size}");
+    }
 }
 
 #[test]

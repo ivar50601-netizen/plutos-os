@@ -36,5 +36,11 @@ for c in $APPS_GEN_CRATES; do
   APPS+=(-p "$c")
   HOST+="$c/host,"
 done
+# The tests that write the pages' TypeScript types (ui/gen) write them in a
+# scratch folder: the source may belong to another user here. desktop-logic
+# checks the committed ones.
+TS_OUT="$(mktemp -d /tmp/pikko-ts.XXXXXX)"
+mkdir -p "$TS_OUT/backend/bindings"
+export TS_RS_EXPORT_DIR="$TS_OUT/backend/bindings"
 cargo test "${M[@]}" "${APPS[@]}" --features "${HOST%,}"
 echo "RIG CARGO TESTS PASSED"

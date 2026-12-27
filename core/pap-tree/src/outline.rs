@@ -1001,7 +1001,7 @@ fn write_line(out: &mut String, n: &Node, refname: &str, details: bool, enabled:
 /// and `\` escaped. The cut falls between grapheme clusters, so it never
 /// leaves half a flag or emoji family, or an accent without its letter; it
 /// may stop a little before `cap`.
-fn quoted(out: &mut String, s: &str, cap: usize) {
+pub(crate) fn quoted(out: &mut String, s: &str, cap: usize) {
     out.push('"');
     let mut taken = 0;
     for cluster in s.graphemes(true) {

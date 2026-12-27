@@ -20,6 +20,8 @@ use gtk4::prelude::*;
 pub enum PickKind {
     /// A picture (a wallpaper photo, an account picture).
     Image,
+    /// A video, or any file: some have no name a video is known by.
+    Video,
     /// Any file (a theme to import).
     Any,
     /// A `.vcf` file (people to add to Contacts).
@@ -71,23 +73,33 @@ pub async fn pick_folder() -> Option<PathBuf> {
 pub async fn pick_file(kind: PickKind) -> Option<PathBuf> {
     let dialog = gtk4::FileDialog::new();
     dialog.set_title("Choose a file");
-    let filter = gtk4::FileFilter::new();
+    let filters = gio::ListStore::new::<gtk4::FileFilter>();
+    let offer = |name: &str, types: &[&str], suffixes: &[&str]| {
+        let filter = gtk4::FileFilter::new();
+        filter.set_name(Some(name));
+        for t in types {
+            filter.add_mime_type(t);
+        }
+        for s in suffixes {
+            filter.add_suffix(s);
+        }
+        if types.is_empty() && suffixes.is_empty() {
+            filter.add_pattern("*");
+        }
+        filters.append(&filter);
+    };
     match kind {
-        PickKind::Image => {
-            filter.set_name(Some("Pictures"));
-            filter.add_mime_type("image/*");
+        PickKind::Image => offer("Pictures", &["image/*"], &[]),
+        PickKind::Video => {
+            offer("Videos", &["video/*", "application/vnd.ms-asf"], &[]);
+            offer("All files", &[], &[]);
         }
-        PickKind::People => {
-            filter.set_name(Some("Contacts (.vcf)"));
-            filter.add_suffix("vcf");
-        }
+        PickKind::People => offer("Contacts (.vcf)", &[], &["vcf"]),
         PickKind::Any => {}
     }
-    if kind != PickKind::Any {
-        let filters = gio::ListStore::new::<gtk4::FileFilter>();
-        filters.append(&filter);
+    if let Some(first) = filters.item(0).and_downcast::<gtk4::FileFilter>() {
         dialog.set_filters(Some(&filters));
-        dialog.set_default_filter(Some(&filter));
+        dialog.set_default_filter(Some(&first));
     }
     dialog
         .open_future(None::<&gtk4::Window>)
