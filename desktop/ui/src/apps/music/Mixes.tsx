@@ -54,7 +54,7 @@ export function Mixes({ generation, onPlayer, onError }: Props) {
             <span class="mu-tile-title" dir="auto">
               {m.title}
             </span>
-            <span class="mu-tile-n">{m.count === 0 ? "No songs yet" : `${m.count.toLocaleString()} songs`}</span>
+            <span class="mu-tile-n">{m.count === 0 ? "No songs yet" : m.count === 1 ? "1 song" : `${m.count.toLocaleString()} songs`}</span>
             <span class="mu-tile-note">{m.note}</span>
           </button>
         </li>

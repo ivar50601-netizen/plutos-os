@@ -4,12 +4,13 @@
 // after a question in the page). The old desktop's row shows only on a
 // converted machine long after the conversion; it has no button until its
 // removal exists. All text comes from the computer and is shown as plain text.
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 import type { BinEmptyAsk } from "../../../gen/apps/BinEmptyAsk";
 import type { BinEmptyDone } from "../../../gen/apps/BinEmptyDone";
 import type { BinInfoReply } from "../../../gen/apps/BinInfoReply";
 import type { StorageInfoReply } from "../../../gen/apps/StorageInfoReply";
 import { appCall } from "@plutos/app/appbridge";
+import { useAskFocus } from "./ask";
 import "./small.css";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -43,7 +44,11 @@ export function Storage() {
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const keep = useRef<HTMLButtonElement>(null);
+  const box = useAskFocus(ask !== null);
+  const dismiss = () => {
+    box.returning();
+    setAsk(null);
+  };
 
   const fail = useCallback((e: unknown) => setError(words(e)), []);
 
@@ -57,10 +62,6 @@ export function Storage() {
     void loadBin();
   }, [fail, loadBin]);
 
-  useEffect(() => {
-    if (ask) keep.current?.focus();
-  }, [ask]);
-
   const freeUp = () => {
     setError(null);
     setNote(null);
@@ -70,7 +71,8 @@ export function Storage() {
       .finally(() => setBusy(false));
   };
 
-  const askEmpty = () => {
+  const askEmpty = (e: Event) => {
+    box.openedBy(e.currentTarget);
     setError(null);
     setNote(null);
     appCall({ call: "storage_bin_empty_request" }).then((r) => {
@@ -173,7 +175,13 @@ export function Storage() {
           </>
         ) : null}
         {ask ? (
-          <div class="small-ask" role="alertdialog" aria-labelledby="bin-ask-h" aria-describedby="bin-ask-d">
+          <div
+            class="small-ask"
+            role="alertdialog"
+            aria-labelledby="bin-ask-h"
+            aria-describedby="bin-ask-d"
+            onKeyDown={box.escape(dismiss)}
+          >
             <p id="bin-ask-h" class="small-ask-h">
               Empty the Bin?
             </p>
@@ -184,7 +192,7 @@ export function Storage() {
               <button type="button" class="small-button" onClick={confirmEmpty}>
                 {ask.confirm}
               </button>
-              <button type="button" class="small-button" ref={keep} onClick={() => setAsk(null)}>
+              <button type="button" class="small-button" ref={box.cancel} onClick={dismiss}>
                 {ask.cancel}
               </button>
             </div>

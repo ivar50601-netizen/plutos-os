@@ -62,15 +62,138 @@ fn a_file_that_runs_at_sign_in_can_never_just_do_it() {
 }
 
 #[test]
-fn wildcard_override_never_beats_a_more_specific_default() {
+fn a_family_choice_can_hold_back_but_never_loosen_a_more_specific_default() {
     let mut p = Policy::defaults();
+    // Turning a family off turns off every action in it.
     p.set("storage.*", Tier::Off).unwrap();
-    assert_eq!(p.tier_for("storage.delete"), Tier::AsksFirst);
+    assert_eq!(p.tier_for("storage.delete"), Tier::Off);
     p.set("display.*", Tier::Off).unwrap();
-    // Same specificity as the default, so the user's choice wins.
     assert_eq!(p.tier_for("display.brightness"), Tier::Off);
     p.set("audio.*", Tier::AsksFirst).unwrap();
     assert_eq!(p.tier_for("audio.volume"), Tier::AsksFirst);
+    // Letting a family "just do it" leaves its asking actions asking.
+    p.set("screen.*", Tier::JustDoesIt).unwrap();
+    for name in ["screen.send", "screen.delete", "screen.spend"] {
+        assert_eq!(p.tier_for(name), Tier::AsksFirst, "{name}");
+    }
+    p.set("network.*", Tier::JustDoesIt).unwrap();
+    assert_eq!(p.tier_for("network.disconnect"), Tier::AsksFirst);
+}
+
+#[test]
+fn turning_off_documents_or_files_turns_off_their_built_in_actions() {
+    let mut p = Policy::defaults();
+    p.set("docs.*", Tier::Off).unwrap();
+    for name in ["docs.create", "docs.rewrite", "docs.export"] {
+        assert_eq!(p.tier_for(name), Tier::Off, "{name}");
+    }
+    p.set("files.*", Tier::Off).unwrap();
+    assert_eq!(p.tier_for("files.find"), Tier::Off);
+    p.set("music.*", Tier::Off).unwrap();
+    assert_eq!(p.tier_for("music.play_mix"), Tier::Off);
+    // A wider family covers a narrower built-in one.
+    p.set("network.*", Tier::Off).unwrap();
+    assert_eq!(p.tier_for("network.wifi.connect"), Tier::Off);
+}
+
+#[test]
+fn the_users_own_choice_for_one_action_still_beats_their_family_choice() {
+    let mut p = Policy::defaults();
+    p.set("docs.*", Tier::Off).unwrap();
+    p.set("docs.create", Tier::AsksFirst).unwrap();
+    assert_eq!(p.tier_for("docs.create"), Tier::AsksFirst);
+    assert_eq!(p.tier_for("docs.rewrite"), Tier::Off);
+}
+
+/// Every family a person can choose for: each `family.*` (at every depth)
+/// above a built-in name, and one action name for each built-in entry (a
+/// wildcard entry stands for an action inside it).
+fn families_and_actions() -> (Vec<String>, Vec<String>) {
+    let names: Vec<String> = Policy::defaults()
+        .listing()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    let mut families = Vec::new();
+    let mut actions = Vec::new();
+    for name in &names {
+        let parts: Vec<&str> = name.split('.').collect();
+        for depth in 1..parts.len() {
+            let family = format!("{}.*", parts[..depth].join("."));
+            if !families.contains(&family) {
+                families.push(family);
+            }
+        }
+        actions.push(match name.strip_suffix(".*") {
+            Some(prefix) => format!("{prefix}.something"),
+            None => name.clone(),
+        });
+    }
+    (families, actions)
+}
+
+fn in_family(family: &str, action: &str) -> bool {
+    let prefix = family.strip_suffix(".*").unwrap();
+    action.starts_with(prefix) && action[prefix.len()..].starts_with('.')
+}
+
+#[test]
+fn turning_a_family_off_turns_off_every_action_in_it() {
+    let (families, actions) = families_and_actions();
+    let mut checked = 0;
+    for family in &families {
+        let mut p = Policy::defaults();
+        // The families that are always left to you can't be changed at all.
+        if p.set(family, Tier::Off).is_err() {
+            continue;
+        }
+        for action in actions.iter().filter(|a| in_family(family, a)) {
+            let expected = if Policy::defaults().tier_for(action) == Tier::UserOnly {
+                Tier::UserOnly
+            } else {
+                Tier::Off
+            };
+            assert_eq!(p.tier_for(action), expected, "{family} off, {action}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 30, "only {checked} actions checked");
+}
+
+#[test]
+fn making_a_family_ask_first_makes_every_action_in_it_ask() {
+    let (families, actions) = families_and_actions();
+    for family in &families {
+        let mut p = Policy::defaults();
+        if p.set(family, Tier::AsksFirst).is_err() {
+            continue;
+        }
+        for action in actions.iter().filter(|a| in_family(family, a)) {
+            let t = p.tier_for(action);
+            assert_ne!(t, Tier::JustDoesIt, "{family} asks first, {action}");
+        }
+    }
+}
+
+#[test]
+fn letting_a_family_just_do_it_never_loosens_a_built_in_action_in_it() {
+    let (families, actions) = families_and_actions();
+    for family in &families {
+        let mut p = Policy::defaults();
+        if p.set(family, Tier::JustDoesIt).is_err() {
+            continue;
+        }
+        // Only the built-in names themselves; a made-up action under a
+        // wildcard has no built-in setting of its own to keep.
+        for action in actions
+            .iter()
+            .filter(|a| in_family(family, a) && !a.ends_with(".something"))
+        {
+            if Policy::defaults().tier_for(action) != Tier::JustDoesIt {
+                assert_ne!(p.tier_for(action), Tier::JustDoesIt, "{family}, {action}");
+            }
+        }
+    }
 }
 
 #[test]

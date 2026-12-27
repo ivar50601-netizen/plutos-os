@@ -107,6 +107,7 @@ pub const BUILTIN_APPS: &[&str] = &[
     // ids of their own, which are never shown.
     "org.pikkoos.Browser",
     "org.pikkoos.Calculator",
+    "org.pikkoos.Calendar",
     "org.pikkoos.Camera",
     "org.pikkoos.Clock",
     "org.pikkoos.Contacts",

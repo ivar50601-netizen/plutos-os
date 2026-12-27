@@ -1474,3 +1474,33 @@ async fn declining_an_id_that_is_not_waiting_says_so() {
         Response::Error { .. }
     ));
 }
+
+#[tokio::test]
+async fn pending_approvals_lists_what_pending_leaves_out() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![call("page.read"), call("audio.set_volume")], &ran);
+    let list = |r: Response| match r {
+        Response::Pending(q) => q,
+        other => panic!("{other:?}"),
+    };
+    assert!(list(svc.handle(Request::PendingApprovals).await).is_empty());
+    let Response::NeedsApproval { id, summary, .. } = svc
+        .handle(Request::Ask {
+            text: "why is my laptop slow".into(),
+            stream: false,
+            accept: vec![],
+        })
+        .await
+    else {
+        panic!("expected an approval");
+    };
+    let held = list(svc.handle(Request::PendingApprovals).await);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].id, id);
+    assert_eq!(held[0].summary, summary);
+    // `Pending` is what it was: screen questions only.
+    assert!(list(svc.handle(Request::Pending).await).is_empty());
+    // Once it is answered it is no longer listed.
+    svc.handle(Request::Decline { id }).await;
+    assert!(list(svc.handle(Request::PendingApprovals).await).is_empty());
+}

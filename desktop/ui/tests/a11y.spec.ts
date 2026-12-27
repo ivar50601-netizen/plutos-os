@@ -19,6 +19,7 @@ import type { HomeReview } from "../src/gen/HomeReview";
 import type { NotificationView } from "../src/gen/NotificationView";
 import type { PowerView } from "../src/gen/PowerView";
 import type { ResultGroup } from "../src/gen/ResultGroup";
+import { REPLIES as CALENDAR } from "./calendar-view";
 import { clockWith } from "./clock-view";
 import { filesView, showDocuments, showZipLines } from "./files-view";
 import { openMusic } from "./music-view";
@@ -926,6 +927,54 @@ for (const [name, show] of Object.entries(NOTES_APP)) {
       notes: recovery ? [{ ...A11Y_NOTES[1]!, backup: "Trip plan\nBook the bus" }, A11Y_NOTES[0]!] : A11Y_NOTES,
       recovered: recovery ? [{ id: "n-trip", earlier_title: "Trip plan", has_backup: true }] : [],
     });
+    await show(page);
+    await page.mouse.move(0, 0);
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 4.5)).toEqual([]);
+    expect(await moving(page)).toEqual([]);
+    await page.emulateMedia({ contrast: "more" });
+    await expect(page.locator("html")).toHaveAttribute("data-hc", "");
+    expect(await serious(page)).toEqual([]);
+    expect(await faintText(page, 7)).toEqual([]);
+    await page.emulateMedia({ contrast: "no-preference" });
+    await expect(page.locator("html")).not.toHaveAttribute("data-hc");
+  });
+}
+
+const CALENDAR_APP = {
+  "a month and a day's events": () => Promise.resolve(),
+  "a week": async (page: Page) => {
+    await page.getByRole("radio", { name: "Week" }).click();
+    await expect(page.locator(".now")).toBeVisible();
+  },
+  "an event that repeats, and which to change": async (page: Page) => {
+    await page.getByRole("listitem").last().getByRole("button").click();
+    await page.getByRole("button", { name: "Change" }).click();
+    await expect(page.getByRole("button", { name: "Only this one" })).toBeVisible();
+  },
+  "the form, choosing a day": async (page: Page) => {
+    await page.getByRole("button", { name: "New event" }).click();
+    await page.getByRole("textbox", { name: "Ends at" }).fill("teatime");
+    await page.getByRole("button", { name: /^Starts on/ }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "That isn't a time." })).toBeVisible();
+  },
+  "a file shown, with Add": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  },
+  "an import, with Undo": async (page: Page) => {
+    await page.getByRole("button", { name: "Import…" }).click();
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  },
+} as const;
+
+for (const [name, show] of Object.entries(CALENDAR_APP)) {
+  test(`Calendar, ${name}: axe, high contrast, no motion`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await mountApp(page, "calendar", { replies: CALENDAR });
+    await page.setViewportSize({ width: 960, height: 640 });
+    await expect(page.getByRole("grid")).toBeVisible();
     await show(page);
     await page.mouse.move(0, 0);
     expect(await serious(page)).toEqual([]);

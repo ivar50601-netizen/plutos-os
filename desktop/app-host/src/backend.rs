@@ -15,6 +15,7 @@ use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::scheme::{Dynamic, Ranged};
 
 use crate::apps::calculator::Calculator;
+use crate::apps::calendar::CalendarApp;
 use crate::apps::contacts::ContactsApp;
 use crate::apps::convert::Convert;
 use crate::apps::docs::DocsApp;
@@ -249,6 +250,10 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             None => Rc::new(NoCalls(None)) as Rc<dyn AppBackend>,
         },
         AppId::Calculator => Rc::new(Calculator::new()),
+        AppId::Calendar => match CalendarApp::new() {
+            Ok(c) => Rc::new(c) as Rc<dyn AppBackend>,
+            Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
+        },
         AppId::Contacts => match ContactsApp::new() {
             Ok(c) => Rc::new(c) as Rc<dyn AppBackend>,
             Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,

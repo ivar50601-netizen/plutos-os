@@ -311,6 +311,12 @@ pub enum Request {
     QuestionDetails {
         id: Uuid,
     },
+    /// The approvals the assistant itself is holding (a cleanup, an app
+    /// install, ...), as a `Pending` reply, oldest first; empty when none
+    /// waits. `Pending` leaves these out and keeps doing so: a paired phone
+    /// and the desktop read it, and what they see does not change. An older
+    /// agentd answers `Error` to this unknown type.
+    PendingApprovals,
     /// Run `request` on behalf of `from` (a phone's name), so History can say
     /// who asked. It changes nothing else: the request goes through the same
     /// tiers, approvals and limits. Wrapping a wrapper is refused. The name is

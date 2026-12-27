@@ -127,7 +127,9 @@ function Photos({ app }: { app: AppApi }) {
       {scan.running ? (
         <p class="ph-scan" role="status">
           <span>
-            {scan.total > 0 ? `Looking through ${scan.total.toLocaleString()} photos…` : "Looking for photos…"}
+            {scan.total > 0
+              ? `Looking through ${scan.total === 1 ? "1 photo" : `${scan.total.toLocaleString()} photos`}…`
+              : "Looking for photos…"}
           </span>
           <button type="button" class="ph-key" onClick={cancel}>
             Cancel

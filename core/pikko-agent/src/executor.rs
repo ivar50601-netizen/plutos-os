@@ -519,6 +519,23 @@ impl Executor {
             .map(|p| p.call.clone())
     }
 
+    /// Every approval waiting, oldest first, as the person is asked them.
+    pub fn pending_questions(&self) -> Vec<crate::ipc::PendingQuestion> {
+        self.purge_expired();
+        let pending = self.pending.lock().unwrap();
+        let mut all: Vec<_> = pending.iter().collect();
+        all.sort_by_key(|(_, p)| p.created);
+        all.into_iter()
+            .map(|(id, p)| crate::ipc::PendingQuestion {
+                id: *id,
+                summary: p.plan.summary.clone(),
+                details: p.plan.details.clone(),
+                approve_label: p.plan.approve_label.clone(),
+                place: None,
+            })
+            .collect()
+    }
+
     /// The question waiting under this id, as the person is asked it.
     pub fn pending_question(&self, id: Uuid) -> Option<crate::ipc::PendingQuestion> {
         self.purge_expired();

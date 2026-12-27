@@ -2,9 +2,10 @@
 // and the one ask that sets up developer tools. Remote login asks first, in
 // the page, and the system asks for permission too. The tools ask is a fixed
 // ask sent through the ask bar; the page sends no text.
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useState } from "preact/hooks";
 import type { DevInfoReply } from "../../../gen/apps/DevInfoReply";
 import { appCall } from "@plutos/app/appbridge";
+import { useAskFocus } from "./ask";
 import "./small.css";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -14,17 +15,17 @@ export function Developers() {
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const [sent, setSent] = useState(false);
-  const cancel = useRef<HTMLButtonElement>(null);
+  const box = useAskFocus(asking);
+  const dismiss = () => {
+    box.returning();
+    setAsking(false);
+  };
 
   const fail = useCallback((e: unknown) => setError(words(e)), []);
 
   useEffect(() => {
     appCall({ call: "dev_info" }).then((r) => setInfo(r as DevInfoReply), fail);
   }, [fail]);
-
-  useEffect(() => {
-    if (asking) cancel.current?.focus();
-  }, [asking]);
 
   const setShowHow = (on: boolean) => {
     setError(null);
@@ -102,13 +103,21 @@ export function Developers() {
               checked={ssh.enabled && ssh.active}
               onChange={(e) => {
                 const on = (e.target as HTMLInputElement).checked;
-                if (on) setAsking(true);
-                else setSsh(false);
+                if (on) {
+                  box.openedBy(e.currentTarget);
+                  setAsking(true);
+                } else setSsh(false);
               }}
             />
           </div>
           {asking ? (
-            <div class="small-ask" role="alertdialog" aria-labelledby="dev-ask-h" aria-describedby="dev-ask-d">
+            <div
+              class="small-ask"
+              role="alertdialog"
+              aria-labelledby="dev-ask-h"
+              aria-describedby="dev-ask-d"
+              onKeyDown={box.escape(dismiss)}
+            >
               <p id="dev-ask-h" class="small-ask-h">
                 Turn on remote login?
               </p>
@@ -120,7 +129,7 @@ export function Developers() {
                 <button type="button" class="small-button" onClick={() => setSsh(true)}>
                   Turn on
                 </button>
-                <button type="button" class="small-button" ref={cancel} onClick={() => setAsking(false)}>
+                <button type="button" class="small-button" ref={box.cancel} onClick={dismiss}>
                   Cancel
                 </button>
               </div>

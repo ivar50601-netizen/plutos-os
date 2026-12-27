@@ -287,6 +287,10 @@ function Files({ app }: { app: AppApi }) {
   const askRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
+  const connectRef = useRef<HTMLInputElement>(null);
+  const connectButtonRef = useRef<HTMLButtonElement>(null);
+  /** The server address box was closed with Esc: its button gets the keyboard back. */
+  const connectBack = useRef(false);
   const loadSeq = useRef(0);
   const previewSeq = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
@@ -1274,6 +1278,14 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
+  // The server address box takes the keyboard when it opens, not each time the page redraws.
+  const connectOpen = connecting !== null;
+  useLayoutEffect(() => {
+    if (connectOpen) connectRef.current?.focus();
+    else if (connectBack.current) connectButtonRef.current?.focus();
+    connectBack.current = false;
+  }, [connectOpen]);
+
   const connect = async () => {
     const address = connecting?.trim() ?? "";
     if (address === "") return;
@@ -1761,7 +1773,14 @@ function Files({ app }: { app: AppApi }) {
           {drives.length === 0 && <li class="none">No drives</li>}
         </ul>
         {connecting === null ? (
-          <button type="button" class="place quiet-place" data-pap-key="files.connect" data-pap-see-only="" onClick={() => setConnecting("")}>
+          <button
+            ref={connectButtonRef}
+            type="button"
+            class="place quiet-place"
+            data-pap-key="files.connect"
+            data-pap-see-only=""
+            onClick={() => setConnecting("")}
+          >
             Connect to a server…
           </button>
         ) : (
@@ -1782,10 +1801,11 @@ function Files({ app }: { app: AppApi }) {
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
+                  connectBack.current = true;
                   setConnecting(null);
                 }
               }}
-              ref={(el) => el?.focus()}
+              ref={connectRef}
             />
             <button type="submit" class="btn">
               Connect

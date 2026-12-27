@@ -1,5 +1,5 @@
-// Language & region: the language (shown by each language's own name, so
-// தமிழ் and हिन्दी read as themselves), the region that decides how dates,
+// Language & region: the language (shown by each language's own name, and
+// marked with that language, so தமிழ் and हिन्दी read as themselves), the region that decides how dates,
 // numbers and money are written (with a live preview), the keyboard layouts in
 // order, and typing by sound (fcitx5): Chinese, Japanese, Korean, the Indic languages and Arabic.
 //
@@ -18,6 +18,15 @@ const words = (e: unknown): string => (e instanceof Error ? e.message : String(e
 
 export const NEEDS_ADD_ON = "Typing in another language by sound needs the input-method add-on. Ask Plutos to add it.";
 export const LANGUAGE_NOTE = "Takes effect when you sign in again.";
+
+/** The language tag of a locale code, for `lang`: `ta_IN.UTF-8` is "ta-IN"
+ * and `sr_RS@latin` is "sr-RS". `C.UTF-8` and `POSIX` name no language, so
+ * they have none. */
+export function langTag(code: string): string | undefined {
+  const m = /^([a-z]{2,3})(?:_([A-Z]{2}|[0-9]{3}))?(?=[.@]|$)/.exec(code);
+  if (!m) return undefined;
+  return m[2] ? `${m[1]}-${m[2]}` : m[1];
+}
 
 /** The layouts with the one at `i` moved by `by` places (never off either end). */
 export function moved(list: LangSource[], i: number, by: -1 | 1): LangSource[] {
@@ -105,7 +114,7 @@ export function Language() {
             }}
           >
             {(info?.languages ?? []).map((l) => (
-              <option key={l.code} value={l.code}>
+              <option key={l.code} value={l.code} lang={langTag(l.code)}>
                 {l.endonym}
               </option>
             ))}
@@ -131,7 +140,7 @@ export function Language() {
             }
           >
             {(info?.regions ?? []).map((l) => (
-              <option key={l.code} value={l.code}>
+              <option key={l.code} value={l.code} lang={langTag(l.code)}>
                 {l.endonym}
               </option>
             ))}

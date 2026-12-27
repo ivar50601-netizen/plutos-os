@@ -543,6 +543,32 @@ fn show_pending(resp: Response, ids_only: bool) -> u8 {
     }
 }
 
+/// `pikko pending` lists the screen questions and also the approvals the
+/// assistant holds (a cleanup, an install), which are a separate request. An
+/// older assistant doesn't know it, and then only the first list is shown;
+/// any other failure is reported as it is.
+fn with_held_approvals(socket: &PathBuf, screen: Response) -> Response {
+    let Response::Pending(screen_questions) = screen else {
+        return screen;
+    };
+    let held = match send(socket, &Request::PendingApprovals) {
+        Ok(Response::Pending(held)) => held,
+        // Only an assistant that doesn't know the request has nothing to add.
+        Ok(Response::Error { message }) if message == OLD_AGENTD_WORDS => Vec::new(),
+        // Anything else (a refusal, a bad answer, no answer) is said, never
+        // turned into "Nothing is waiting" while an approval may be.
+        Ok(other) => return other,
+        Err(message) => return Response::Error { message },
+    };
+    let mut all = held;
+    for q in screen_questions {
+        if !all.iter().any(|h| h.id == q.id) {
+            all.push(q);
+        }
+    }
+    Response::Pending(all)
+}
+
 /// The screen-access switch is a setting on this computer, not the daemon's.
 fn screen_access(state: Option<ScreenState>) -> u8 {
     let access = GsettingsAccess::system();
@@ -704,7 +730,9 @@ fn main() -> ExitCode {
         Ok(resp) if matches!(req, Request::PapDump { .. }) => {
             ExitCode::from(show(dump_reply(resp)))
         }
-        Ok(resp) if matches!(req, Request::Pending) => ExitCode::from(show_pending(resp, ids_only)),
+        Ok(resp) if matches!(req, Request::Pending) => {
+            ExitCode::from(show_pending(with_held_approvals(&socket, resp), ids_only))
+        }
         Ok(resp) => ExitCode::from(show(resp)),
         Err(msg) => {
             eprintln!("{}", strip_control(&msg, true));

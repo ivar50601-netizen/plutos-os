@@ -1732,3 +1732,21 @@ fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
     );
     assert!(!text.contains("changed"), "false is left out: {text}");
 }
+
+/// `pending_approvals` lists the questions the assistant itself holds (a
+/// cleanup, an install), which `pending` does not. It is a separate request so
+/// that `pending`, which a phone and the desktop use, answers what it always did.
+#[test]
+fn pending_approvals_is_its_own_request_and_pending_is_unchanged() {
+    assert_eq!(json(&Request::Pending), r#"{"type":"pending"}"#);
+    assert_eq!(
+        json(&Request::PendingApprovals),
+        r#"{"type":"pending_approvals"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#"{"type":"pending_approvals"}"#).unwrap(),
+        Request::PendingApprovals
+    );
+    // An older agentd doesn't know it, and says so with an error.
+    assert!(serde_json::from_str::<v030::Request>(r#"{"type":"pending_approvals"}"#).is_err());
+}

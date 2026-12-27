@@ -589,9 +589,9 @@ fn no_call_takes_a_path_or_command() {
         // and app pages: 4; its picks, updates, Open and Save: 5; charts and
         // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
         // repeated jobs: 3.
-        // Contacts: 11. The Video player's 10. The text editor's 12 (one is
-        // Viewer's).
-        363,
+        // Contacts: 11. The Video player's 10. Calendar's 11. The text
+        // editor's 12 (one is Viewer's).
+        374,
         "{call_inline}"
     );
 
@@ -632,6 +632,8 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<AppAgentReply>())
         .chain(inline_types_from::<CalcEvalReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
+        .chain(inline_types_from::<pikko_app_bridge::CalendarView>())
+        .chain(inline_types_from::<pikko_app_bridge::CalendarPreview>())
         .chain(inline_types_from::<pikko_app_bridge::VideoEvent>())
     {
         let words: Vec<&str> = inline
@@ -691,6 +693,13 @@ fn bindings_are_current() {
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarView::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarDetails::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarSaved::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarImported::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarPreview::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarKept::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarNews::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
     pikko_app_bridge::Preview::export_all(&cfg).unwrap();
     pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
@@ -1179,6 +1188,104 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
         &format!(r#"{{"title":"{}"}}"#, "x".repeat(MAX_MESSAGE_BYTES)),
     );
     assert_eq!(decode_shared(&huge, true), Err(AppError::TooLarge));
+}
+
+/// A good new event, with `set` on it.
+fn new_event(set: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    let mut draft = serde_json::json!({
+        "title": "Dentist", "all_day": false, "first": "2026-12-23", "last": "2026-12-23",
+        "start": 870, "end": 900, "place": "", "notes": "", "repeat": "weekly",
+        "until": "2027-12-23", "reminders": [10], "zone": "Asia/Kolkata",
+    });
+    for (key, value) in set {
+        draft[*key] = value.clone();
+    }
+    serde_json::json!({ "id": null, "once": false, "draft": draft })
+}
+
+fn event(set: &[(&str, serde_json::Value)]) -> String {
+    call("calendar_save", &new_event(set).to_string())
+}
+
+fn typed(set: &[(&str, serde_json::Value)]) -> String {
+    let args = serde_json::json!({ "form": new_event(set) });
+    call("calendar_keep", &args.to_string())
+}
+
+#[test]
+fn the_calendar_calls_belong_to_calendar_alone() {
+    assert_eq!(AppId::Calendar.app_id(), "org.pikkoos.Calendar");
+    for raw in [
+        call("calendar_view", r#"{"from":"2026-11-30","days":42}"#),
+        call("calendar_event", r#"{"id":"a/b/c"}"#),
+        event(&[]),
+        call("calendar_delete", r#"{"id":"a/b/c","once":true}"#),
+        call("calendar_put_back", r#"{"id":"a/b/c","once":true}"#),
+        call("calendar_import", "null"),
+        call("calendar_opened", "null"),
+        call("calendar_add", "null"),
+        call("calendar_take_back", "null"),
+        call("calendar_kept", "null"),
+        call("calendar_keep", r#"{"form":null}"#),
+        typed(&[]),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Calendar, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Calendar, "{raw}");
+        for other in [AppId::Notes, AppId::Files, AppId::Settings] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Calendar, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_calendar_calls_are_bounded() {
+    let view = |from: &str, days: u8| {
+        let args = serde_json::json!({ "from": from, "days": days });
+        call("calendar_view", &args.to_string())
+    };
+    let named = |n: usize| {
+        let args = serde_json::json!({ "id": "x".repeat(n) });
+        call("calendar_event", &args.to_string())
+    };
+    for raw in [
+        view("2026-12-23", 1),
+        named(2_000),
+        event(&[("title", "ழ".repeat(500).into())]),
+        event(&[("notes", "ழ".repeat(12_000).into())]),
+        event(&[("start", 1439.into()), ("end", 1440.into())]),
+        event(&[("until", serde_json::Value::Null)]),
+        event(&[("reminders", vec![5; 50].into())]),
+        typed(&[("notes", "x".repeat(40_000).into())]),
+    ] {
+        assert!(decode(AppId::Calendar, &raw).is_ok(), "{raw}");
+    }
+    for raw in [
+        view("2026-12-23", 0),
+        view("2026-12-23", 43),
+        view("today", 7),
+        named(2_001),
+        event(&[("title", "ழ".repeat(501).into())]),
+        event(&[("place", "ழ".repeat(1_001).into())]),
+        event(&[("notes", "ழ".repeat(12_001).into())]),
+        event(&[("start", 1440.into())]),
+        event(&[("end", 1441.into())]),
+        event(&[("start", (-1).into())]),
+        event(&[("first", "".into())]),
+        event(&[("until", "never".into())]),
+        event(&[("reminders", vec![5; 51].into())]),
+        event(&[("reminders", vec![-5].into())]),
+        event(&[("repeat", "hourly".into())]),
+        event(&[("uid", "x".into())]),
+        event(&[("zone", "x".repeat(101).into())]),
+        typed(&[("title", "x".repeat(501).into())]),
+        typed(&[("first", "".into())]),
+    ] {
+        assert!(decode(AppId::Calendar, &raw).is_err(), "{raw}");
+    }
 }
 
 #[test]

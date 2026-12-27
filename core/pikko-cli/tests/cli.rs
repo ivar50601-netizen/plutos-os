@@ -762,3 +762,147 @@ fn models_set_with_an_unknown_key_says_so_on_stderr_and_exits_2() {
     );
     assert!(!home.path().join(".config/pikko/models.toml").exists());
 }
+
+// ---- pikko pending, with approvals the assistant holds ----
+
+/// A fake daemon that answers `pending` with `screen` and `pending_approvals`
+/// with `held` (or, like an older assistant, with an error when `old`).
+fn pending_daemon(
+    screen: Vec<PendingQuestion>,
+    held: Vec<PendingQuestion>,
+    old: bool,
+) -> (PathBuf, tempfile::TempDir) {
+    pending_daemon_answering(screen, held, move || {
+        if old {
+            Response::Error {
+                message: "I didn't understand that request.".into(),
+            }
+        } else {
+            Response::Pending(vec![])
+        }
+    })
+}
+
+/// Like `pending_daemon`; `held_reply` answers `pending_approvals` when it is
+/// not the list (the list answers when `held_reply` gives `Pending([])` and
+/// `held` is not empty).
+fn pending_daemon_answering(
+    screen: Vec<PendingQuestion>,
+    held: Vec<PendingQuestion>,
+    held_reply: impl Fn() -> Response + Send + 'static,
+) -> (PathBuf, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut r = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut req = String::new();
+            let _ = r.read_line(&mut req);
+            let reply = if req.contains("pending_approvals") {
+                match held_reply() {
+                    Response::Pending(_) => Response::Pending(held.clone()),
+                    other => other,
+                }
+            } else {
+                Response::Pending(screen.clone())
+            };
+            let mut w = stream;
+            let _ = writeln!(w, "{}", serde_json::to_string(&reply).unwrap());
+        }
+    });
+    (path, dir)
+}
+
+fn question(id: uuid::Uuid, summary: &str) -> PendingQuestion {
+    PendingQuestion {
+        id,
+        summary: summary.into(),
+        details: vec![],
+        approve_label: None,
+        place: None,
+    }
+}
+
+#[test]
+fn pending_lists_approvals_the_assistant_holds_with_the_screen_questions() {
+    let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let (sock, _d) = pending_daemon(
+        vec![question(a, "Click Send?")],
+        vec![question(b, "Move 12 files?")],
+        false,
+    );
+    let (code, out) = pikko(&sock, &["pending"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, format!("{b}  Move 12 files?\n{a}  Click Send?\n"));
+    let (_, out) = pikko(&sock, &["pending", "--ids"]);
+    assert_eq!(out, format!("{b}\n{a}\n"));
+}
+
+#[test]
+fn pending_works_with_an_assistant_that_has_no_approvals_list() {
+    let a = uuid::Uuid::new_v4();
+    let (sock, _d) = pending_daemon(vec![question(a, "Click Send?")], vec![], true);
+    let (code, out) = pikko(&sock, &["pending"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, format!("{a}  Click Send?\n"));
+    let (sock, _d) = pending_daemon(vec![], vec![], true);
+    let (_, out) = pikko(&sock, &["pending"]);
+    assert_eq!(out, "Nothing is waiting for you.\n");
+}
+
+#[test]
+fn pending_does_not_list_a_question_twice() {
+    let a = uuid::Uuid::new_v4();
+    let (sock, _d) = pending_daemon(vec![question(a, "Same")], vec![question(a, "Same")], false);
+    let (_, out) = pikko(&sock, &["pending", "--ids"]);
+    assert_eq!(out, format!("{a}\n"));
+}
+
+#[test]
+fn pending_finds_a_cleanup_that_is_waiting_for_an_ok() {
+    let d = start();
+    let (_, out) = pikko(&d.socket, &["ask", "free up space"]);
+    let id = approval_id(&out);
+    let (code, out) = pikko(&d.socket, &["pending", "--ids"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, format!("{id}\n"));
+    let (_, out) = pikko(&d.socket, &["pending"]);
+    assert!(out.starts_with(&id), "{out}");
+    // Answered, it is no longer listed.
+    pikko(&d.socket, &["approve", &id]);
+    let (_, out) = pikko(&d.socket, &["pending"]);
+    assert_eq!(out, "Nothing is waiting for you.\n");
+}
+
+#[test]
+fn pending_says_so_when_the_approvals_cannot_be_listed() {
+    // Not "Nothing is waiting for you": an approval may be waiting.
+    let a = uuid::Uuid::new_v4();
+    for failure in [
+        Response::Refused {
+            message: "That isn't allowed now.".into(),
+            place: None,
+        },
+        Response::Error {
+            message: "Something went wrong.".into(),
+        },
+    ] {
+        let (sock, _d) =
+            pending_daemon_answering(vec![], vec![question(a, "x")], move || failure.clone());
+        let out = assert_cmd::Command::new(env!("CARGO_BIN_EXE_pikko"))
+            .arg("--socket")
+            .arg(&sock)
+            .arg("pending")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_ne!(out.status.code(), Some(0), "{said}");
+        assert!(!said.contains("Nothing is waiting"), "{said}");
+        assert!(!said.is_empty());
+    }
+}

@@ -112,6 +112,17 @@ fn matches(pattern: &str, action: &str) -> bool {
     }
 }
 
+/// The most specific of `entries` that covers `action`, with its specificity.
+fn most_specific<'a>(
+    entries: impl Iterator<Item = (&'a str, Tier)>,
+    action: &str,
+) -> Option<(usize, Tier)> {
+    entries
+        .filter(|(p, _)| matches(p, action))
+        .max_by_key(|(p, _)| specificity(p))
+        .map(|(p, t)| (specificity(p), t))
+}
+
 fn default_tier(action: &str) -> Option<Tier> {
     DEFAULTS
         .iter()
@@ -306,21 +317,20 @@ impl Policy {
         if default_tier(action) == Some(Tier::UserOnly) {
             return Tier::UserOnly;
         }
-        // The most specific entry wins; at equal specificity the user's choice wins.
-        let from_defaults = DEFAULTS
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 0u8), *t));
-        let from_user = self
-            .overrides
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 1u8), *t));
-        let tier = from_defaults
-            .chain(from_user)
-            .max_by_key(|(rank, _)| *rank)
-            .map(|(_, t)| t)
-            .unwrap_or(Tier::AsksFirst);
+        let built_in = most_specific(DEFAULTS.iter().map(|(p, t)| (*p, *t)), action);
+        let chosen = most_specific(self.overrides.iter().map(|(p, t)| (p.as_str(), *t)), action);
+        let tier = match (built_in, chosen) {
+            (None, None) => Tier::AsksFirst,
+            (Some((_, b)), None) => b,
+            (None, Some((_, u))) => u,
+            // The user's choice wins over a built-in entry that is no more
+            // specific than it.
+            (Some((bs, _)), Some((us, u))) if us >= bs => u,
+            // A choice for a whole family covers every action in it: it may
+            // hold a more specific built-in entry back (turn it off, or make it
+            // ask), never let it do more.
+            (Some((_, b)), Some((_, u))) => stricter(b, u),
+        };
         if tier == Tier::JustDoesIt && (self.safe_mode || must_ask(action)) {
             Tier::AsksFirst
         } else {

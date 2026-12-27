@@ -20,6 +20,8 @@ use gtk4::prelude::*;
 pub enum PickKind {
     /// A picture (a wallpaper photo, an account picture).
     Image,
+    /// A calendar (`.ics`).
+    Calendar,
     /// A video, or any file: some have no name a video is known by.
     Video,
     /// Any file (a theme to import).
@@ -90,6 +92,7 @@ pub async fn pick_file(kind: PickKind) -> Option<PathBuf> {
     };
     match kind {
         PickKind::Image => offer("Pictures", &["image/*"], &[]),
+        PickKind::Calendar => offer("Calendars", &["text/calendar"], &[]),
         PickKind::Video => {
             offer("Videos", &["video/*", "application/vnd.ms-asf"], &[]);
             offer("All files", &[], &[]);

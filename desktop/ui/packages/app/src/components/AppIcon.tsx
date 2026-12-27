@@ -28,6 +28,7 @@ export function letterTile(name: string): { letter: string; tone: Tone } {
 const BUILTIN_NAMES: Readonly<Record<string, string>> = {
   "App store": "org.pikkoos.AppStore",
   Calculator: "org.pikkoos.Calculator",
+  Calendar: "org.pikkoos.Calendar",
   Camera: "org.pikkoos.Camera",
   Clock: "org.pikkoos.Clock",
   Contacts: "org.pikkoos.Contacts",

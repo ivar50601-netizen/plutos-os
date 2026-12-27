@@ -173,6 +173,7 @@ fn only_looks(req: &Request) -> bool {
             | Request::Spend
             | Request::GroupWindows { .. }
             | Request::QuestionDetails { .. }
+            | Request::PendingApprovals
             | Request::PapDump { .. }
             | Request::JobList
             | Request::ReviewOpen { .. }
@@ -1045,6 +1046,7 @@ impl Service {
                     .collect(),
             ),
             Request::OnBehalf { .. } => unreachable!("unwrapped above"),
+            Request::PendingApprovals => Response::Pending(self.executor.pending_questions()),
             Request::Pending => Response::Pending(
                 self.computer
                     .as_ref()

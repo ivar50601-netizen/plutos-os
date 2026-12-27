@@ -115,7 +115,9 @@ function Music({ app }: { app: AppApi }) {
       ) : null}
       {player.scan.running ? (
         <p class="mu-scan" role="status">
-          {player.scan.seen > 0 ? `Looking through ${player.scan.seen.toLocaleString()} songs…` : "Looking for music…"}
+          {player.scan.seen > 0
+            ? `Looking through ${player.scan.seen === 1 ? "1 song" : `${player.scan.seen.toLocaleString()} songs`}…`
+            : "Looking for music…"}
         </p>
       ) : null}
       <div class="mu-panel" id="mu-panel" role="tabpanel" aria-labelledby={`mu-tab-${tab}`}>

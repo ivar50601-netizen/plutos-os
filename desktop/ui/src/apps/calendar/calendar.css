@@ -1,0 +1,628 @@
+/* Calendar, a white window (startApp's look "light"). */
+
+.calendar {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  container-type: inline-size;
+  color-scheme: light;
+  --edge: #D9DEE8; /* around a field and what lies over the page, as in Clock */
+  --switch-off: #8A91A0;
+  --hour: 2.75rem;
+}
+[data-hc] .calendar {
+  --edge: var(--ink);
+  --switch-off: var(--ink);
+}
+.calendar :is(h1, h2, p, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.calendar .sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.calendar > header {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 12px 20px;
+}
+.calendar h1 {
+  flex: 1 1 auto;
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+.body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  border-top: 1px solid var(--hairline);
+}
+.months,
+.week {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.months {
+  overflow-y: auto;
+}
+
+/* ---------------------------------------------------------------- controls */
+
+.calendar .btn {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.calendar .btn:hover {
+  background: var(--hairline);
+}
+.calendar .btn.go {
+  background: var(--brand);
+  color: var(--page);
+  font-weight: var(--fw-semibold);
+}
+.calendar .btn.go:hover {
+  background: color-mix(in srgb, var(--brand) 88%, var(--ink));
+}
+.actions,
+.turn {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.turn {
+  flex: none;
+}
+.turn [aria-label] {
+  padding: 0 8px;
+}
+.turn svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.segmented {
+  display: flex;
+  gap: 2px;
+}
+.seg {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  color: var(--quiet);
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.seg:hover {
+  background: var(--soft-fill);
+}
+.seg[aria-checked="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+.switch {
+  width: 40px;
+  height: 24px;
+  padding: 0 3px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--switch-off);
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+.switch::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--page);
+  transition: translate var(--dur-fast) var(--ease-standard);
+}
+.switch[aria-checked="true"] {
+  background: var(--brand);
+}
+.switch[aria-checked="true"]::before {
+  translate: 16px 0;
+}
+.field {
+  flex: none;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--page);
+  color: var(--ink);
+  text-align: start;
+}
+.field:focus-visible {
+  border-color: var(--brand);
+  box-shadow: inset 0 0 0 1px var(--brand);
+  outline: none;
+}
+.field[aria-invalid="true"] {
+  border-color: var(--needs-you);
+}
+select.field {
+  appearance: none;
+  padding-inline-end: 28px;
+  /* Its arrow. */
+  background:
+    linear-gradient(45deg, transparent 50%, var(--quiet) 50%) calc(100% - 17px) 55% / 5px 5px no-repeat,
+    linear-gradient(-45deg, transparent 50%, var(--quiet) 50%) calc(100% - 12px) 55% / 5px 5px no-repeat,
+    var(--page);
+  text-overflow: ellipsis;
+}
+textarea.field {
+  resize: vertical;
+  line-height: 1.5;
+}
+.calendar ::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+/* ------------------------------------------------------------------- days */
+
+.date {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 0.25rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: none;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+[aria-current="date"].date,
+[aria-current="date"] .date {
+  background: var(--brand);
+  color: var(--page);
+  font-weight: var(--fw-semibold);
+}
+
+.month {
+  width: 100%;
+  height: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.month th {
+  height: 1.75rem;
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.month td {
+  height: 5.25rem;
+  padding: 3px;
+  border-top: 1px solid var(--hairline);
+  border-inline-start: 1px solid var(--hairline);
+  vertical-align: top;
+}
+.month td:first-child {
+  border-inline-start: 0;
+}
+.month td:hover {
+  background: var(--soft-fill);
+}
+.month td[aria-selected="true"] {
+  background: var(--soft-fill);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+.other .date {
+  color: var(--quiet);
+}
+.month.small {
+  height: auto;
+}
+.month.small td {
+  height: 2rem;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.chip,
+.more {
+  display: block;
+  width: 100%;
+  margin-top: 1px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  letter-spacing: var(--ls-caption);
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip.whole,
+.block {
+  background: var(--chosen-fill);
+}
+.chip-time {
+  margin-inline-end: 4px;
+  color: var(--brand);
+  font-weight: var(--fw-medium);
+}
+.chip:hover,
+.block:hover {
+  background: color-mix(in srgb, var(--brand) 18%, var(--page));
+}
+.chip:hover .chip-time,
+.block .chip-time {
+  color: var(--ink);
+}
+
+/* ----------------------------------------------------------- a week, a day */
+
+.week {
+  display: flex;
+  flex-direction: column;
+}
+.heads,
+.wholes,
+.hours {
+  flex: none;
+  display: grid;
+  grid-template-columns: 3.5rem repeat(var(--days), minmax(0, 1fr));
+}
+.heads {
+  padding-block: 4px;
+}
+.head {
+  justify-self: center;
+  min-height: 36px;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--quiet);
+}
+.head:first-child {
+  grid-column: 2;
+}
+.head:hover {
+  background: var(--soft-fill);
+}
+.head:not([aria-current]) .date {
+  color: var(--ink);
+}
+.head[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+.wholes {
+  max-height: 6rem;
+  padding-bottom: 4px;
+  overflow-y: auto;
+}
+.wholes > div {
+  min-width: 0;
+  padding-inline: 1px 3px;
+}
+.wholes > span,
+.hours > div:first-child {
+  padding-inline-end: 8px;
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: end;
+}
+.hours {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--hairline);
+}
+.hours:focus-visible,
+.wholes :focus-visible {
+  outline-offset: -2px;
+}
+.hours > div:first-child > span {
+  display: block;
+  height: var(--hour);
+  translate: 0 -0.5rem;
+}
+.column {
+  position: relative;
+  height: calc(24 * var(--hour));
+  border-inline-start: 1px solid var(--hairline);
+  background: repeating-linear-gradient(var(--hairline) 0 1px, transparent 1px var(--hour));
+}
+.block {
+  display: flex;
+  align-items: start;
+  position: absolute;
+  top: calc(var(--from) * var(--hour));
+  inset-inline-start: calc(100% / var(--lanes) * var(--lane));
+  width: calc(100% / var(--lanes) - 3px);
+  height: calc(var(--long) * var(--hour) - 1px);
+  padding: 1px 5px;
+  border: 0;
+  border-inline-start: 3px solid var(--brand);
+  border-radius: 5px;
+  color: var(--ink);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+  text-align: start;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* Whole lines: as many as there is room for. */
+.block > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--lines);
+  overflow: hidden;
+}
+.block:focus-visible {
+  z-index: 1;
+}
+.now {
+  position: absolute;
+  top: calc(var(--from) * var(--hour));
+  inset-inline: 0;
+  border-top: 2px solid var(--brand);
+  pointer-events: none;
+}
+
+/* ---------------------------------------------------------- beside the days */
+
+.side {
+  flex: none;
+  width: 22rem;
+  border-inline-start: 1px solid var(--hairline);
+}
+.side,
+.fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+}
+.form {
+  gap: 0;
+  padding: 0;
+}
+.fields {
+  min-height: 0;
+  padding-bottom: 6px;
+}
+.foot {
+  flex: none;
+  padding: 6px 18px 20px;
+}
+.side h2 {
+  font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+.side h2:focus-visible {
+  outline-offset: 0;
+}
+.hint {
+  color: var(--quiet);
+}
+.notes {
+  white-space: pre-wrap;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.side .actions {
+  margin-top: 6px;
+}
+/* The rows reach into the panel's padding; the list does, so nothing is wider than its box. */
+.side ul {
+  margin-inline: -10px;
+}
+.row {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+.row:hover {
+  background: var(--soft-fill);
+}
+.row-title,
+.row-when {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.row-title {
+  font-weight: var(--fw-semibold);
+}
+.row-when {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+.line {
+  flex: none;
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: 6px;
+}
+.line > :is(span, label) {
+  padding-top: 10px;
+}
+.line > .switch {
+  align-self: center;
+}
+.line > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.line > div > .field {
+  flex: 1 1 8.75rem;
+}
+.line > div > .time {
+  flex: 0 0 5.5rem;
+  padding-inline: 8px;
+}
+.picker {
+  flex: 1 0 100%;
+  order: 1;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+}
+.picker-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-start: 6px;
+  font-weight: var(--fw-semibold);
+}
+.error::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+  vertical-align: 1px;
+}
+.calendar > .error {
+  padding: 0 20px 12px;
+}
+.error:empty {
+  display: none;
+}
+
+.note {
+  position: absolute;
+  inset-inline: 12px;
+  bottom: 16px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.opened .note {
+  inset-inline-end: calc(22rem + 12px);
+}
+.note > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 36rem;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  background: var(--page);
+  box-shadow: 0 12px 32px rgba(9, 20, 55, 0.16);
+  pointer-events: auto;
+}
+.note .btn {
+  flex: none;
+}
+/* A file shown before Add: its events on their own lines, the buttons under them. */
+.note > div:has(.shown) {
+  flex-wrap: wrap;
+}
+.note .shown {
+  flex: 1 0 100%;
+  max-height: 10rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  list-style: none;
+}
+.note .shown li {
+  padding: 2px 0;
+}
+.note .icon {
+  display: block;
+}
+
+/* ------------------------------------- a small window, or very large text */
+
+@container (max-width: 45rem) {
+  .body {
+    flex: none;
+    display: block;
+  }
+  .months {
+    overflow: visible;
+  }
+  .hours {
+    flex: none;
+    height: 75vh;
+  }
+  .side {
+    width: auto;
+    border-inline-start: 0;
+    border-top: 1px solid var(--hairline);
+  }
+  .side,
+  .fields {
+    overflow: visible;
+  }
+  .opened :is(.months, .week) {
+    display: none;
+  }
+  .note {
+    position: sticky;
+  }
+  .opened .note {
+    inset-inline-end: 12px;
+  }
+}
+
+/* ----------------------------------------------------------- high contrast */
+
+[data-hc] :is(.btn, .seg, .chip.whole, .block, .note > div) {
+  border: 1px solid var(--ink);
+}
+[data-hc] :is(.seg[aria-checked="true"], .head[aria-pressed="true"]) {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+[data-hc] .chip-time {
+  color: var(--ink);
+}
