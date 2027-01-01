@@ -1288,6 +1288,7 @@ fn shell_targets_and_power_actions_are_closed_sets() {
             "control_centre",
             "notifications",
             "overview",
+            "question",
             "settings",
             "wallpaper_picker"
         ]

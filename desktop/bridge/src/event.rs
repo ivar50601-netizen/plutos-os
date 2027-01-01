@@ -723,6 +723,15 @@ pub enum Event {
     HomeInstall {
         available: bool,
     },
+    /// How many of the home's questions wait for an answer while windows
+    /// cover the home (the menu bar's mark; 0: no mark). Pressing the mark
+    /// opens `shell_open` `question`.
+    HomeQuestions {
+        waiting: u32,
+    },
+    /// The menu bar's mark was pressed: the home shows its oldest question
+    /// waiting for an answer and puts the focus on it.
+    HomeShowQuestion,
     /// How many jobs are running, and how many wait for the person (the
     /// menu bar's "3 jobs running", the home's heading).
     JobsRunning {

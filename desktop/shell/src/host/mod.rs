@@ -214,6 +214,8 @@ pub struct Host {
     home_tokens: RefCell<pikko_shell_core::home::FileTokens>,
     /// The standing jobs as agentd last listed them.
     home_jobs: RefCell<Vec<pikko_bridge::HomeJob>>,
+    /// The count the menu bar's question mark shows now (0: none).
+    question_mark: RefCell<pikko_shell_core::home::QuestionMark>,
     /// The home is a side panel next to an app opened from a card.
     home_panel: Cell<bool>,
     /// An app window has been seen since the panel went on.
@@ -430,6 +432,7 @@ impl Host {
             homes_on: Cell::new(false),
             home_tokens: RefCell::new(pikko_shell_core::home::FileTokens::default()),
             home_jobs: RefCell::new(Vec::new()),
+            question_mark: RefCell::new(pikko_shell_core::home::QuestionMark::default()),
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
             home_engaged: Cell::new(None),
@@ -517,6 +520,11 @@ impl Host {
                 && let Some(host) = host.upgrade()
             {
                 host.open.borrow_mut().retain(|o| &o.window != w);
+                // A home or dock that goes (a layout switch, its screen
+                // went) changes where the home's questions are seen.
+                if matches!(surface, Surface::Home | Surface::Dock) {
+                    host.refresh_question_mark();
+                }
             }
             glib::Propagation::Proceed
         });
@@ -526,6 +534,9 @@ impl Host {
             view: Some(view.clone()),
             native,
         });
+        if matches!(surface, Surface::Home | Surface::Dock) {
+            self.refresh_question_mark();
+        }
         protect_window(surface, &window);
         view.load_uri(&format!("{}{query}", scheme::surface_prefix(surface)));
         window
@@ -3033,6 +3044,12 @@ impl Host {
                 if let Some(layouts) = &layouts {
                     view::emit(v, layouts);
                 }
+                view::emit(
+                    v,
+                    &Event::HomeQuestions {
+                        waiting: self.question_mark.borrow().shown(),
+                    },
+                );
             }
         }
     }
@@ -3277,6 +3294,8 @@ impl Host {
             self.control_changed();
         }
         let card = self.dock_agent.borrow_mut().on_signal(s);
+        // agentd went (its questions with it), or a question closed.
+        self.refresh_question_mark();
         if let Some(card) = card {
             self.card_to_dock(Event::AgentCardPushed(card));
         }
@@ -3384,6 +3403,7 @@ impl Host {
                 }
             }
         }
+        self.refresh_question_mark();
     }
 
     /// The dock's ask: "Thinking…" at once, each route agentd names, then
@@ -3418,8 +3438,11 @@ impl Host {
             .borrow_mut()
             .approve(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::Approve { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// "Always" on a card that offers it (an app's first-use question), as
@@ -3430,8 +3453,11 @@ impl Host {
             .borrow_mut()
             .approve_always(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::ApproveAlways { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// One decline (Not now, Esc), as for [`dock_approve`](Self::dock_approve).
@@ -3441,6 +3467,7 @@ impl Host {
             .borrow_mut()
             .decline(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let _ = self.agent_request(Request::Decline { id }).await;
         Ok(())
     }
@@ -3470,7 +3497,10 @@ impl Host {
             Some(job) => job.await,
             None => Err(AgentDown),
         };
-        Ok(self.dock_agent.borrow_mut().settle(r))
+        let card = self.dock_agent.borrow_mut().settle(r);
+        // The undo's answer may be a question, which `card_to_dock` never sees.
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     fn dock_window(&self) -> Option<(gtk4::Window, Option<WebView>)> {
@@ -6018,6 +6048,12 @@ fn shell_open(
         ShellTarget::AppsGrid => {
             let host = host.ok_or(NOT_OPEN)?;
             host.toggle_apps_grid();
+            Ok(json!(true))
+        }
+        // The menu bar's mark: the home's question waiting, in sight.
+        ShellTarget::Question => {
+            let host = host.ok_or(NOT_OPEN)?;
+            host.open_waiting_question();
             Ok(json!(true))
         }
         // The dock's All apps: the side panel, on the screen in use.

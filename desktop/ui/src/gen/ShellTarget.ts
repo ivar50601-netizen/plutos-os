@@ -3,4 +3,4 @@
 /**
  * What [`Call::ShellOpen`] may open: a closed list, nothing free-form.
  */
-export type ShellTarget = "ask_bar" | "control_centre" | "notifications" | "command_bar" | "about" | "bin_window" | "wallpaper_picker" | "overview" | "apps_grid" | "apps_side" | "settings" | "app_store";
+export type ShellTarget = "ask_bar" | "control_centre" | "notifications" | "command_bar" | "about" | "bin_window" | "wallpaper_picker" | "overview" | "apps_grid" | "apps_side" | "settings" | "app_store" | "question";

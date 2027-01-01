@@ -389,6 +389,65 @@ pub fn jobs_running(jobs: &[HomeJob]) -> (u32, u32) {
     (n(HomeJobState::Running), n(HomeJobState::Waiting))
 }
 
+/// Where the home is, for the menu bar's mark for its questions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HomeScene {
+    /// A home surface is open.
+    pub home: bool,
+    /// A dock is open: it draws its questions over the windows itself.
+    pub dock: bool,
+    /// The home is a side panel over the windows.
+    pub panel: bool,
+    /// The home is held over the windows (a Super tap), with the keyboard.
+    pub held: bool,
+}
+
+/// How many of the home's questions the menu bar marks: the ones waiting
+/// for an answer, while windows cover the home (a window that isn't
+/// minimised, and the home is neither a side panel nor held over them; a
+/// dock shows its own). 0 is no mark.
+pub fn covered_questions(
+    waiting: usize,
+    windows: &[crate::toplevel::Toplevel],
+    scene: HomeScene,
+) -> u32 {
+    let covered = scene.home
+        && !scene.dock
+        && !scene.panel
+        && !scene.held
+        && windows.iter().any(|w| !w.minimised);
+    if covered {
+        u32::try_from(waiting).unwrap_or(u32::MAX)
+    } else {
+        0
+    }
+}
+
+/// The count the menu bar's mark shows, kept so that only a change is sent.
+#[derive(Debug, Default)]
+pub struct QuestionMark {
+    shown: u32,
+}
+
+impl QuestionMark {
+    /// The count shown now (0: no mark).
+    pub fn shown(&self) -> u32 {
+        self.shown
+    }
+
+    /// The count for now ([`covered_questions`]); `Some` when it differs
+    /// from the one shown, to be sent to the menu bar.
+    pub fn update(
+        &mut self,
+        waiting: usize,
+        windows: &[crate::toplevel::Toplevel],
+        scene: HomeScene,
+    ) -> Option<u32> {
+        let n = covered_questions(waiting, windows, scene);
+        (std::mem::replace(&mut self.shown, n) != n).then_some(n)
+    }
+}
+
 /// The apps open under the home, for the line under its greeting while it
 /// is up over them (a Super tap): each app with a window that isn't
 /// minimised, once, in the order their windows opened, by the name the

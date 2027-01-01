@@ -831,6 +831,9 @@ pub enum ShellTarget {
     Settings,
     /// The App store (the Pikko menu's **App store**).
     AppStore,
+    /// The question the home asks while windows cover it (the menu bar's
+    /// mark): the home's side panel opens with it in sight.
+    Question,
 }
 
 /// What [`Call::PowerRequest`] may ask for.

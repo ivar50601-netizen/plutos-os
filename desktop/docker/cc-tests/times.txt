@@ -95,6 +95,7 @@ session home_fullscreen_moved 14
 session home_keys 6
 session home_opened_into 4
 session home_other_screen 8
+session home_question_mark 5
 session icons 65
 session launch_app 1
 session live_note 113

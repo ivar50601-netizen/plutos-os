@@ -197,6 +197,14 @@ function Home() {
         }
       }),
       on("jobs_running", (d) => setCounts(d)),
+      // The menu bar's mark: the oldest question waiting comes into view,
+      // with the focus on its answer.
+      on("home_show_question", () => {
+        const answer = document.querySelector<HTMLButtonElement>(".card.approval:not(.answered) .actions button");
+        if (!answer) return;
+        answer.scrollIntoView?.({ block: "center" });
+        answer.focus();
+      }),
       on("home_job_event", (d) => jobEvent(d)),
       // A suggestion for a job the person repeats comes right after that
       // job's result, so it lands under it.

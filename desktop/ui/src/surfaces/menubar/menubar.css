@@ -696,6 +696,26 @@
   font-weight: var(--fw-semibold);
 }
 
+/* A question the home asks while windows cover it: a dot in the home's
+ * "Needs your OK" colour, and the words. */
+.mb.question {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-footnote);
+  white-space: nowrap;
+}
+
+.question-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--needs-you-on-dark);
+}
+
 /* Agent mode: the jobs item as a button keeps the quiet look of the text. */
 .mb.jobs {
   color: var(--working-on-dark);

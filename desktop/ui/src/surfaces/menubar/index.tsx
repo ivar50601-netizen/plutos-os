@@ -148,6 +148,8 @@ function MenuBar() {
   const [indicator, setIndicator] = useState<IndicatorView>(INDICATOR_OFF);
   /** Standing jobs: how many run, how many wait for the person. */
   const [jobs, setJobs] = useState<{ running: number; waiting: number; stoppable?: boolean }>({ running: 0, waiting: 0 });
+  /** The home's questions waiting while windows cover it (0: no mark). */
+  const [questions, setQuestions] = useState(0);
   const [popup, setPopup] = useState<Popup | null>(null);
   // The Pikko menu, the app menus, the keyboard layout picker and the About
   // card leave with an exit: they stay drawn (as `leaving`) for its length
@@ -196,6 +198,7 @@ function MenuBar() {
       on("menu_bar", setBar),
       on("indicator", (d) => setIndicator(d.state)),
       on("jobs_running", (d) => setJobs(d)),
+      on("home_questions", (d) => setQuestions(d.waiting)),
       on("app_menu", (d) => setAppMenus({ appId: d.app_id, groups: d.groups })),
       on("glass", (d) => setGlassVersion(d.version)),
       on("present", setPresent),
@@ -785,6 +788,19 @@ function MenuBar() {
                 <span class="privacy-dot" aria-hidden="true" />
               </MenuButton>
             ) : null,
+          )}
+          {questions > 0 && (
+            <MenuButton
+              class="question"
+              data-part="question"
+              // The name starts with the words shown (Label in Name).
+              aria-label={questions === 1 ? "Needs your OK: show the question" : `${questions} need your OK: show the questions`}
+              // As anything the bar opens: the keyboard goes back first.
+              onClick={() => void open("question")}
+            >
+              <span class="question-dot" aria-hidden="true" />
+              {questions === 1 ? "Needs your OK" : `${questions} need your OK`}
+            </MenuButton>
           )}
           {jobs.running + jobs.waiting > 0 &&
             (jobs.stoppable === true ? (

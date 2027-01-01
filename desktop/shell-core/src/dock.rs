@@ -444,11 +444,18 @@ impl DockAgent {
 
     /// A new ask: its answer replaces the answer to any older ask.
     pub fn begin(&mut self) -> u64 {
-        self.seq += 1;
-        self.settled = false;
         // The dock's card in front is the new ask's from now ("Thinking…"
         // replaces it): an approval there is no longer shown.
         self.unanswered.retain(|(o, _)| *o != CardOrigin::Ask);
+        self.begin_home()
+    }
+
+    /// A new ask on the home, as [`begin`](Self::begin), but its older
+    /// questions stay: the home's thread keeps their cards, which can still
+    /// be answered, so they still wait (the menu bar's mark).
+    pub fn begin_home(&mut self) -> u64 {
+        self.seq += 1;
+        self.settled = false;
         self.seq
     }
 
@@ -549,6 +556,12 @@ impl DockAgent {
         Ok(())
     }
 
+    /// How many approvals wait for an answer (the menu bar's mark when the
+    /// home is covered).
+    pub fn waiting(&self) -> usize {
+        self.unanswered.len()
+    }
+
     /// What a new dock page is given so that no question waiting for an
     /// answer is lost: the approvals not answered yet, in the order they
     /// came. The newest one of the dock's own (an answer to its ask) comes
@@ -636,7 +649,12 @@ impl DockAgent {
                     _ => None,
                 }
             }
-            AgentSignal::Down => None,
+            // Its questions went with it: none can be answered any more, so
+            // none waits (the menu bar's mark) or is given to a dock again.
+            AgentSignal::Down => {
+                self.unanswered.clear();
+                None
+            }
             AgentSignal::TooOld => {
                 if std::mem::replace(&mut self.too_old, true) {
                     None
