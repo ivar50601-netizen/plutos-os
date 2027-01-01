@@ -18,7 +18,9 @@
 //   Pointing at a tile or moving the focus into it shows a small white card
 //   under its name with the pin switch ("Pin {name} to the dock"), which
 //   writes the dock's pinned apps, and Remove (made and web apps only, never
-//   built-in ones), which asks first.
+//   built-in ones), which asks first. The pin switch (and the side panel's
+//   "In the dock") shows only while the host says a dock shows
+//   (`dock_shown`); beside the conversation home there is none.
 // - The arrow keys move between tiles; Down from the pill goes to the first
 //   tile and Up from the top row back to the pill.
 // App names and what is typed are outside text: text nodes only.
@@ -159,6 +161,8 @@ function AppsGrid() {
   const [web, setWeb] = useState<AppGridItem[]>([]);
   const [store, setStore] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  /** A dock shows (the host's `dock_shown`): only then are the pin switches offered. */
+  const [dockShown, setDockShown] = useState(false);
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
   // The side panel until its All apps opens the whole grid, here on the page.
@@ -184,6 +188,7 @@ function AppsGrid() {
         setStore(d.store);
         setLoaded(true);
       }),
+      on("dock_shown", (d) => setDockShown(d.on)),
     ];
     call({ call: "surface_ready" }).catch(() => undefined);
     return () => offs.forEach((off) => off());
@@ -272,7 +277,7 @@ function AppsGrid() {
         found={found.map((f) => f.app)}
         findRef={findRef}
         launch={launch}
-        setPinned={setPinned}
+        setPinned={dockShown ? setPinned : null}
         allApps={() => {
           setNotice("");
           setQuery("");
@@ -331,26 +336,31 @@ function AppsGrid() {
           {app.name}
         </span>
       </button>
-      <div class="cell-actions">
-        <button
-          type="button"
-          class="pin"
-          role="switch"
-          aria-checked={app.pinned ? "true" : "false"}
-          aria-label={`Pin ${app.name} to the dock`}
-          onClick={() => setPinned(app, !app.pinned)}
-        >
-          <span class="pin-word">Dock</span>
-          <span class="pin-track" aria-hidden="true">
-            <span class="pin-knob" />
-          </span>
-        </button>
-        {removable && (
-          <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
-            Remove
-          </button>
-        )}
-      </div>
+      {/* Only with something in it: with no dock, a built-in app has no card. */}
+      {(dockShown || removable) && (
+        <div class="cell-actions">
+          {dockShown && (
+            <button
+              type="button"
+              class="pin"
+              role="switch"
+              aria-checked={app.pinned ? "true" : "false"}
+              aria-label={`Pin ${app.name} to the dock`}
+              onClick={() => setPinned(app, !app.pinned)}
+            >
+              <span class="pin-word">Dock</span>
+              <span class="pin-track" aria-hidden="true">
+                <span class="pin-knob" />
+              </span>
+            </button>
+          )}
+          {removable && (
+            <button type="button" class="remove" data-remove={app.desktop_id} aria-label={`Remove ${app.name}`} onClick={() => askRemove(app)}>
+              Remove
+            </button>
+          )}
+        </div>
+      )}
     </li>
   );
 

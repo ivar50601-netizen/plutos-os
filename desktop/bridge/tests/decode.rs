@@ -465,6 +465,12 @@ fn dock_events_have_the_documented_shape() {
         serde_json::to_value(Event::DockAutohide { on: true }).unwrap(),
         serde_json::json!({"event":"dock_autohide","data":{"on":true}})
     );
+    // Whether there is a dock to pin apps to (the command bar's Pin to dock
+    // and the apps grid's switch show only then): none beside the home.
+    assert_eq!(
+        serde_json::to_value(Event::DockShown { on: false }).unwrap(),
+        serde_json::json!({"event":"dock_shown","data":{"on":false}})
+    );
     // Super+M (menu bar) and Super+D (dock): the host gave the surface the
     // keyboard, and the page puts it on its first control.
     assert_eq!(

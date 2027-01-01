@@ -145,7 +145,8 @@ interface Props {
   found: AppGridItem[];
   findRef: RefObject<HTMLInputElement | null>;
   launch: (desktopId: string) => void;
-  setPinned: (app: AppGridItem, on: boolean) => void;
+  /** Pins to the dock; `null` while no dock shows (no switch then). */
+  setPinned: ((app: AppGridItem, on: boolean) => void) | null;
   /** The whole grid, on this page. */
   allApps: () => void;
   getMore: () => void;
@@ -313,18 +314,20 @@ export function SidePanel(p: Props) {
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              class="card-dock"
-              role="switch"
-              aria-checked={card.pinned ? "true" : "false"}
-              onClick={() => p.setPinned(card, !card.pinned)}
-            >
-              <span class="card-dock-word">In the dock</span>
-              <span class="card-track" aria-hidden="true">
-                <span class="card-knob" />
-              </span>
-            </button>
+            {p.setPinned && (
+              <button
+                type="button"
+                class="card-dock"
+                role="switch"
+                aria-checked={card.pinned ? "true" : "false"}
+                onClick={() => p.setPinned?.(card, !card.pinned)}
+              >
+                <span class="card-dock-word">In the dock</span>
+                <span class="card-track" aria-hidden="true">
+                  <span class="card-knob" />
+                </span>
+              </button>
+            )}
             <button type="button" class="card-open" aria-label={`Open ${card.name}`} onClick={() => p.launch(card.desktop_id)}>
               Open
             </button>

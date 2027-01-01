@@ -822,6 +822,14 @@ pub enum Event {
     DockAutohide {
         on: bool,
     },
+    /// Whether the session shows a dock (#425): the command bar's Pin to
+    /// dock and the apps grid's pin switches are offered only then. The
+    /// conversation home takes the dock's place, so beside it this is
+    /// false. Sent to the command bar and the apps grid once each is ready,
+    /// and again on a change.
+    DockShown {
+        on: bool,
+    },
     /// What the lock screen's password check is doing or came to. It never
     /// says why a password was wrong, and never carries the text.
     LockAuth {

@@ -4,7 +4,8 @@
 //
 // Modes:
 // - All: apps, files, settings, commands and the calculator (Open, Open
-//   with, Copy path, Pin to dock).
+//   with, Copy path, and Pin to dock while the host says a dock shows:
+//   `dock_shown`; beside the conversation home there is none).
 // - Clipboard: what was copied, pinned items first (Copy, Pin). Nothing a
 //   password manager marks secret is ever kept.
 // - Snippets: short names for text pasted often (Paste copies it; Edit,
@@ -210,6 +211,8 @@ function CommandBar() {
   const [mode, setMode] = useState<SearchMode>("all");
   const [text, setText] = useState("");
   const [groups, setGroups] = useState<ResultGroup[]>([]);
+  /** A dock shows (the host's `dock_shown`): only then is Pin to dock offered. */
+  const [dockShown, setDockShown] = useState(false);
   const [clips, setClips] = useState<ClipView[]>([]);
   const [snippets, setSnippets] = useState<SnippetView[]>([]);
   const [windows, setWindows] = useState<WindowView[]>([]);
@@ -363,6 +366,7 @@ function CommandBar() {
       on("clip", (d) => {
         if (modeRef.current === "clipboard") setClips(d.items);
       }),
+      on("dock_shown", (d) => setDockShown(d.on)),
       on("windows", (d) => {
         if (modeRef.current === "windows") {
           setWindows(d.windows);
@@ -412,7 +416,7 @@ function CommandBar() {
         });
       }
       if (item.copyable) items.push({ label: "Copy path", onSelect: () => act(item.token, { kind: "copy_path" }) });
-      if (item.pinnable) items.push({ label: "Pin to dock", onSelect: () => act(item.token, { kind: "pin_to_dock" }) });
+      if (item.pinnable && dockShown) items.push({ label: "Pin to dock", onSelect: () => act(item.token, { kind: "pin_to_dock" }) });
       return items;
     };
     return {

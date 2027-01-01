@@ -907,6 +907,7 @@ impl Host {
             // Opened: an empty field, and what shows before anything is
             // typed (the most used apps, recent files).
             Surface::CommandBar => {
+                self.emit_to(Surface::CommandBar, &self.dock_shown_event());
                 let host = self.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let _ = host.search(Surface::CommandBar, String::new()).await;
@@ -916,7 +917,10 @@ impl Host {
                 self.emit_to(Surface::WallpaperPicker, &self.wallpaper_event(true));
             }
             Surface::Overview => self.overview_opened(),
-            Surface::AppsGrid => self.appsgrid_opened(),
+            Surface::AppsGrid => {
+                self.emit_to(Surface::AppsGrid, &self.dock_shown_event());
+                self.appsgrid_opened();
+            }
             Surface::ScreenshotBar => self.shotbar_opened(),
             _ => {}
         }
@@ -1589,6 +1593,8 @@ impl Host {
         self.wallpapers_on.set(wallpapers);
         self.menubars_on.set(menubars);
         self.docks_on.set(docks);
+        // Pin to dock follows (a page already open is told now).
+        self.dock_shown_changed();
         // The glass slice is cut where the dock is drawn when it shows, hidden
         // or not.
         Wallpapers::set_dock_height(DOCK_HEIGHT);
@@ -1630,7 +1636,7 @@ impl Host {
         if self.menubars_on.get() {
             self.sync_menubars(&current);
         }
-        if self.docks_on.get() && !self.homes_on.get() {
+        if dock_shown(self.docks_on.get(), self.homes_on.get()) {
             self.sync_dock(&current);
         }
         if self.homes_on.get() {
@@ -1650,6 +1656,20 @@ impl Host {
         self.ring_sync();
         // Only the main screen's menu bar publishes a PAP tree.
         crate::pap::follow_main_menubar(self);
+    }
+
+    /// Whether a dock shows, for the pages that offer to pin to it.
+    fn dock_shown_event(&self) -> Event {
+        Event::DockShown {
+            on: dock_shown(self.docks_on.get(), self.homes_on.get()),
+        }
+    }
+
+    /// Tells the command bar and the apps grid whether a dock shows.
+    fn dock_shown_changed(&self) {
+        let ev = self.dock_shown_event();
+        self.emit_to(Surface::CommandBar, &ev);
+        self.emit_to(Surface::AppsGrid, &ev);
     }
 
     /// Lays the surfaces out again on the screens there are now (the main
@@ -4942,6 +4962,12 @@ pub fn handler(
     })
 }
 
+/// A dock shows when the dock is asked for and the conversation home, which
+/// takes its place, is not (the shipped session has the home).
+fn dock_shown(docks_on: bool, homes_on: bool) -> bool {
+    docks_on && !homes_on
+}
+
 /// Closes `w` at once, as `close` does. GTK's `close` does nothing to a window it hasn't shown yet,
 /// such as one whose page is still loading: that page would show it once loaded, and nothing would
 /// close it then (a card that went at once came back so, and stayed). Such a window is told it
@@ -6008,6 +6034,20 @@ fn shell_open(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #425: Pin is offered only where a dock shows, and the conversation
+    /// home (the shipped session) takes the dock's place.
+    #[test]
+    fn a_dock_shows_only_without_the_home() {
+        // The shipped session: the home, no dock.
+        assert!(!dock_shown(false, true));
+        // Test hooks: both asked for, the home wins.
+        assert!(!dock_shown(true, true));
+        // PIKKO_TEST_NO_HOME=1: the dock.
+        assert!(dock_shown(true, false));
+        // PIKKO_TEST_NO_DOCK=1 PIKKO_TEST_NO_HOME=1: neither.
+        assert!(!dock_shown(false, false));
+    }
 
     /// Final review (core m1): the bridge lets the control centre and the
     /// command bar use the whole agent namespace, so the host keeps a

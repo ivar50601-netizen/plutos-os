@@ -24,6 +24,9 @@ const grid = (over: Partial<Extract<Event, { event: "apps_grid" }>["data"]> = {}
   data: { builtin, made, web, can_make: false, store: true, ...over },
 });
 
+/** A dock shows (the host says so): the pin switches are offered (#425). */
+const DOCK: Event = { event: "dock_shown", data: { on: true } };
+
 const find = (page: Page) => page.getByRole("searchbox", { name: "Find an app" });
 const tiles = (page: Page) => page.locator(".open");
 /** A tile's card (the pin switch and Remove). */
@@ -37,7 +40,7 @@ async function lastCall(page: Page, name: string) {
 // ------------------------------------------------------------ every app
 
 test("every app over the wallpaper: the tint, the heading, the pill and the sections", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await expect(page.getByRole("heading", { name: "Apps", level: 1 })).toBeVisible();
   await expect(find(page)).toHaveAttribute("placeholder", "Find an app");
   await expect(page.getByRole("button", { name: "Get more apps" })).toBeVisible();
@@ -76,7 +79,7 @@ test("every app over the wallpaper: the tint, the heading, the pill and the sect
 });
 
 test("an empty section is not drawn, and Get more apps needs the App Store", async ({ page }) => {
-  await mount(page, "appsgrid", [grid({ made: [], store: false })]);
+  await mount(page, "appsgrid", [DOCK, grid({ made: [], store: false })]);
   await expect(page.getByRole("heading", { name: "Built in" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Made by you" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "From the web" })).toBeVisible();
@@ -86,7 +89,7 @@ test("an empty section is not drawn, and Get more apps needs the App Store", asy
 });
 
 test("Get more apps opens the App Store", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await page.getByRole("button", { name: "Get more apps" }).click();
   expect(await lastCall(page, "apps_launch")).toEqual({ call: "apps_launch", args: { desktop_id: "org.pikkoos.AppStore.desktop" } });
 });
@@ -94,7 +97,7 @@ test("Get more apps opens the App Store", async ({ page }) => {
 // ------------------------------------------------------- type to find one
 
 test("typing finds apps as you type, and says how many and what Return opens", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   // Camera comes before Calculator in the grid; found, they are in the order
   // of their names, as the board has them.
   // The pill has the focus as the grid opens: typing starts at once.
@@ -136,7 +139,7 @@ test("typing finds apps as you type, and says how many and what Return opens", a
 });
 
 test("Return opens the first app found, and nothing when none is", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await find(page).fill("zq");
   await clearCalls(page);
   await page.keyboard.press("Enter");
@@ -147,7 +150,7 @@ test("Return opens the first app found, and nothing when none is", async ({ page
 });
 
 test("Down from the pill reaches what was found, Up comes back", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await find(page).fill("ca");
   await page.keyboard.press("ArrowDown");
   await expect(tiles(page).first()).toBeFocused();
@@ -162,7 +165,7 @@ test("Down from the pill reaches what was found, Up comes back", async ({ page }
 // ----------------------------------------------------- what stays the same
 
 test("the arrow keys move between tiles, across rows and sections", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   const open = (name: string) => page.locator(".open", { hasText: name });
   await page.keyboard.press("ArrowDown");
   await expect(open("Files")).toBeFocused();
@@ -191,7 +194,7 @@ test("the arrow keys move between tiles, across rows and sections", async ({ pag
 });
 
 test("Open starts the app; Esc and a press on the tint close the grid", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await clearCalls(page);
   await page.locator(".open", { hasText: "Notes" }).click();
   expect(await calls(page)).toEqual([{ call: "apps_launch", args: { desktop_id: "org.pikkoos.Notes.desktop" } }]);
@@ -209,7 +212,7 @@ test("Open starts the app; Esc and a press on the tint close the grid", async ({
 });
 
 test("the pin switch shows on a pointed or focused tile, by its name, and writes the dock", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   const files = page.getByRole("switch", { name: "Pin Files to the dock" });
   const notes = page.getByRole("switch", { name: "Pin Notes to the dock" });
   await page.locator(".open", { hasText: "Notes" }).hover();
@@ -234,7 +237,7 @@ test("the pin switch shows on a pointed or focused tile, by its name, and writes
 });
 
 test("a pin the host refuses is put back, with its words", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], { replies: { apps_pin: { err: "The dock is full." } } });
+  await mount(page, "appsgrid", [DOCK, grid()], { replies: { apps_pin: { err: "The dock is full." } } });
   await page.locator(".open", { hasText: "Notes" }).hover();
   const notes = page.getByRole("switch", { name: "Pin Notes to the dock" });
   await notes.click();
@@ -243,7 +246,7 @@ test("a pin the host refuses is put back, with its words", async ({ page }) => {
 });
 
 test("only made and web apps can be removed, and the grid asks first", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await expect(page.getByRole("button", { name: /^Remove / })).toHaveCount(made.length + web.length);
   await expect(page.locator(".remove")).toHaveCount(made.length + web.length);
   await expect(page.locator(".builtin .remove")).toHaveCount(0);
@@ -270,7 +273,7 @@ test("only made and web apps can be removed, and the grid asks first", async ({ 
 });
 
 test("the question is a white card, its one action blue", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()]);
+  await mount(page, "appsgrid", [DOCK, grid()]);
   await page.locator(".open", { hasText: "Maps" }).hover();
   await page.getByRole("button", { name: "Remove Maps" }).click();
   const card = page.locator(".ask");
@@ -280,7 +283,7 @@ test("the question is a white card, its one action blue", async ({ page }) => {
 });
 
 test("high contrast: a solid surface under the words, not the tint", async ({ page }) => {
-  await mount(page, "appsgrid", [grid(), { event: "a11y", data: { high_contrast: true, reduce_motion: false, text_scale: 1 } }]);
+  await mount(page, "appsgrid", [DOCK, grid(), { event: "a11y", data: { high_contrast: true, reduce_motion: false, text_scale: 1 } }]);
   await expect(page.locator("html")).toHaveAttribute("data-hc", "");
   expect(await page.locator(".apps").evaluate((e) => getComputedStyle(e).backgroundColor)).toBe(tokenRgb("ground"));
 });

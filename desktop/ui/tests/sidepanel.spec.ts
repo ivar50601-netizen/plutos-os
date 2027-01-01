@@ -42,6 +42,9 @@ const grid = (over: Partial<Extract<Event, { event: "apps_grid" }>["data"]> = {}
   data: { builtin: BOARD, made: [], web: [], can_make: false, store: true, ...over },
 });
 
+/** A dock shows (the host says so): the pin switches are offered (#425). */
+const DOCK: Event = { event: "dock_shown", data: { on: true } };
+
 const a11y = (high_contrast: boolean): Event => ({ event: "a11y", data: { high_contrast, reduce_motion: false, text_scale: 1 } });
 
 const panel = (page: Page) => page.getByRole("dialog", { name: "App list" });
@@ -58,7 +61,7 @@ async function lastCall(page: Page, name: string) {
 // ----------------------------------------------------------- how it opens
 
 test("opens at the left over the windows, white, with no tint, and the pill has the focus", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await expect(panel(page)).toBeVisible();
   await expect(find(page)).toBeFocused();
   await expect(find(page)).toHaveAttribute("placeholder", "Find an app");
@@ -116,7 +119,7 @@ test("opens at the left over the windows, white, with no tint, and the pill has 
 });
 
 test("the apps in the board's groups, in its order", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await expect(page.locator(".side-row")).toHaveCount(13);
   expect(await labels(page)).toEqual(["Work", "Pictures and music", "Internet", "Tools"]);
   for (const [group, apps] of [
@@ -133,7 +136,7 @@ test("the apps in the board's groups, in its order", async ({ page }) => {
 test("only installed apps: no row for one that isn't there, no label for an empty group, the rest in More apps", async ({ page }) => {
   const without = (...gone: string[]) => BOARD.filter((a) => !gone.includes(a.name));
   // No Browser and no News: no Internet.
-  await mount(page, "appsgrid", [grid({ builtin: without("Browser", "News"), store: true })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ builtin: without("Browser", "News"), store: true })], SIDE);
   await expect(page.locator(".side-row")).toHaveCount(11);
   expect(await labels(page)).toEqual(["Work", "Pictures and music", "Tools"]);
   // News alone is not there: Internet shows Browser.
@@ -167,7 +170,7 @@ test("the ready-made web apps are in Internet, and the card says whose website i
     item("org.pikkoos.WebApp.Gmail.desktop", "Gmail", "web"),
     item("pikko-web-maps.desktop", "Maps", "web"),
   ];
-  await mount(page, "appsgrid", [grid({ web })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ web })], SIDE);
   await expect(page.getByRole("group", { name: "Internet" }).locator(".side-name")).toHaveText(["Browser", "News", "GitHub", "Gmail"]);
   // A website the person added stays in More apps.
   await expect(page.getByRole("group", { name: "More apps" }).locator(".side-name")).toHaveText(["Maps"]);
@@ -181,7 +184,7 @@ test("the ready-made web apps are in Internet, and the card says whose website i
 // --------------------------------------------------------- type to find
 
 test("typing finds an app the grid's way, says how many, and Return opens the first", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await page.keyboard.type("ca");
   expect(await rowNames(page)).toEqual(["Calculator", "Camera"]);
   expect(await labels(page)).toEqual([]);
@@ -227,7 +230,7 @@ const LINES: [string, string][] = [
 ];
 
 test("pointing at a row shows its card beside the panel: its name and, word for word, what it does", async ({ page }) => {
-  await mount(page, "appsgrid", [grid({ builtin: [...BOARD, item("Clock", "Clock")] })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ builtin: [...BOARD, item("Clock", "Clock")] })], SIDE);
   for (const [name, line] of LINES) {
     await row(page, name).hover();
     await expect(card(page).locator(".card-name")).toHaveText(name);
@@ -241,7 +244,7 @@ test("pointing at a row shows its card beside the panel: its name and, word for 
 });
 
 test("the card as drawn: to the right of the panel, white, the switch and a blue Open", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await row(page, "Calculator").hover();
   const c = card(page);
   await expect(c).toBeVisible();
@@ -285,7 +288,7 @@ test("the card as drawn: to the right of the panel, white, the switch and a blue
 });
 
 test("In the dock writes the dock's pinned apps, the grid's way", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await row(page, "Files").hover();
   const dock = card(page).getByRole("switch", { name: "In the dock" });
   await expect(dock).toHaveAttribute("aria-checked", "true");
@@ -303,7 +306,7 @@ test("In the dock writes the dock's pinned apps, the grid's way", async ({ page 
 });
 
 test("a refused pin is put back and said in words", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], { ...SIDE, replies: { apps_pin: { err: "That isn't in the list any more. Look again." } } });
+  await mount(page, "appsgrid", [DOCK, grid()], { ...SIDE, replies: { apps_pin: { err: "That isn't in the list any more. Look again." } } });
   await row(page, "Notes").hover();
   const dock = card(page).getByRole("switch", { name: "In the dock" });
   await dock.click();
@@ -312,7 +315,7 @@ test("a refused pin is put back and said in words", async ({ page }) => {
 });
 
 test("Open, and a row itself, open the app", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await row(page, "Music").hover();
   await clearCalls(page);
   await card(page).getByRole("button", { name: "Open Music" }).click();
@@ -325,7 +328,7 @@ test("Open, and a row itself, open the app", async ({ page }) => {
 // --------------------------------------------------------------- the foot
 
 test("All apps opens the whole grid, here; Get more opens the App store", async ({ page }) => {
-  await mount(page, "appsgrid", [grid({ made: [item("made-bread-timer", "Bread timer", "made")] })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ made: [item("made-bread-timer", "Bread timer", "made")] })], SIDE);
   await clearCalls(page);
   await page.getByRole("button", { name: "Get more" }).click();
   expect(await calls(page)).toEqual([{ call: "apps_launch", args: { desktop_id: "org.pikkoos.AppStore.desktop" } }]);
@@ -347,7 +350,7 @@ test("All apps opens the whole grid, here; Get more opens the App store", async 
 // ------------------------------------------------------- ways to close it
 
 test("Esc and a press outside close it; a press on the panel or its card does not", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await row(page, "Files").hover();
   await clearCalls(page);
   await page.locator(".side-label", { hasText: "Work" }).click();
@@ -364,7 +367,7 @@ test("Esc and a press outside close it; a press on the panel or its card does no
 // --------------------------------------------------------------- keyboard
 
 test("keyboard: Down from the pill into the rows, the card follows, Up back to the pill, Return opens", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await expect(find(page)).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(row(page, "Files")).toBeFocused();
@@ -402,7 +405,7 @@ test("keyboard: Down from the pill into the rows, the card follows, Up back to t
 // ------------------------------------------- high contrast, axe, motion
 
 test("high contrast: ink edges on the panel, the card, the pill and the row pointed at; an off switch is an ink outline", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid()], SIDE);
   await emit(page, a11y(true));
   await expect(page.locator("html")).toHaveAttribute("data-hc", "");
   await row(page, "Calculator").hover();
@@ -437,7 +440,7 @@ test("axe finds nothing serious, with the card showing and while finding, plain 
     (await new AxeBuilder({ page }).analyze()).violations
       .filter((v) => v.impact === "serious" || v.impact === "critical")
       .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
-  await mount(page, "appsgrid", [grid({ builtin: [...BOARD, item("Clock", "Clock")], made: [item("made-bread-timer", "Bread timer", "made")] })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ builtin: [...BOARD, item("Clock", "Clock")], made: [item("made-bread-timer", "Bread timer", "made")] })], SIDE);
   await row(page, "Calculator").hover();
   await expect(card(page)).toBeVisible();
   expect(await serious()).toEqual([]);
@@ -448,7 +451,7 @@ test("axe finds nothing serious, with the card showing and while finding, plain 
 });
 
 test("slides in from its corner on the panel tokens and leaves faster", async ({ page }) => {
-  await mount(page, "appsgrid", [grid()], { ...SIDE, motion: true });
+  await mount(page, "appsgrid", [DOCK, grid()], { ...SIDE, motion: true });
   await expect(panel(page)).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-motion", "enter");
   const anim = () =>
@@ -464,7 +467,7 @@ test("slides in from its corner on the panel tokens and leaves faster", async ({
 
 test("names stay text, and follow their own direction", async ({ page }) => {
   const hostile = '<img src=x onerror="window.__pwned=1">';
-  await mount(page, "appsgrid", [grid({ made: [item("made-x", hostile, "made"), item("made-ar", "الملاحظات", "made")] })], SIDE);
+  await mount(page, "appsgrid", [DOCK, grid({ made: [item("made-x", hostile, "made"), item("made-ar", "الملاحظات", "made")] })], SIDE);
   await expect(row(page, hostile)).toBeVisible();
   await row(page, hostile).hover();
   await expect(card(page).locator(".card-name")).toHaveText(hostile);

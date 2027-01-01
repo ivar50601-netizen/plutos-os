@@ -68,7 +68,8 @@ const selected = (page: Page) => page.locator('[role="option"][aria-selected="tr
 
 /** The bar as the host opens it: empty, then the results for what is typed. */
 async function open(page: Page, typed = "te") {
-  await mount(page, "cmdbar", [results([], 0)]);
+  // A dock shows, so an app offers Pin to dock (#425).
+  await mount(page, "cmdbar", [{ event: "dock_shown", data: { on: true } }, results([], 0)]);
   await expect(field(page)).toBeFocused();
   await field(page).fill(typed);
   await emit(page, results(GROUPS));
