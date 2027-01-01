@@ -85,6 +85,7 @@ session build_fails 1
 session clip 5
 session cmdbar 25
 session control 85
+session firstrun_key 60
 session greeter 95
 session greeter_labwc 5
 session home 5
