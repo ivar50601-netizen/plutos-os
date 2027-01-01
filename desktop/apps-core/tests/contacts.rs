@@ -495,6 +495,220 @@ fn numbers_that_differ_in_the_last_nine_digits_are_not_the_same() {
     assert!(duplicates(&[a, b, c]).is_empty());
 }
 
+#[test]
+fn numbers_with_a_country_code_are_compared_by_all_their_digits() {
+    // Ten digits after the country code: the last nine are the same (#726).
+    let a = with_phone(person("Ana"), "+1 212 555 0123");
+    let b = with_phone(person("Ana"), "+1 312 555 0123");
+    let groups = duplicates(&[a.clone(), b.clone()]);
+    assert_eq!(groups.len(), 1, "the same name");
+    assert_eq!(groups[0].because, [SameBecause::Name]);
+    let m = merged(&[a, b], 900);
+    let numbers: Vec<&str> = m.phones.iter().map(|p| p.value.as_str()).collect();
+    assert_eq!(numbers, ["+1 212 555 0123", "+1 312 555 0123"]);
+}
+
+#[test]
+fn one_number_written_in_different_ways_is_one_number() {
+    let ways = [
+        "+1 212 555 0123",
+        "001 (212) 555-0123",
+        "+12125550123",
+        "212-555-0123",
+    ];
+    let people: Vec<Contact> = ways
+        .iter()
+        .zip(["Ana", "Ben", "Cai", "Dee"])
+        .map(|(n, name)| with_phone(person(name), n))
+        .collect();
+    let groups = duplicates(&people);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids.len(), 4);
+    assert_eq!(groups[0].because, [SameBecause::Phone]);
+    assert_eq!(merged(&people, 900).phones.len(), 1);
+
+    // A "(0)" before the area code is left out when the number is dialled.
+    let uk = [
+        with_phone(person("Eve"), "+44 (0)20 7946 0018"),
+        with_phone(person("Fay"), "+44 20 7946 0018"),
+        with_phone(person("Gus"), "0044 20 7946 0018"),
+    ];
+    let groups = duplicates(&uk);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids.len(), 3);
+    assert_eq!(merged(&uk, 900).phones.len(), 1);
+    // Also when fewer than nine digits follow it.
+    let berlin = [
+        with_phone(person("Hal"), "+49 (0)30 123456"),
+        with_phone(person("Ida"), "+49 30 123456"),
+    ];
+    assert_eq!(duplicates(&berlin).len(), 1);
+    assert_eq!(merged(&berlin, 900).phones.len(), 1);
+}
+
+#[test]
+fn a_local_number_matches_the_number_from_abroad_that_ends_with_it() {
+    // A local number is the number from abroad whose digits end with its own, a leading 0
+    // left out: 212 555 0123 can be +1 212 555 0123, not +1 312 555 0123.
+    let a = with_phone(person("Ana"), "+1 212 555 0123");
+    let b = with_phone(person("Ben"), "+1 312 555 0123");
+    let c = with_phone(person("Cai"), "212 555 0123");
+    let groups = duplicates(&[a.clone(), b.clone(), c.clone()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids, [a.id, c.id]);
+    assert_eq!(groups[0].because, [SameBecause::Phone]);
+    // Merged, the local number takes its country code; the other number is kept.
+    let m = merged(&[c, a, b], 900);
+    let numbers: Vec<&str> = m.phones.iter().map(|p| p.value.as_str()).collect();
+    assert_eq!(numbers, ["+1 212 555 0123", "+1 312 555 0123"]);
+    // A trunk 0, as in the UK or the Emirates.
+    for (local, abroad) in [
+        ("020 7946 0018", "+44 20 7946 0018"),
+        ("050 123 4567", "+971 50 123 4567"),
+    ] {
+        let people = [
+            with_phone(person("Dee"), local),
+            with_phone(person("Eli"), abroad),
+        ];
+        assert_eq!(duplicates(&people).len(), 1, "{local} and {abroad}");
+        assert_eq!(merged(&people, 900).phones.len(), 1, "{local} and {abroad}");
+    }
+}
+
+#[test]
+fn a_local_number_from_another_area_is_another_number() {
+    // The same last nine digits, but 312 555 0123 can't be +1 212 555 0123.
+    let a = with_phone(person("Ana"), "312 555 0123");
+    let b = with_phone(person("Ben"), "+1 212 555 0123");
+    assert!(duplicates(&[a.clone(), b.clone()]).is_empty());
+    for people in [[a.clone(), b.clone()], [b, a]] {
+        let m = merged(&people, 900);
+        let mut numbers: Vec<&str> = m.phones.iter().map(|p| p.value.as_str()).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, ["+1 212 555 0123", "312 555 0123"]);
+    }
+}
+
+#[test]
+fn two_local_numbers_from_different_areas_are_two_numbers() {
+    // The same last nine digits: 212 555 0123 and 312 555 0123 are still different numbers.
+    let a = with_phone(person("Ana"), "212 555 0123");
+    let b = with_phone(person("Ben"), "312 555 0123");
+    assert!(duplicates(&[a.clone(), b.clone()]).is_empty());
+    for people in [[a.clone(), b.clone()], [b, a]] {
+        let mut numbers: Vec<String> = merged(&people, 900)
+            .phones
+            .into_iter()
+            .map(|p| p.value)
+            .collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, ["212 555 0123", "312 555 0123"]);
+    }
+    // One with its trunk 0 and one without is one number.
+    let c = with_phone(person("Cai"), "050 123 4567");
+    let d = with_phone(person("Dee"), "50 123 4567");
+    assert_eq!(duplicates(&[c.clone(), d.clone()]).len(), 1);
+    assert_eq!(merged(&[c, d], 900).phones.len(), 1);
+}
+
+#[test]
+fn a_number_dialled_with_another_international_prefix_is_the_same() {
+    // 011 is how the United States dials abroad: no + or 00, but the country code is there.
+    let a = with_phone(person("Ana"), "011 44 20 7946 0018");
+    let b = with_phone(person("Ben"), "+44 20 7946 0018");
+    let groups = duplicates(&[a.clone(), b.clone()]);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].because, [SameBecause::Phone]);
+    assert_eq!(merged(&[a, b], 900).phones.len(), 1);
+}
+
+#[test]
+fn a_short_number_that_two_longer_ones_end_with_loses_neither() {
+    // 501 234 567 could be either longer number, which aren't the same as each other: both are
+    // kept, whatever the order, and the short one goes into one of them.
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    for (numbers, longer) in [
+        (
+            ["501 234 567", "971 501 234 567", "44 501 234 567"],
+            ["44 501 234 567", "971 501 234 567"],
+        ),
+        (
+            ["501 234 567", "971 501 234 567", "+44 501 234 567"],
+            ["+44 501 234 567", "971 501 234 567"],
+        ),
+    ] {
+        for order in orders {
+            let people: Vec<Contact> = order
+                .iter()
+                .map(|&i| with_phone(person("Ana"), numbers[i]))
+                .collect();
+            assert_eq!(duplicates(&people).len(), 1);
+            let mut kept: Vec<String> = merged(&people, 900)
+                .phones
+                .into_iter()
+                .map(|p| p.value)
+                .collect();
+            kept.sort_unstable();
+            assert_eq!(kept, longer, "{order:?}");
+        }
+    }
+}
+
+#[test]
+fn a_number_thousands_share_is_quick() {
+    // A company's number on every card, as many as one file can add. Comparing every two of
+    // them would take 200 million steps, and keep a reason for each.
+    for number in ["020 7946 0018", "+44 20 7946 0018"] {
+        let mut people: Vec<Contact> = (0..20_000)
+            .map(|i| with_phone(person(&format!("Person {i}")), number))
+            .collect();
+        people.push(with_phone(person("Ana"), "20 7946 0018"));
+        let start = std::time::Instant::now();
+        let groups = duplicates(&people);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].ids.len(), 20_001);
+        assert_eq!(groups[0].because, [SameBecause::Phone]);
+    }
+}
+
+#[test]
+fn a_number_that_goes_into_another_keeps_its_label() {
+    let mut office = with_phone(person("Ana"), "050 123 4567");
+    office.phones[0].group = Some("item1".into());
+    office.extras.push(Extra {
+        group: Some("item1".into()),
+        name: "X-ABLABEL".into(),
+        params: vec![],
+        value: "Office".into(),
+    });
+    let abroad = with_phone(person("Ana"), "+971 50 123 4567");
+    let labels = |c: &Contact| c.extras.iter().filter(|x| x.name == "X-ABLABEL").count();
+    let shown = |c: &Contact| {
+        let [p] = c.phones.as_slice() else {
+            panic!("{:?}", c.phones)
+        };
+        assert_eq!(p.value, "+971 50 123 4567");
+        kind_of(&p.kinds, p.group.as_deref(), &c.extras)
+    };
+    for people in [[office.clone(), abroad.clone()], [abroad, office.clone()]] {
+        let m = merged(&people, 900);
+        assert_eq!(shown(&m), Kind::Own("Office".into()));
+        assert_eq!(labels(&m), 1);
+        // The same person merged in again leaves no label without its number.
+        let again = merged(&[m, office.clone()], 901);
+        assert_eq!(shown(&again), Kind::Own("Office".into()));
+        assert_eq!(labels(&again), 1, "{:?}", again.extras);
+    }
+}
+
 // Merging
 
 #[test]

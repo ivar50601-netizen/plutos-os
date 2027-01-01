@@ -368,11 +368,64 @@ pub fn phone_digits(s: &str) -> String {
     s.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Two numbers are the same when their last nine digits are, so "+971 50 123 4567" and
-/// "050 123 4567" match. Numbers shorter than seven digits never match anything.
-fn phone_key(s: &str) -> Option<String> {
+/// A number for comparing. Numbers shorter than seven digits have none: they never match
+/// anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PhoneKey {
+    /// Written with its country code, after a `+` or `00`: all its digits from there, without
+    /// the "(0)" some write before the area code. `tail` is the last nine of those.
+    Abroad { all: String, tail: String },
+    /// Without one: its digits, without the 0 some start with (a trunk prefix), and its last
+    /// nine digits.
+    Local { digits: String, tail: String },
+}
+
+impl PhoneKey {
+    fn tail(&self) -> &str {
+        match self {
+            PhoneKey::Abroad { tail, .. } | PhoneKey::Local { tail, .. } => tail,
+        }
+    }
+}
+
+fn phone_key(s: &str) -> Option<PhoneKey> {
     let d = phone_digits(s);
-    (d.len() >= 7).then(|| d[d.len().saturating_sub(9)..].to_string())
+    if d.len() < 7 {
+        return None;
+    }
+    let tail = |d: &str| d[d.len().saturating_sub(9)..].to_string();
+    let s = s.trim();
+    Some(match s.strip_prefix('+').or_else(|| s.strip_prefix("00")) {
+        Some(rest) => {
+            let all = phone_digits(&rest.replace("(0)", ""));
+            PhoneKey::Abroad {
+                tail: tail(&all),
+                all,
+            }
+        }
+        None => PhoneKey::Local {
+            digits: d.trim_start_matches('0').to_string(),
+            tail: tail(&d),
+        },
+    })
+}
+
+/// Two numbers with a country code are the same when all their digits are, so
+/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. Otherwise
+/// the digits of one must end with the other's, a leading 0 left out: "050 123 4567" is
+/// "+971 50 123 4567" and "50 123 4567", "011 44 20 7946 0018" (dialled from the United States)
+/// is "+44 20 7946 0018", and "312 555 0123" is neither "+1 212 555 0123" nor "212 555 0123".
+/// Every match has the same last nine digits. Numbers shorter than seven digits never match
+/// anything.
+fn same_phone(a: &PhoneKey, b: &PhoneKey) -> bool {
+    let ends = |x: &str, y: &str| x.ends_with(y) || y.ends_with(x);
+    a.tail() == b.tail()
+        && match (a, b) {
+            (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
+            (PhoneKey::Abroad { all, .. }, PhoneKey::Local { digits, .. })
+            | (PhoneKey::Local { digits, .. }, PhoneKey::Abroad { all, .. }) => ends(all, digits),
+            (PhoneKey::Local { digits: a, .. }, PhoneKey::Local { digits: b, .. }) => ends(a, b),
+        }
 }
 
 fn email_key(s: &str) -> Option<String> {
@@ -428,7 +481,7 @@ pub struct Duplicates {
     pub because: Vec<SameBecause>,
 }
 
-/// Groups people who share an email address, a phone number (see `phone_key`) or a name.
+/// Groups people who share an email address, a phone number (see `same_phone`) or a name.
 /// The order of `people` is kept, inside groups and between them.
 pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
     // Union-find over indexes.
@@ -441,8 +494,28 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         i
     }
     let mut first_with: BTreeMap<(SameBecause, String), usize> = BTreeMap::new();
+    // Who has which number with a country code, and which without, by the last nine digits: a
+    // number is compared (see `same_phone`) with every one without a country code and every one
+    // of the other kind. Numbers with one match only their exact `+` key.
+    let numbers: Vec<Vec<PhoneKey>> = people
+        .iter()
+        .map(|c| {
+            c.phones
+                .iter()
+                .filter_map(|p| phone_key(&p.value))
+                .collect()
+        })
+        .collect();
+    let mut abroad: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
+    let mut local: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
     let mut reasons: Vec<(usize, usize, SameBecause)> = Vec::new();
+    let mut join = |parent: &mut Vec<usize>, j: usize, i: usize, why| {
+        reasons.push((j, i, why));
+        let (a, b) = (root(parent, j), root(parent, i));
+        parent[a.max(b)] = a.min(b);
+    };
     for (i, c) in people.iter().enumerate() {
+        let phones = &numbers[i];
         let mut keys: BTreeSet<(SameBecause, String)> = BTreeSet::new();
         keys.extend(
             c.emails
@@ -450,24 +523,43 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 .filter_map(|e| email_key(&e.value))
                 .map(|k| (SameBecause::Email, k)),
         );
-        keys.extend(
-            c.phones
-                .iter()
-                .filter_map(|p| phone_key(&p.value))
-                .map(|k| (SameBecause::Phone, k)),
-        );
+        keys.extend(phones.iter().filter_map(|k| match k {
+            PhoneKey::Abroad { all, .. } => Some((SameBecause::Phone, format!("+{all}"))),
+            PhoneKey::Local { .. } => None,
+        }));
         keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
             let why = key.0;
             match first_with.get(&key) {
-                Some(&j) => {
-                    reasons.push((j, i, why));
-                    let (a, b) = (root(&mut parent, j), root(&mut parent, i));
-                    parent[a.max(b)] = a.min(b);
-                }
+                Some(&j) => join(&mut parent, j, i, why),
                 None => {
                     first_with.insert(key, i);
                 }
+            }
+        }
+        for k in phones {
+            let mut seen = local
+                .get(k.tail())
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            if let PhoneKey::Local { .. } = k {
+                seen.extend(abroad.get(k.tail()).into_iter().flatten());
+            }
+            for &(j, them) in seen {
+                if j != i && same_phone(k, them) {
+                    join(&mut parent, j, i, SameBecause::Phone);
+                }
+            }
+            let own = match k {
+                PhoneKey::Abroad { .. } => &mut abroad,
+                PhoneKey::Local { .. } => &mut local,
+            };
+            // A number once, for the first who has it: everyone else with it is joined to them, so
+            // one number that thousands share isn't compared for every two of them.
+            let own = own.entry(k.tail().to_string()).or_default();
+            if !own.iter().any(|(_, known)| *known == k) {
+                own.push((i, k));
             }
         }
     }
@@ -488,6 +580,61 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
             because: because.into_iter().collect(),
         })
         .collect()
+}
+
+/// Each number once. One that is surely the same as another (see [`same_phone`]) goes into it,
+/// with its kinds: into the one that says more, which is kept. Numbers are looked at from the
+/// one that says most (with a country code, then with more digits), so that a short number
+/// two longer ones end with goes into one of them, and both are kept. No two kept numbers are
+/// the same, and every number is kept or the same as a kept one, in any order. The numbers
+/// stay in the order they first came in, a kept one where the first of its own came. A kept
+/// number without a group takes the group, and so the label, of the first that went into it.
+fn unique_phones(all: Vec<Labeled>) -> Vec<Labeled> {
+    let keys: Vec<Option<PhoneKey>> = all.iter().map(|l| phone_key(&l.value)).collect();
+    let same = |a: usize, b: usize| match (&keys[a], &keys[b]) {
+        (Some(x), Some(y)) => same_phone(x, y),
+        _ => phone_digits(&all[a].value) == phone_digits(&all[b].value),
+    };
+    let says = |i: usize| match &keys[i] {
+        Some(PhoneKey::Abroad { all, .. }) => (0, std::cmp::Reverse(all.len())),
+        Some(PhoneKey::Local { digits, .. }) => (1, std::cmp::Reverse(digits.len())),
+        None => (2, std::cmp::Reverse(phone_digits(&all[i].value).len())),
+    };
+    let mut most_first: Vec<usize> = (0..all.len()).collect();
+    most_first.sort_by_key(|&i| says(i));
+    let mut kept: Vec<usize> = Vec::new();
+    let mut into = vec![0; all.len()];
+    for i in most_first {
+        into[i] = match kept.iter().find(|&&k| same(k, i)) {
+            Some(&k) => k,
+            None => {
+                kept.push(i);
+                i
+            }
+        };
+    }
+    let mut out: Vec<Labeled> = Vec::new();
+    let mut at: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, l) in all.iter().enumerate() {
+        let k = into[i];
+        let slot = *at.entry(k).or_insert_with(|| {
+            out.push(Labeled {
+                kinds: Vec::new(),
+                ..all[k].clone()
+            });
+            out.len() - 1
+        });
+        for kind in &l.kinds {
+            if !out[slot].kinds.contains(kind) {
+                out[slot].kinds.push(kind.clone());
+            }
+        }
+        // Its label ("Office") goes with it to a kept number that has none.
+        if out[slot].group.is_none() {
+            out[slot].group.clone_from(&l.group);
+        }
+    }
+    out
 }
 
 fn push_unique(into: &mut Vec<Labeled>, add: &Labeled, key: impl Fn(&str) -> String) {
@@ -529,11 +676,8 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
     let mut notes: Vec<String> = Vec::new();
     for c in people {
         let c = &regrouped(c, &m);
-        for p in &c.phones {
-            push_unique(&mut m.phones, p, |v| {
-                phone_key(v).unwrap_or_else(|| phone_digits(v))
-            });
-        }
+        // All of them for now: which are the same is settled once every number is known.
+        m.phones.extend(c.phones.iter().cloned());
         for e in &c.emails {
             push_unique(&mut m.emails, e, |v| v.trim().to_lowercase());
         }
@@ -558,6 +702,9 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
         }
     }
     m.note = notes.join("\n\n");
+    m.phones = unique_phones(std::mem::take(&mut m.phones));
+    // The labels of numbers that went into one with a label of its own.
+    m.drop_loose_labels();
     m
 }
 
