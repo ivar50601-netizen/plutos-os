@@ -56,12 +56,12 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
     let mut kept: Vec<Line> = Vec::new();
     let mut parsed: Vec<Parsed> = Vec::new();
     for line in unfold(&text) {
-        let Some(p) = Prop::parse(&line) else {
+        let Some(p) = Prop::parse(line) else {
             continue;
         };
         let depth_in_event = stack.iter().position(|s| s == "VEVENT");
         if p.name == "BEGIN" {
-            let what = p.value.to_ascii_uppercase();
+            let what = p.value().to_ascii_uppercase();
             if what == "VEVENT" && depth_in_event.is_none() {
                 event.clear();
                 inner.clear();
@@ -76,7 +76,7 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
             continue;
         }
         if p.name == "END" {
-            let what = p.value.to_ascii_uppercase();
+            let what = p.value().to_ascii_uppercase();
             let Some(pos) = stack.iter().rposition(|s| *s == what) else {
                 continue;
             };
@@ -104,8 +104,8 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
             (Some("VEVENT"), Some(_)) => event.push(p),
             (_, Some(_)) => inner.push(p),
             (Some("VCALENDAR"), None) => match p.name.as_str() {
-                "X-WR-CALNAME" => out.name = Some(unescape(&p.value)),
-                "X-PLUTOS-FROM" => out.from = Some(p.value.clone()),
+                "X-WR-CALNAME" => out.name = Some(unescape(p.value())),
+                "X-PLUTOS-FROM" => out.from = Some(p.value().to_string()),
                 _ => {}
             },
             _ => {}
@@ -172,7 +172,7 @@ fn with_exceptions(parsed: Vec<Parsed>) -> Vec<Event> {
 /// Joins folded lines: one that starts with a space or a tab goes on the one before it.
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for raw in text.split(['\n', '\r']) {
+    for raw in text.split('\n').flat_map(|l| l.split('\r')) {
         if raw.is_empty() {
             continue;
         }
@@ -187,45 +187,44 @@ fn unfold(text: &str) -> Vec<String> {
     out
 }
 
+/// Where `sep` first is in `s` outside double quotes.
+fn outside_quotes(s: &str, sep: char) -> Option<usize> {
+    let at = s.find(sep)?;
+    if !s[..at].contains('"') {
+        return Some(at);
+    }
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == sep && !quoted {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// One content line: `NAME[;param...]:value`.
 #[derive(Debug, Clone)]
 struct Prop {
     name: String,
     params: Vec<(String, String)>,
-    value: String,
     /// The line as it was.
     raw: String,
+    /// Where the value starts in `raw`.
+    value_at: usize,
 }
 
 impl Prop {
-    fn parse(line: &str) -> Option<Prop> {
-        let mut quoted = false;
-        let mut colon = None;
-        for (i, c) in line.char_indices() {
-            match c {
-                '"' => quoted = !quoted,
-                ':' if !quoted => {
-                    colon = Some(i);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let colon = colon?;
-        let head = &line[..colon];
+    fn parse(line: String) -> Option<Prop> {
+        let colon = outside_quotes(&line, ':')?;
+        let mut head = &line[..colon];
         let mut parts: Vec<&str> = Vec::new();
-        let (mut start, mut quoted) = (0, false);
-        for (i, c) in head.char_indices() {
-            match c {
-                '"' => quoted = !quoted,
-                ';' if !quoted => {
-                    parts.push(&head[start..i]);
-                    start = i + 1;
-                }
-                _ => {}
-            }
+        while let Some(at) = outside_quotes(head, ';') {
+            parts.push(&head[..at]);
+            head = &head[at + 1..];
         }
-        parts.push(&head[start..]);
+        parts.push(head);
         let name = parts[0].trim().to_ascii_uppercase();
         if name.is_empty() {
             return None;
@@ -243,9 +242,13 @@ impl Prop {
         Some(Prop {
             name,
             params,
-            value: line[colon + 1..].to_string(),
-            raw: line.to_string(),
+            value_at: colon + 1,
+            raw: line,
         })
+    }
+
+    fn value(&self) -> &str {
+        &self.raw[self.value_at..]
     }
 
     fn param(&self, key: &str) -> Option<&str> {
@@ -386,14 +389,44 @@ enum Stamp {
     Time(NaiveDateTime, Zone),
 }
 
+/// `20261224` and `20261224T090000`, as nearly every file writes them. Anything else, and any
+/// that isn't a real day or time, is `None` here and left to chrono's own slower reading.
+fn plain_day(b: &[u8]) -> Option<NaiveDate> {
+    let [y1, y2, y3, y4, m1, m2, d1, d2] = *b else {
+        return None;
+    };
+    NaiveDate::from_ymd_opt(
+        number(&[y1, y2, y3, y4])? as i32,
+        number(&[m1, m2])?,
+        number(&[d1, d2])?,
+    )
+}
+
+fn plain_time(b: &[u8]) -> Option<NaiveDateTime> {
+    let (day, rest) = b.split_at_checked(8)?;
+    let [b'T', h1, h2, m1, m2, s1, s2] = *rest else {
+        return None;
+    };
+    plain_day(day)?.and_hms_opt(number(&[h1, h2])?, number(&[m1, m2])?, number(&[s1, s2])?)
+}
+
+fn number(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0, |n, d| {
+        d.is_ascii_digit().then(|| n * 10 + u32::from(d - b'0'))
+    })
+}
+
 fn parse_stamp(value: &str, tzid: Option<&str>, date_only: bool) -> Option<Stamp> {
     let v = value.trim();
     if date_only || (v.len() == 8 && !v.contains('T')) {
-        let day = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
+        let day =
+            plain_day(v.as_bytes()).or_else(|| NaiveDate::parse_from_str(v, "%Y%m%d").ok())?;
         return YEARS.contains(&day.year()).then_some(Stamp::Date(day));
     }
     let utc = v.strip_suffix(['Z', 'z']);
-    let t = NaiveDateTime::parse_from_str(utc.unwrap_or(v), "%Y%m%dT%H%M%S").ok()?;
+    let local = utc.unwrap_or(v);
+    let t = plain_time(local.as_bytes())
+        .or_else(|| NaiveDateTime::parse_from_str(local, "%Y%m%dT%H%M%S").ok())?;
     if !YEARS.contains(&t.year()) {
         return None;
     }
@@ -408,7 +441,7 @@ fn parse_stamp(value: &str, tzid: Option<&str>, date_only: bool) -> Option<Stamp
 
 fn stamp_of(p: &Prop) -> Option<Stamp> {
     parse_stamp(
-        &p.value,
+        p.value(),
         p.param("TZID"),
         p.param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE")),
@@ -687,7 +720,7 @@ fn reminder_of(alarm: &[Prop]) -> Option<i64> {
     if related_end || absolute {
         return None;
     }
-    let before = -parse_duration(&trigger.value)?;
+    let before = -parse_duration(trigger.value())?;
     let minutes = before.num_minutes();
     // After the start, or not on a whole minute: kept as it was.
     (before >= TimeDelta::zero()
@@ -720,7 +753,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
             let end = match (get("DTEND").and_then(stamp_of), get("DURATION")) {
                 (Some(Stamp::Date(e)), _) => e,
                 (_, Some(dur)) => {
-                    let days = parse_duration(&dur.value)?.num_days().max(1);
+                    let days = parse_duration(dur.value())?.num_days().max(1);
                     d.checked_add_days(Days::new(days as u64))?
                 }
                 _ => d.succ_opt()?,
@@ -730,7 +763,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
         Stamp::Time(t, z) => {
             let end = match (get("DTEND").and_then(stamp_of), get("DURATION")) {
                 (Some(e), _) => local_in(&e, z),
-                (_, Some(dur)) => t.checked_add_signed(parse_duration(&dur.value)?)?,
+                (_, Some(dur)) => t.checked_add_signed(parse_duration(dur.value())?)?,
                 _ => *t,
             };
             When::Timed {
@@ -747,7 +780,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     if when.is_backwards() || !YEARS.contains(&last) {
         return None;
     }
-    let text = |name: &str| get(name).map(|p| unescape(&p.value)).unwrap_or_default();
+    let text = |name: &str| get(name).map(|p| unescape(p.value())).unwrap_or_default();
     let unix = |name: &str| {
         get(name).and_then(stamp_of).and_then(|s| match s {
             Stamp::Time(t, Zone::Utc) => Some(t.and_utc().timestamp()),
@@ -757,7 +790,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     // With another rule or more dates in the extras, one rule alone doesn't say when it is on.
     let more = |p: &Prop| matches!(p.name.as_str(), "RDATE" | "EXRULE");
     let alone = !props.iter().any(more) && props.iter().filter(|p| p.name == "RRULE").count() < 2;
-    let repeat = match get("RRULE").map(|r| r.value.trim()) {
+    let repeat = match get("RRULE").map(|r| r.value().trim()) {
         None if alone => Repeat::Never,
         None => Repeat::Unsupported(String::new()),
         Some(r) => match parse_rule(r).filter(|_| alone) {
@@ -768,7 +801,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     let mut taken_out = HashSet::new();
     let mut except = Vec::new();
     for p in props.iter().filter(|p| p.name == "EXDATE") {
-        for v in p.value.split(',') {
+        for v in p.value().split(',') {
             let date_only = p
                 .param("VALUE")
                 .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
@@ -814,9 +847,10 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     let created = unix("CREATED").or(unix("DTSTAMP")).unwrap_or(now);
     let updated = unix("LAST-MODIFIED").unwrap_or(created);
     let recurrence_id = get("RECURRENCE-ID").and_then(stamp_of);
-    let cancelled = get("STATUS").is_some_and(|s| s.value.trim().eq_ignore_ascii_case("CANCELLED"));
+    let cancelled =
+        get("STATUS").is_some_and(|s| s.value().trim().eq_ignore_ascii_case("CANCELLED"));
     let uid = get("UID")
-        .map(|p| p.value.trim().to_string())
+        .map(|p| p.value().trim().to_string())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("{}@plutos", Uuid::new_v4()));
     Some(Parsed {
@@ -840,6 +874,11 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
 
 /// Writes `NAME;params:value` and folds it at 75 bytes, never inside a character.
 fn line(out: &mut String, text: &str) {
+    if text.len() <= 75 {
+        out.push_str(text);
+        out.push_str("\r\n");
+        return;
+    }
     let mut width = 0;
     for ch in text.chars() {
         let len = ch.len_utf8();

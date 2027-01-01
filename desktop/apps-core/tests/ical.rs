@@ -628,3 +628,36 @@ fn a_time_zone_nobody_knows_is_kept() {
     assert_eq!(on.len(), 4);
     assert_eq!(on[0].starts(&dubai), at(2027, 1, 1, 5, 0).and_utc());
 }
+
+/// Dates written the plain way are read without chrono's own parser: whatever that one takes or
+/// refuses besides stays as it was.
+#[test]
+fn dates_that_arent_plain_are_read_as_before() {
+    let start = |value: &str| {
+        let file = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\nDTSTART{value}\nEND:VEVENT\nEND:VCALENDAR\n"
+        );
+        let got = read(file.as_bytes(), 0);
+        got.events.first().map(|e| e.when.start_local().to_string())
+    };
+    for (value, want) in [
+        (":20261224T090000Z", Some("2026-12-24 09:00:00")),
+        (";VALUE=DATE:20261224", Some("2026-12-24 00:00:00")),
+        (":20261224", Some("2026-12-24 00:00:00")),
+        // A leap second is a real time.
+        (":20161231T235960Z", Some("2016-12-31 23:59:60")),
+        // After a sign, all the digits are the year.
+        (":+20261224T090000", None),
+        // A name for the zone may have the line's own marks in it.
+        (
+            ";TZID=\"a;b:c\":20261224T090000",
+            Some("2026-12-24 09:00:00"),
+        ),
+        (":20270229T090000Z", None),
+        (":20261224T250000Z", None),
+        (":20261224t090000Z", None),
+        (":2026122aT090000Z", None),
+    ] {
+        assert_eq!(start(value).as_deref(), want, "{value}");
+    }
+}
