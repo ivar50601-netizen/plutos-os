@@ -96,6 +96,7 @@ session home_opened_into 4
 session home_other_screen 8
 session icons 65
 session launch_app 1
+session live_note 113
 session lock 45
 session lock_ask 5
 session lock_pam 10
