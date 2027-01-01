@@ -55,6 +55,9 @@ pub struct CalendarItem {
 pub struct CalendarDetails {
     /// "Thursday 17 December, 14:30 to 15:00".
     pub when: String,
+    /// The same on a 12-hour clock: "Thursday 17 December, 2:30 PM to 3:00 PM". The page shows
+    /// the one for the clock it has now, so details that stay open follow a switch.
+    pub when_h12: String,
     /// "Every week, until 17 December 2027". Nothing for one that doesn't repeat.
     pub repeats: String,
     /// It repeats in a way that can't be shown: it can be deleted, but not changed.

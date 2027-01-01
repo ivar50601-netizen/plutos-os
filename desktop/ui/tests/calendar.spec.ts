@@ -486,6 +486,18 @@ test("a file that is shown follows a switch of the clock", async ({ page }) => {
   await expect(button(page, "Add")).toBeVisible();
 });
 
+test("an event that is open follows a switch of the clock", async ({ page }) => {
+  await open(page);
+  await page.getByRole("listitem").filter({ hasText: "Piano" }).getByRole("button").click();
+  const piano = page.getByRole("region", { name: "Piano" });
+  await expect(piano.getByText("Wednesday 23 December, 18:00 to 18:30")).toBeVisible();
+  await setReply(page, "calendar_view", { ...VIEW, h12: true });
+  await emitApp(page, { event: "calendar_changed" });
+  await expect(piano.getByText("Wednesday 23 December, 6:00 PM to 6:30 PM")).toBeVisible();
+  await expect(piano.getByText("18:00 to 18:30")).toHaveCount(0);
+  expect(await sent(page, "calendar_event")).toHaveLength(1);
+});
+
 test("a file with nothing to add has no Add", async ({ page }) => {
   await open(page, { calendar_import: { message: "Nothing new: those 3 events are here already.", events: [], more: 0, adds: 0 } });
   await button(page, "Import…").click();

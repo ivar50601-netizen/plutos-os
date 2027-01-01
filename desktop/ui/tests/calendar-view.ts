@@ -41,6 +41,7 @@ export const DRAFT: CalendarDraft = {
 };
 export const DETAILS: CalendarDetails = {
   when: "Wednesday 23 December, 18:00 to 18:30",
+  when_h12: "Wednesday 23 December, 6:00 PM to 6:30 PM",
   repeats: "Every week",
   fixed: false,
   event: DRAFT,

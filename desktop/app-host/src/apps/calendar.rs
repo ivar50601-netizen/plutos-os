@@ -249,7 +249,8 @@ impl CalendarCore {
         }
         let wall = wall(&span_at(&event, start, &zone), &zone);
         Ok(CalendarDetails {
-            when: words::when(&wall, self.h12(), today),
+            when: words::when(&wall, false, today),
+            when_h12: words::when(&wall, true, today),
             repeats: words::repeats(&event, &zone, today),
             fixed: matches!(event.repeat, Repeat::Unsupported(_)),
             once: matches!(event.repeat, Repeat::Rule(_))
@@ -660,6 +661,10 @@ mod tests {
         assert_eq!(event.when, "15:30 to 16:00");
         let details = f.core.details(&new.id).unwrap();
         assert_eq!(details.when, "Wednesday 23 December, 15:30 to 16:00");
+        assert_eq!(
+            details.when_h12,
+            "Wednesday 23 December, 3:30 PM to 4:00 PM"
+        );
         assert_eq!(details.event, form("2026-12-23", CalendarRepeat::Never));
         assert_eq!((details.repeats.as_str(), details.once), ("", None));
 
@@ -667,6 +672,13 @@ mod tests {
         f.core.h12.store(true, Ordering::Relaxed);
         *f.zone.lock().unwrap() = chrono_tz::Europe::Berlin;
         assert_eq!(f.whens(), ["11:00 AM to 11:30 AM"]);
+        // The page picks one, so details that stay open follow a switch of the clock.
+        let details = f.core.details(&new.id).unwrap();
+        assert_eq!(details.when, "Wednesday 23 December, 11:00 to 11:30");
+        assert_eq!(
+            details.when_h12,
+            "Wednesday 23 December, 11:00 AM to 11:30 AM"
+        );
     }
 
     #[test]

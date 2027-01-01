@@ -10,6 +10,11 @@ export type CalendarDetails = {
  */
 when: string, 
 /**
+ * The same on a 12-hour clock: "Thursday 17 December, 2:30 PM to 3:00 PM". The page shows
+ * the one for the clock it has now, so details that stay open follow a switch.
+ */
+when_h12: string, 
+/**
  * "Every week, until 17 December 2027". Nothing for one that doesn't repeat.
  */
 repeats: string, 

@@ -55,7 +55,7 @@ interface DetailsProps {
 
 export function Details({ details, h12, onChange, onDelete, onClose, go }: DetailsProps) {
   const [asked, setAsked] = useState<"Change" | "Delete" | null>(null);
-  const { event, once, when, repeats, fixed } = details;
+  const { event, once, when, when_h12, repeats, fixed } = details;
   const act = { Change: onChange, Delete: onDelete };
   const risk = asked === "Delete" ? "delete" : undefined;
   const start = (what: "Change" | "Delete") => {
@@ -68,7 +68,7 @@ export function Details({ details, h12, onChange, onDelete, onClose, go }: Detai
       <h2 id="side" tabIndex={-1} data-at="event" dir="auto">
         {event.title || "No title"}
       </h2>
-      <p>{when}</p>
+      <p>{h12 ? when_h12 : when}</p>
       {repeats && <p class="hint">{repeats}</p>}
       {fixed && <p class="hint">It repeats in a way Calendar can't show yet. Only its first time is shown, and it can't be changed here.</p>}
       {event.place && <p dir="auto">{event.place}</p>}
