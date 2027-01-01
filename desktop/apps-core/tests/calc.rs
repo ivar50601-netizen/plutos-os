@@ -192,6 +192,80 @@ fn history_clear_empties_it() {
 }
 
 #[test]
+fn common_angles_in_degrees_are_exact() {
+    for (e, want) in [
+        ("sin(0)", 0.0),
+        ("sin(180)", 0.0),
+        ("sin(360)", 0.0),
+        ("sin(-180)", 0.0),
+        ("sin(90)", 1.0),
+        ("sin(270)", -1.0),
+        ("sin(-90)", -1.0),
+        ("cos(90)", 0.0),
+        ("cos(270)", 0.0),
+        ("cos(-90)", 0.0),
+        ("cos(180)", -1.0),
+        ("cos(360)", 1.0),
+        ("cos(0)", 1.0),
+        ("tan(180)", 0.0),
+        ("tan(360)", 0.0),
+        ("sin(36000000180)", 0.0),
+    ] {
+        assert_eq!(eval(e, SCI, DEG), Ok(want), "{e}");
+    }
+    assert_eq!(
+        eval_text("sin(180)", SCI, DEG, Grouping::Western).as_deref(),
+        Ok("0")
+    );
+    assert_eq!(
+        eval_text("cos(90)", SCI, DEG, Grouping::Western).as_deref(),
+        Ok("0")
+    );
+}
+
+#[test]
+fn tan_of_a_right_angle_has_no_answer() {
+    for e in ["tan(90)", "tan(270)", "tan(-90)", "tan(450)"] {
+        assert_eq!(eval(e, SCI, DEG), Err(CalcError::Domain), "{e}");
+    }
+    assert_eq!(CalcError::Domain.words(), "That has no answer");
+}
+
+#[test]
+fn other_angles_in_degrees_and_radians_are_as_before() {
+    assert!(near(eval("sin(30)", SCI, DEG).unwrap(), 0.5, 1e-12));
+    assert!(near(eval("cos(60)", SCI, DEG).unwrap(), 0.5, 1e-12));
+    assert!(near(eval("tan(45)", SCI, DEG).unwrap(), 1.0, 1e-12));
+    assert!(near(eval("sin(-30)", SCI, DEG).unwrap(), -0.5, 1e-12));
+    // Radians are not touched: sin(pi) is the leftover the float gives.
+    assert!(eval("sin(π)", SCI, RAD).unwrap().abs() < 1e-15);
+    assert!(near(eval("tan(π/4)", SCI, RAD).unwrap(), 1.0, 1e-12));
+}
+
+// A tiny negative angle is not 360 degrees, nor one just past -90 a right
+// angle: each goes through radians, as the same angle on the positive side does.
+#[test]
+fn a_tiny_negative_angle_is_not_rounded_to_a_whole_turn() {
+    let want = (-0.00000000000001_f64).to_radians().sin();
+    assert_ne!(want, 0.0);
+    assert_eq!(eval("sin(-0.00000000000001)", SCI, DEG), Ok(want));
+}
+
+#[test]
+fn cos_just_past_minus_90_is_not_rounded_to_a_right_angle() {
+    let want = (-90.00000000000001_f64).to_radians().cos();
+    assert_ne!(want, 0.0);
+    assert_eq!(eval("cos(-90.00000000000001)", SCI, DEG), Ok(want));
+}
+
+#[test]
+fn tan_just_past_minus_90_has_an_answer() {
+    let want = (-90.00000000000001_f64).to_radians().tan();
+    assert!(want.is_finite());
+    assert_eq!(eval("tan(-90.00000000000001)", SCI, DEG), Ok(want));
+}
+
+#[test]
 fn an_answer_shown_with_an_exponent_can_be_carried_on_from() {
     let w = Grouping::Western;
     // The page writes such an answer out in digits (or as a bracket when it is
