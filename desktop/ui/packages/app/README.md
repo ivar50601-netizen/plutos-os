@@ -20,6 +20,9 @@ startApp((app: AppApi) => <Page app={app} />, { look: "light" });
 `startApp(body, opts?)` draws the app frame in the page's `#root`, follows high
 contrast, and starts the handshake: after the first frame it calls `app_ready`.
 `body` is not drawn until the host has answered, so `app` is always complete.
+If the host refuses `app_ready`, `body` is never drawn: the frame shows
+"This app couldn't start." and the host's words, as an alert a screen reader
+reads, and logs the error.
 
 - `look` is `"dark"` (the default) or `"light"` (the white apps; the monitor
   uses it).
