@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { HomeClockRow } from "../src/gen/HomeClockRow";
 import type { HomeJob } from "../src/gen/HomeJob";
-import { draftFrom, helloLine, openLine, statusLine } from "../src/surfaces/home/model";
+import { draftFrom, draftNotYet, helloLine, openLine, statusLine } from "../src/surfaces/home/model";
 import { calls, clearCalls, emit, mount } from "./harness";
 
 const AP = "6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d";
@@ -712,9 +712,12 @@ test("asking for an alarm never makes a job, and other things still do", () => {
     const said = typeof s === "string" ? s : s.said;
     expect(draftFrom(said), said).toBeNull();
   }
-  for (const said of ["every weekday at 7, sort my downloads", "remind me every day at 9 to drink water", "Every morning, set up an alarming report"]) {
+  for (const said of ["remind me every day at 9 to drink water", "Every morning, set up an alarming report"]) {
     expect(draftFrom(said), said).not.toBeNull();
   }
+  // A job on weekdays only is not an alarm either: the home says plainly it
+  // can't run one yet (#417), rather than drafting it as every day.
+  expect(draftNotYet("every weekday at 7, sort my downloads")).not.toBeNull();
 });
 
 test("the menu bar says how many jobs run", async ({ page }) => {

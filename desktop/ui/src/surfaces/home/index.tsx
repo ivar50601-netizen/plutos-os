@@ -40,6 +40,7 @@ import {
   EXAMPLES,
   type Item,
   draftFrom,
+  draftNotYet,
   fileItem,
   fileKind,
   greeting,
@@ -417,6 +418,13 @@ function Home() {
     if (!t) return;
     setText("");
     add({ id: newId("m"), at: nowSecs(), kind: "me", text: t });
+    // A job on days a job can't run on yet is said plainly, never drafted
+    // on other days than asked (#417).
+    const notYet = draftNotYet(t);
+    if (notYet) {
+      add({ id: newId("n"), at: nowSecs(), kind: "notice", text: notYet });
+      return;
+    }
     const draft = draftFrom(t);
     if (draft) {
       add({ id: newId("j"), at: nowSecs(), kind: "job_draft", spec: draft, state: "draft", open: true });
