@@ -198,6 +198,8 @@ test("a press counts at once, also one that takes back the last", async ({ page 
   await page.clock.runFor(1100);
   await setReply(page, "weather_show", { err: "Not now." });
   await page.getByRole("radio", { name: "Mumbai" }).click();
+  await expect(chosen("Cities")).toHaveText("Mumbai");
+  await page.clock.runFor(1100);
   await expect(page.getByRole("alert").filter({ hasText: "Not now." })).toBeVisible();
   await expect(chosen("Cities")).toHaveText("Oslo");
 });
