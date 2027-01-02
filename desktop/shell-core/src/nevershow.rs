@@ -24,7 +24,7 @@ use crate::menubar::plain_text;
 use crate::toplevel::Toplevel;
 
 /// The built-in never-show apps, by id.
-pub const BUILT_IN_IDS: [&str; 16] = [
+pub const BUILT_IN_IDS: [&str; 30] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -43,9 +43,24 @@ pub const BUILT_IN_IDS: [&str; 16] = [
     "org.kde.kwalletmanager5",
     "keepass",
     "KeePass2",
+    // Other password managers and code apps, as Flathub names them.
+    "me.proton.Pass",
+    "io.enpass.Enpass",
+    "com.nordpass.NordPass",
+    "com.artemchep.keyguard",
+    "com.onekeepass.OneKeePass",
+    "com.rabbit_company.passky",
+    "org.pwsafe.pwsafe",
+    "app.drey.KeyRack",
+    "me.proton.Authenticator",
+    "com.belmoussaoui.Authenticator",
+    "io.ente.auth",
+    "com.yubico.yubioath",
+    "com.github.paolostivanin.OTPClient",
+    "org.kde.keysmith",
 ];
 /// The built-in never-show apps, by name.
-pub const BUILT_IN_NAMES: [&str; 9] = [
+pub const BUILT_IN_NAMES: [&str; 27] = [
     "1Password",
     "Bitwarden",
     "KeePassXC",
@@ -55,6 +70,24 @@ pub const BUILT_IN_NAMES: [&str; 9] = [
     "Secrets",
     "KeePass Password Safe",
     "KWalletManager",
+    "Proton Pass",
+    "Enpass",
+    "NordPass",
+    "Keeper Password Manager",
+    "Dashlane",
+    "LastPass",
+    "Keyguard",
+    "OneKeePass",
+    "Passky",
+    "Password Safe",
+    "Key Rack",
+    "Authenticator",
+    "Proton Authenticator",
+    "Ente Auth",
+    "Yubico Authenticator",
+    "Authy",
+    "OTPClient",
+    "Keysmith",
 ];
 /// The file is small; a bigger one isn't read (and hides every app).
 pub const MAX_FILE: u64 = 64 * 1024;
@@ -404,6 +437,9 @@ mod tests {
         }
         assert!(l.hides_id("org.gnome.Seahorse"));
         assert!(l.hides_id("com.onepassword.OnePassword.desktop"));
+        assert!(l.hides_id("me.proton.Pass.desktop"));
+        assert!(l.hides_app(Some("io.ente.auth.desktop"), "Ente Auth"));
+        assert!(l.hides_name("Enpass"));
         assert!(!l.hides_id("bitwardenish"));
     }
 
