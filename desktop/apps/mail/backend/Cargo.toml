@@ -1,0 +1,38 @@
+[package]
+name = "pikko-mail"
+description = "Mail's backend: IMAP and SMTP accounts with an app password kept in the keyring, folders, reading with remote pictures blocked, and sending"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The registry turns it on for the app host: links open in the browser
+# through GIO. Without it there is no GLib, so the tests run anywhere.
+host = ["dep:gio"]
+# Test rig only, never packaged: PIKKO_TEST_MAIL_PLAIN=1 lets accounts on
+# 127.0.0.1 connect without TLS (the practice server has none). The app
+# host's test-hooks feature turns it on through the registry.
+test-hooks = []
+
+[dependencies]
+ammonia = "~4.2"
+async-imap = { version = "~0.12", default-features = false, features = ["runtime-tokio"] }
+futures-channel = "0.3"
+futures-util = "0.3"
+gio = { workspace = true, optional = true }
+lettre = { version = "~0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
+mail-parser = "~0.11.9"
+plutos-app = { path = "../../../../core/plutos-app" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+secret-service = { version = "~6.0", features = ["crypto-rust"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
+tokio-rustls = { version = "~0.26", default-features = false, features = ["ring", "tls12"] }
+ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }
+webpki-roots = "1"
+
+[dev-dependencies]
+tempfile = "3"

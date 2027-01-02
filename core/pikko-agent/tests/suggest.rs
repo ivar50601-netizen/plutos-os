@@ -554,3 +554,138 @@ fn plain_file_searches_match_fixed_patterns_and_nothing_else() {
         assert!(parse_request(no).is_none(), "{no}");
     }
 }
+
+#[test]
+fn the_name_limit_counts_letters_not_bytes() {
+    use pikko_agent::tools::files::FindArgs;
+    let tamil = "த".repeat(60);
+    let ok = FindArgs::from_json(&json!({"name": tamil})).unwrap();
+    assert_eq!(ok.name.as_deref(), Some(tamil.as_str()));
+    assert!(FindArgs::from_json(&json!({"name": "த".repeat(100)})).is_ok());
+    assert!(FindArgs::from_json(&json!({"name": "த".repeat(101)})).is_err());
+    assert!(FindArgs::from_json(&json!({"name": "a".repeat(101)})).is_err());
+}
+
+#[test]
+fn find_matches_accented_names_however_they_were_saved() {
+    use pikko_agent::tools::files::{FindArgs, find};
+    let composed = "r\u{e9}sum\u{e9}.txt";
+    let decomposed = "re\u{301}sume\u{301}.txt";
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    // Two different folders, so a file system that treats the two spellings
+    // as one name still keeps both files.
+    std::fs::create_dir_all(home.join("a")).unwrap();
+    std::fs::create_dir_all(home.join("b")).unwrap();
+    std::fs::write(home.join("a").join(decomposed), b"x").unwrap();
+    std::fs::write(home.join("b").join(composed), b"x").unwrap();
+
+    for search in [composed, decomposed] {
+        let args = FindArgs::from_json(&json!({"name": &search[..search.len() - 4]})).unwrap();
+        let hits = find(&home, &args);
+        assert_eq!(hits.len(), 2, "searching {search:?}: {hits:?}");
+        // The path in the answer is exactly what is on the disk.
+        let paths: Vec<_> = hits.iter().map(|h| h.path.as_str()).collect();
+        assert!(paths.iter().any(|p| p.ends_with(decomposed)), "{paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with(composed)), "{paths:?}");
+    }
+}
+
+#[test]
+fn file_search_refusals_are_plain_sentences_without_field_names() {
+    use pikko_agent::tools::files::FindArgs;
+    let bad = [
+        json!({"ext": "pdf"}),
+        json!({"ext": [5]}),
+        json!({"ext": ["pdf!"]}),
+        json!({"name": 7}),
+        json!({"name": "a/b"}),
+        json!({"min_size": "big"}),
+        json!({"max_size": -1}),
+        json!({"modified_within_days": "soon"}),
+        json!({"modified_before_days": 1.5}),
+    ];
+    for args in bad {
+        let err = FindArgs::from_json(&args).unwrap_err().to_string();
+        for word in ["ext", "min_size", "max_size", "modified_", "must be"] {
+            assert!(!err.contains(word), "{args}: {err}");
+        }
+        assert!(err.ends_with('.'), "{args}: {err}");
+    }
+}
+
+#[test]
+fn a_search_with_words_no_pattern_understood_goes_to_the_model() {
+    use pikko_agent::tools::files::parse_request;
+    // Dropped silently before: these listed every PDF.
+    for no in [
+        "find my pdfs in Downloads",
+        "find my pdfs from Downloads",
+        "find my pdfs from March",
+        "find my photos from last summer",
+        "find files named budget in Documents",
+        "find my pdfs from the last 7 days in Downloads",
+        "find my pdfs containing invoices",
+    ] {
+        assert!(parse_request(no).is_none(), "{no}");
+    }
+    // "From last week" and "from last month" are read as 7 and 30 days.
+    let c = parse_request("Find my pdfs from last month").unwrap();
+    assert_eq!(c.args, json!({"ext": ["pdf"], "modified_within_days": 30}));
+    let c = parse_request("find my photos from the last week").unwrap();
+    assert_eq!(c.args["modified_within_days"], 7);
+    assert_eq!(c.args["ext"], json!(["jpg", "jpeg", "png", "heic"]));
+    // These work as before.
+    let c = parse_request("Find my photos from the last 7 days").unwrap();
+    assert_eq!(c.args["modified_within_days"], 7);
+    let c = parse_request("find files named budget larger than 5 MB").unwrap();
+    assert_eq!(
+        c.args,
+        json!({"min_size": 5 * 1024 * 1024, "name": "budget"})
+    );
+    let c = parse_request("find files named budget from the last 30 days").unwrap();
+    assert_eq!(
+        c.args,
+        json!({"name": "budget", "modified_within_days": 30})
+    );
+}
+
+#[test]
+fn a_search_that_stopped_early_or_was_cut_says_so() {
+    use pikko_agent::tools::files::{FindArgs, result_message, result_text, search_limited};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    for i in 0..6 {
+        std::fs::write(home.join(format!("file{i}.pdf")), b"x").unwrap();
+    }
+    let all = FindArgs::default();
+
+    // Complete: nothing to add.
+    let r = search_limited(&home, &all, 100, 100);
+    assert!(!r.stopped_early && !r.cut);
+    assert_eq!(result_message(&r), "I found 6 files.");
+    assert!(!result_text(&r).contains("stopped early"));
+
+    // Too many matches for the list.
+    let r = search_limited(&home, &all, 100, 4);
+    assert!(r.cut && !r.stopped_early);
+    assert_eq!(r.hits.len(), 4);
+    assert!(result_message(&r).contains("More files matched than I can list"));
+    assert!(result_text(&r).contains("4 newest"), "{}", result_text(&r));
+
+    // Looked at too many entries.
+    let r = search_limited(&home, &all, 3, 100);
+    assert!(r.stopped_early);
+    assert!(result_message(&r).contains("stopped early"));
+    assert!(result_text(&r).contains("there may be more"));
+
+    // Nothing found, but it didn't look everywhere.
+    let none = FindArgs::from_json(&json!({"name": "nothing-like-this"})).unwrap();
+    let r = search_limited(&home, &none, 3, 100);
+    assert!(r.hits.is_empty() && r.stopped_early);
+    let text = result_text(&r);
+    assert_eq!(
+        text,
+        "I didn't find any files like that. I looked through a lot of files and stopped early, so there may be more."
+    );
+}

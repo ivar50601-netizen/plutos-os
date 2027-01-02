@@ -11,17 +11,23 @@ import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { registerUndoVerb, registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import type { OfficeTemplate } from "../../gen/apps/OfficeTemplate";
 import { type AppApi, startApp } from "@plutos/app";
-import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, splitChunks } from "../docs/upload";
-import { OnlyOfficeButton } from "../office/OnlyOffice";
+import { byteLength, CHOOSE_FIRST, MAX_BODY_BYTES, MAX_DRAFT_BYTES, splitChunks } from "../docs/upload";
+import { BarIcon, type BarItem, BarKey, BarLine, BarPick, EditorBar } from "../office/EditorBar";
+import { useOnlyOffice } from "../office/OnlyOffice";
 import { documentsChanged, done, failed, Loads, refused, startPap, UndoTokens, useSettle } from "@plutos/app/frame/pap";
 import { word } from "../office/words";
 import { Editor } from "./Editor";
 import { Present } from "./Present";
 import { Presenter } from "./Presenter";
 import "./slides.css";
-import { blankSlide, type Deck, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
+import { blankSlide, type Deck, type Layout, LAYOUT_LABEL, LAYOUTS, MAX_SLIDES, type Slide, THEME_LABEL, THEMES, type Theme, words } from "./types";
 
 const MAX_UNDO = 100;
+/** How often a changed deck is kept in the draft slot. */
+export const AUTOSAVE_MS = 5000;
+export const AUTOSAVE_OFF = "Autosave is off for this large deck.";
+/** A pause this long in the typing starts another step of undo. */
+const TYPING_MS = 700;
 const TOO_BIG = "This deck is too big to save. The limit is 5 MB of text, so remove some slides or split it into two decks.";
 /** The host's words for a picture whose deck was replaced. */
 const NOT_ITS_PICTURE = "Another deck is open here now, so the picture wasn't added.";
@@ -73,9 +79,11 @@ function loadBody(url: string): Promise<Deck> {
   });
 }
 
-/** Sends the deck `doc` names up in chunks and makes the closing call. */
-async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
-  const text = JSON.stringify(deck);
+const two = (n: number): string => String(n).padStart(2, "0");
+const clock = (d: Date): string => `${two(d.getHours())}:${two(d.getMinutes())}`;
+
+/** Sends `text`, the deck `doc` names, up in chunks and makes the closing call `finish` with the upload's number. */
+async function uploadText(doc: number, text: string, finish: (upload: number) => Promise<unknown>): Promise<unknown> {
   const total = byteLength(text);
   if (total > MAX_BODY_BYTES) throw new Error(TOO_BIG);
   const begun = (await appCall({ call: "slides_save_begin", args: { doc, total } })) as { upload: number };
@@ -83,7 +91,12 @@ async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
   for (let seq = 0; seq < chunks.length; seq++) {
     await appCall({ call: "slides_save_chunk", args: { doc, upload: begun.upload, seq, text: chunks[seq] ?? "" } });
   }
-  return (await appCall({ call: "slides_save_end", args: { doc, upload: begun.upload } })) as { name?: string };
+  return finish(begun.upload);
+}
+
+/** Sends the deck `doc` names up in chunks and saves it. */
+async function upload(doc: number, deck: Deck): Promise<{ name?: string }> {
+  return (await uploadText(doc, JSON.stringify(deck), (up) => appCall({ call: "slides_save_end", args: { doc, upload: up } }))) as { name?: string };
 }
 
 function Slides({ app }: { app: AppApi }) {
@@ -101,8 +114,14 @@ function Slides({ app }: { app: AppApi }) {
   const [showing, setShowing] = useState<Showing>(null);
   const [confirm, setConfirm] = useState<((c: Choice) => void) | null>(null);
   const [make, setMake] = useState<string | null>(null);
+  /** The words offering a deck an earlier run kept; null when nothing is on offer. */
+  const [recover, setRecover] = useState<string | null>(null);
+  const [autosaveOff, setAutosaveOff] = useState(false);
+  const [draftAt, setDraftAt] = useState<string | null>(null);
   const undo = useRef<Deck[]>([]);
   const redo = useRef<Deck[]>([]);
+  /** The text the last change typed in, and when: more of it is the same step. */
+  const typing = useRef<{ what: string; at: number } | null>(null);
   /** Slides added for the agent, kept for `slides.undo`. */
   const tokens = useRef(new UndoTokens<Slide>("slides")).current;
   /** The token of the deck shown, when it was opened by one (the agent's
@@ -116,7 +135,7 @@ function Slides({ app }: { app: AppApi }) {
   // `doc` names the deck shown, `held` the last one the host said it holds,
   // `opening` counts the decks being opened, and `leaving` is the deck the
   // person said not to save.
-  const cur = useRef({ doc: 0, held: 0, opening: 0, leaving: null as Deck | null, deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0 });
+  const cur = useRef({ doc: 0, held: 0, opening: 0, leaving: null as Deck | null, deck: null as Deck | null, index: 0, dirty: false, hasFile: false, showing: null as Showing, saving: false, shown: 0, changed: false, drafting: false });
   cur.current.deck = deck;
   cur.current.index = index;
   cur.current.dirty = dirty;
@@ -128,19 +147,31 @@ function Slides({ app }: { app: AppApi }) {
   const put = (d: Deck | null, unsaved: boolean) => {
     cur.current.deck = d;
     cur.current.dirty = unsaved;
+    // What is unsaved is kept in the draft slot at the next beat.
+    cur.current.changed = unsaved;
+    if (unsaved) setDraftAt(null);
     setDeck(d);
     setDirty(unsaved);
+  };
+
+  /** The deck isn't left after all: its unsaved changes are kept again. */
+  const stay = () => {
+    cur.current.leaving = null;
+    if (cur.current.dirty) cur.current.changed = true;
   };
 
   useEffect(() => {
     app.setTitle(`${name}${dirty ? " (not saved)" : ""} - Slides`);
   }, [name, dirty]);
 
-  const change = useCallback((next: Deck, select?: number) => {
+  const change = useCallback((next: Deck, select?: number, what?: string): boolean => {
     // Another deck is taking this one's place: a change would go with it.
-    if (cur.current.opening > 0) return;
+    if (cur.current.opening > 0) return false;
     const before = cur.current.deck;
-    if (before) {
+    const at = Date.now();
+    const more = what !== undefined && typing.current?.what === what && at - typing.current.at < TYPING_MS;
+    typing.current = what === undefined ? null : { what, at };
+    if (before && !more) {
       undo.current.push(before);
       if (undo.current.length > MAX_UNDO) undo.current.shift();
     }
@@ -148,6 +179,7 @@ function Slides({ app }: { app: AppApi }) {
     put(next, true);
     if (select !== undefined) setIndex(select);
     else setIndex((i) => Math.min(i, next.slides.length - 1));
+    return true;
   }, []);
 
   const stepHistory = (from: Deck[], to: Deck[]) => {
@@ -156,9 +188,13 @@ function Slides({ app }: { app: AppApi }) {
     const now = cur.current.deck;
     if (!d || !now) return;
     to.push(now);
+    typing.current = null;
     put(d, true);
-    setIndex((i) => Math.min(i, d.slides.length - 1));
+    // The slide it changed is the one shown.
+    const at = d.slides.findIndex((s, i) => s !== now.slides[i]);
+    setIndex((i) => Math.min(at < 0 ? i : at, d.slides.length - 1));
   };
+  const history = (again: boolean) => (again ? stepHistory(redo.current, undo.current) : stepHistory(undo.current, redo.current));
 
   /** The files being opened here; the agent's verbs wait for them. */
   const loads = useRef(new Loads(() => cur.current.shown)).current;
@@ -174,7 +210,7 @@ function Slides({ app }: { app: AppApi }) {
       return await open();
     } finally {
       setOpening(--cur.current.opening > 0);
-      cur.current.leaving = null;
+      stay();
     }
   };
 
@@ -198,6 +234,7 @@ function Slides({ app }: { app: AppApi }) {
     if (doc < cur.current.held) return false;
     undo.current = [];
     redo.current = [];
+    typing.current = null;
     tokens.clear();
     cur.current.shown++;
     cur.current.doc = body ? doc : 0;
@@ -214,6 +251,8 @@ function Slides({ app }: { app: AppApi }) {
     setIndex(0);
     setName(r.name ?? "Untitled");
     setHasFile(!!r.saved);
+    setAutosaveOff(false);
+    setDraftAt(null);
     setNotice(null);
     return true;
   };
@@ -243,6 +282,7 @@ function Slides({ app }: { app: AppApi }) {
       // Changed while the save ran: still unsaved.
       if (cur.current.deck === sent) {
         cur.current.dirty = false;
+        cur.current.changed = false;
         setDirty(false);
       }
       setNotice({ text: "Saved.", bad: false });
@@ -262,6 +302,18 @@ function Slides({ app }: { app: AppApi }) {
     }
   };
 
+  // The question takes the keyboard when it appears, and gives it back after.
+  const questionRef = useRef<HTMLDivElement | null>(null);
+  const asking = confirm !== null;
+  useEffect(() => {
+    if (!asking) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    questionRef.current?.querySelector<HTMLElement>("button")?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  }, [asking]);
+
   /** Before anything that would replace the deck: keep, drop or cancel (not
    * asked again about a deck that wasn't changed since). */
   const guard = (): Promise<boolean> => {
@@ -272,6 +324,13 @@ function Slides({ app }: { app: AppApi }) {
         if (c === "cancel") resolve(false);
         else if (c === "discard") {
           cur.current.leaving = cur.current.deck;
+          // Not kept: the person said these changes can go.
+          cur.current.changed = false;
+          try {
+            await appCall({ call: "slides_draft_clear", args: { doc: cur.current.doc } });
+          } catch (e) {
+            report("slides_draft_clear", e);
+          }
           resolve(true);
         }
         // Changed again while it was saved: asked again.
@@ -307,7 +366,7 @@ function Slides({ app }: { app: AppApi }) {
     } catch (e) {
       setNotice({ text: words(e), bad: true });
     } finally {
-      cur.current.leaving = null;
+      stay();
     }
   };
 
@@ -388,7 +447,7 @@ function Slides({ app }: { app: AppApi }) {
 
   // ---- the agent's verbs (PAP) -----------------------------------------------
 
-  /** `slides.add_slide`: a blank slide after the one shown, as Add slide. */
+  /** `slides.add_slide`: a blank slide after the one shown, as New slide. */
   const addSlide = (): VerbResult => {
     const d = cur.current.deck;
     if (!d) return refused("The deck isn't open yet.");
@@ -520,50 +579,155 @@ function Slides({ app }: { app: AppApi }) {
   useEffect(() => {
     void (async () => {
       try {
-        const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
-        const token = launch?.open?.[0];
-        if (token) await openToken(token);
-        else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
+        // A page that started again after its web process died or the app was
+        // hidden: this window's own unsaved deck is still kept, so put it back
+        // instead of starting over (which would throw it away).
+        let back = false;
+        let said: string | null = null;
+        try {
+          const own = ((await appCall({ call: "slides_recover_find" })) as { own?: boolean } | null)?.own === true;
+          if (own) back = await openKept();
+        } catch (e) {
+          report("slides_resume", e);
+          said = words(e);
+        }
+        if (!back) {
+          const launch = app.launch as { open?: string[]; template?: OfficeTemplate | null } | null;
+          const token = launch?.open?.[0];
+          if (token) await openToken(token);
+          else if (launch?.template) await load({ call: "slides_new_from_template", args: { template: launch.template } });
           else await load({ call: "slides_new" });
+          // The deck that couldn't be put back is kept aside by the host; the person is told.
+          if (said) setNotice({ text: said, bad: true });
+        }
       } catch (e) {
         setNotice({ text: words(e), bad: true });
+      }
+      try {
+        const r = (await appCall({ call: "slides_recover_find" })) as { found?: boolean; message?: string } | null;
+        if (r?.found) setRecover(r.message ?? "I kept your unsaved deck.");
+      } catch (e) {
+        report("slides_recover_find", e);
       }
     })();
   }, []);
 
-  // Ctrl+S, Ctrl+Z, Ctrl+Shift+Z in the editor (not while a show is up).
+  // ---- autosave: a changed deck goes to the draft slot, never to its file ------------
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const c = cur.current;
+      if (!c.deck || !c.changed || c.drafting || c.saving || c.opening > 0) return;
+      const text = JSON.stringify(c.deck);
+      if (byteLength(text) > MAX_DRAFT_BYTES) {
+        setAutosaveOff(true);
+        return;
+      }
+      setAutosaveOff(false);
+      c.changed = false;
+      c.drafting = true;
+      const { doc } = c;
+      uploadText(doc, text, (up) => appCall({ call: "slides_draft_end", args: { doc, upload: up } }))
+        .then(() => {
+          if (c.doc === doc) setDraftAt(clock(new Date()));
+        })
+        .catch((e: unknown) => {
+          report("slides_draft_end", e);
+          // Another deck is shown by now: nothing in it was changed.
+          if (c.doc !== doc) return;
+          c.changed = true;
+          if (words(e) === AUTOSAVE_OFF) setAutosaveOff(true);
+        })
+        .finally(() => {
+          c.drafting = false;
+        });
+    }, AUTOSAVE_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  /** Opens the kept deck: this window's own (a page that started again), or the one an earlier run
+   * kept. It is a deck that still has to be saved, and is kept again from now on. */
+  const openKept = async (): Promise<boolean> => {
+    let lost = 0;
+    const shown = await loads.run(() =>
+      locked(async () => {
+        const r = (await appCall({ call: "slides_recover_take" })) as OpenReply & { pictures_lost?: number };
+        lost = r.pictures_lost ?? 0;
+        return show(r);
+      }),
+    );
+    if (shown) {
+      setFileToken(null);
+      put(cur.current.deck, true);
+      if (lost) setNotice({ text: "Some pictures couldn't be kept; a slide that had one shows none.", bad: false });
+    }
+    return shown;
+  };
+
+  /** Opens the deck an earlier run kept, as a new deck that is still unsaved. */
+  const takeRecovered = async () => {
+    if (!(await guard())) return;
+    try {
+      if (await openKept()) setRecover(null);
+    } catch (e) {
+      setNotice({ text: words(e), bad: true });
+    }
+  };
+
+  const dropRecovered = async () => {
+    try {
+      await appCall({ call: "slides_recover_drop" });
+    } catch (e) {
+      report("slides_recover_drop", e);
+    }
+    setRecover(null);
+  };
+
+  // Ctrl+S, Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y in the editor (not while a show is
+  // up, nor in the middle of a word an input method is making). They are the
+  // deck's everywhere, the texts and the notes too, so steps come in order.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (cur.current.showing || !(e.ctrlKey || e.metaKey)) return;
+      if (cur.current.showing || e.isComposing || !(e.ctrlKey || e.metaKey)) return;
       const k = e.key.toLowerCase();
-      const inField = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
       if (k === "s") {
         e.preventDefault();
         void save();
-      } else if (k === "z" && !inField) {
+      } else if (k === "z" || k === "y") {
         e.preventDefault();
-        if (e.shiftKey) stepHistory(redo.current, undo.current);
-        else stepHistory(undo.current, redo.current);
+        history(k === "y" || e.shiftKey);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const onlyOffice = useOnlyOffice({
+    run: (step) => appCall({ call: "slides_edit_in_only_office", args: { step } }),
+    beforeOpen: async () => {
+      // The copy is made from the saved file, so save first.
+      if (!cur.current.hasFile || cur.current.dirty) return save();
+      return true;
+    },
+    disabled: busy || !deck,
+    onNotice: (text, bad) => setNotice({ text, bad }),
+    words,
+  });
+
   // Nothing to show yet, or what was opened couldn't be.
   if (!deck && !notice) return <div class="slides" aria-busy="true" />;
+  const files: BarItem[] = [
+    { label: "New", run: () => void newDeck() },
+    { label: "Open", run: () => void openDeck() },
+  ];
+  const exports: BarItem[] = [
+    { label: word("exportPowerPoint"), papKey: "export", run: () => void doExport("pptx") },
+    { label: word("exportPdf"), papKey: "export.pdf", run: () => void doExport("pdf") },
+  ];
   if (!deck) {
     return (
       <div class="slides">
-        <div class="slides-toolbar" role="toolbar" aria-label="Deck">
-          <span class="name">{name}</span>
-          <button type="button" class="slides-key" onClick={() => void newDeck()}>
-            New
-          </button>
-          <button type="button" class="slides-key" onClick={() => void openDeck()}>
-            Open
-          </button>
-        </div>
+        <EditorBar label="Deck" name={name} exports={exports} more={files} onSave={() => undefined} off onLeave={() => undefined} />
         <div class="notice" role="alert" data-bad="true">
           {notice?.text} Open a deck, or make a new one.
         </div>
@@ -579,73 +743,78 @@ function Slides({ app }: { app: AppApi }) {
     );
   }
 
+  const slide = deck.slides[index];
+  const editSlide = (patch: Partial<Slide>) => change({ ...deck, slides: deck.slides.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
+  const status = opening ? "Opening…" : dirty ? "Not saved yet" : hasFile ? "Saved" : "New deck";
+
   return (
     <div class="slides">
-      <div class="slides-toolbar" role="toolbar" aria-label="Deck">
-        <span class="name">
-          {opening ? "Opening…" : `${name}${dirty ? " (not saved)" : ""}`}
-        </span>
-        <button type="button" class="slides-key" onClick={() => void newDeck()}>
-          New
-        </button>
-        <button type="button" class="slides-key" onClick={() => void openDeck()}>
-          Open
-        </button>
-        <button type="button" class="slides-go" data-pap-key="save" onClick={() => void save()} disabled={busy}>
-          {word("save")}
-        </button>
-        <label>
-          <span class="visually-hidden">Theme</span>
-          <select
-            aria-label="Theme"
-            value={deck.theme}
-            disabled={opening}
-            onChange={(e) => change({ ...deck, theme: e.currentTarget.value as Theme })}
-          >
-            {THEMES.map((t) => (
-              <option key={t} value={t}>
-                {THEME_LABEL[t]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" class="slides-key" onClick={() => void fromDocument()} disabled={make !== null}>
-          From a document
-        </button>
-        <button type="button" class="slides-key" data-pap-key="export" onClick={() => void doExport("pptx")} disabled={busy}>
-          {word("exportPowerPoint")}
-        </button>
-        <button type="button" class="slides-key" data-pap-key="export.pdf" onClick={() => void doExport("pdf")} disabled={busy}>
-          {word("exportPdf")}
-        </button>
-        <OnlyOfficeButton
-          run={(step) => appCall({ call: "slides_edit_in_only_office", args: { step } })}
-          beforeOpen={async () => {
-            // The copy is made from the saved file, so save first.
-            if (!cur.current.hasFile || cur.current.dirty) {
-              if (!(await save())) return false;
-            }
-            return true;
-          }}
-          buttonClass="slides-key"
-          disabled={busy}
-          onNotice={(text, bad) => setNotice({ text, bad })}
-          words={words}
+      <EditorBar
+        label="Deck"
+        name={name}
+        exports={exports}
+        more={[
+          ...files,
+          ...(make === null ? [{ label: "From a document", run: () => void fromDocument() }] : []),
+          ...onlyOffice.items,
+          { label: "Present from here", separatorBefore: true, run: () => void present(index) },
+        ]}
+        onSave={() => void save()}
+        off={busy}
+        onLeave={() => document.querySelector<HTMLElement>(".slide-edit [data-place]")?.focus()}
+      >
+        <BarKey label={word("undo")} papKey="undo" off={opening || undo.current.length === 0} onPress={() => history(false)}>
+          <BarIcon name="undo" />
+        </BarKey>
+        <BarKey label={word("redo")} papKey="redo" off={opening || redo.current.length === 0} onPress={() => history(true)}>
+          <BarIcon name="redo" />
+        </BarKey>
+        <BarLine />
+        {/* Only this layout has a place for a picture. */}
+        {slide?.layout === "Picture" && (
+          <BarKey label={slide.image ? "Change picture" : "Add a picture"} off={opening} onPress={() => void addPicture()}>
+            <BarIcon name="picture" />
+          </BarKey>
+        )}
+        <BarPick
+          label="Layout"
+          value={slide?.layout ?? "Title"}
+          options={LAYOUTS.map((l) => ({ value: l, label: LAYOUT_LABEL[l] }))}
+          disabled={opening || !slide}
+          onPick={(v) => editSlide({ layout: v as Layout })}
         />
-        <button type="button" class="slides-key" onClick={() => void present(index)}>
-          Present from here
-        </button>
-        <button type="button" class="slides-key" onClick={() => void present(0)}>
+        <BarPick
+          label="Theme"
+          value={deck.theme}
+          options={THEMES.map((t) => ({ value: t, label: THEME_LABEL[t] }))}
+          disabled={opening}
+          onPick={(v) => change({ ...deck, theme: v as Theme })}
+        />
+        <BarLine />
+        <BarKey label="Present" words onPress={() => void present(0)}>
+          <BarIcon name="play" />
           Present
-        </button>
-      </div>
+        </BarKey>
+      </EditorBar>
+      {onlyOffice.question}
+      {recover && (
+        <div class="notice" role="status">
+          {recover}
+          <button type="button" class="slides-go" onClick={() => void takeRecovered()}>
+            Open it
+          </button>
+          <button type="button" class="slides-key" onClick={() => void dropRecovered()}>
+            Throw it away
+          </button>
+        </div>
+      )}
       {make && (
         <div class="notice" role="status">
           {make}
         </div>
       )}
-      {notice && (
-        <div class="notice" role="status" data-bad={notice.bad ? "true" : "false"}>
+      {notice?.bad && (
+        <div class="notice" role="alert" data-bad="true">
           {notice.text}
           <button type="button" class="slides-key" onClick={() => setNotice(null)}>
             OK
@@ -653,7 +822,19 @@ function Slides({ app }: { app: AppApi }) {
         </div>
       )}
       {confirm && (
-        <div class="notice" role="alertdialog" aria-label="Unsaved changes">
+        <div
+          class="notice"
+          role="alertdialog"
+          aria-label="Unsaved changes"
+          ref={questionRef}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              confirm("cancel");
+            }
+          }}
+        >
           This deck has changes that aren't saved.
           <button type="button" class="slides-go" onClick={() => confirm("save")}>
             Save
@@ -667,7 +848,15 @@ function Slides({ app }: { app: AppApi }) {
         </div>
       )}
       <div class="editor-holder" inert={opening}>
-        <Editor deck={deck} index={index} change={change} select={setIndex} addPicture={() => void addPicture()} />
+        <Editor deck={deck} index={index} now={() => cur.current.deck} change={change} history={history} select={setIndex} />
+      </div>
+      <div class="edfoot">
+        <div class="edfoot-status" role="status" aria-live="polite">
+          <span class="state">{status}</span>
+          {draftAt && dirty && <span>Autosaved at {draftAt}</span>}
+          {autosaveOff && <span class="autosave-off">{AUTOSAVE_OFF}</span>}
+          {notice && !notice.bad && <span>{notice.text}</span>}
+        </div>
       </div>
     </div>
   );

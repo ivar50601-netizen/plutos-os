@@ -1,6 +1,6 @@
 # Shopping list
 
-A small GTK 4 app that a person and an assistant can both use.
+A small GTK 4 app that a person and an assistant can both use. The [Qt version](../shopping-list-qt/) does the same with PySide6.
 
 ## Run it
 

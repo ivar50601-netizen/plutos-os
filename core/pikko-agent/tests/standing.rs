@@ -62,6 +62,26 @@ impl Clock for TestClock {
     }
 }
 
+/// Europe/London in 2026: summer time starts at 01:00 UTC on 29 March.
+struct LondonClock(AtomicI64);
+
+const LONDON_SPRING_FORWARD: i64 = 1_774_746_000;
+/// Summer time ends at 01:00 UTC on 25 October 2026.
+const LONDON_FALL_BACK: i64 = 1_792_890_000;
+
+impl Clock for LondonClock {
+    fn now_unix(&self) -> i64 {
+        self.0.load(SeqCst)
+    }
+    fn utc_offset(&self, unix: i64) -> i64 {
+        if (LONDON_SPRING_FORWARD..LONDON_FALL_BACK).contains(&unix) {
+            3600
+        } else {
+            0
+        }
+    }
+}
+
 const IST: i64 = 5 * 3600 + 1800;
 
 fn spec(name: &str, schedule: JobSchedule) -> JobSpec {
@@ -94,7 +114,9 @@ fn jobs_of(r: Response) -> Vec<JobView> {
 fn times_are_read_strictly() {
     assert_eq!(parse_at("08:00"), Some(8 * 3600));
     assert_eq!(parse_at("23:59"), Some(23 * 3600 + 59 * 60));
-    for bad in ["8:00", "24:00", "08:60", "0800", "", "08:00:00", "ab:cd"] {
+    for bad in [
+        "8:00", "24:00", "08:60", "0800", "", "08:00:00", "ab:cd", "+8:+5", "+1:00", "08:+5",
+    ] {
         assert_eq!(parse_at(bad), None, "{bad}");
     }
 }
@@ -153,6 +175,77 @@ fn weekly_names_the_right_day() {
     assert_eq!(
         next_occurrence(&mon, sunday_noon, IST),
         Some(at(2026, 12, 14, 9, 30, IST))
+    );
+}
+
+#[test]
+fn next_run_uses_the_offset_of_the_day_it_runs() {
+    // The clocks go forward on Sunday 29 March 2026 (London).
+    assert_eq!(at(2026, 3, 29, 1, 0, 0), LONDON_SPRING_FORWARD);
+    // Saturday evening: a daily 08:00 job runs next at 08:00 summer time,
+    // which is 07:00 UTC, not 08:00 UTC.
+    let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(at(
+        2026, 3, 28, 20, 0, 0,
+    )))));
+    let daily_job = jobs_of(m.create(spec("Daily", daily("08:00"))))
+        .into_iter()
+        .find(|j| j.spec.name == "Daily")
+        .unwrap();
+    assert_eq!(
+        daily_job.next_run_unix,
+        Some(at(2026, 3, 29, 8, 0, 3600) as u64)
+    );
+    // Wednesday: a weekly Monday 09:30 job runs next on the 30th, in summer time.
+    let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(at(
+        2026, 3, 25, 12, 0, 0,
+    )))));
+    let weekly = JobSchedule::Weekly {
+        day: Weekday::Mon,
+        at: "09:30".into(),
+    };
+    let weekly_job = jobs_of(m.create(spec("Weekly", weekly)))
+        .into_iter()
+        .find(|j| j.spec.name == "Weekly")
+        .unwrap();
+    assert_eq!(
+        weekly_job.next_run_unix,
+        Some(at(2026, 3, 30, 9, 30, 3600) as u64)
+    );
+}
+
+#[test]
+fn next_run_across_the_two_changes_of_the_year() {
+    assert_eq!(at(2026, 10, 25, 1, 0, 0), LONDON_FALL_BACK);
+    let show = |now: i64, sched: JobSchedule| {
+        let m = JobManager::with_clock(Arc::new(LondonClock(AtomicI64::new(now))));
+        jobs_of(m.create(spec("J", sched)))
+            .into_iter()
+            .find(|j| j.spec.name == "J")
+            .unwrap()
+            .next_run_unix
+    };
+    // Clocks go forward: 01:30 doesn't exist that night, and the time shown
+    // is not pulled an hour early (before the change, in winter time).
+    let shown = show(at(2026, 3, 28, 20, 0, 0), daily("01:30")).unwrap() as i64;
+    assert!(shown >= LONDON_SPRING_FORWARD, "{shown}");
+    // Clocks go back: 08:00 on the day after is 08:00 winter time.
+    assert_eq!(
+        show(at(2026, 10, 24, 20, 0, 3600), daily("08:00")),
+        Some(at(2026, 10, 25, 8, 0, 0) as u64)
+    );
+    // Weekly across the fall back, viewed in summer time.
+    let weekly = JobSchedule::Weekly {
+        day: Weekday::Mon,
+        at: "09:30".into(),
+    };
+    assert_eq!(
+        show(at(2026, 10, 21, 12, 0, 3600), weekly),
+        Some(at(2026, 10, 26, 9, 30, 0) as u64)
+    );
+    // A time that exists on both sides of the clock is unchanged.
+    assert_eq!(
+        show(at(2026, 3, 28, 20, 0, 0), daily("12:00")),
+        Some(at(2026, 3, 29, 12, 0, 3600) as u64)
     );
 }
 
@@ -282,6 +375,64 @@ fn a_damaged_file_is_moved_aside_not_trusted() {
         std::fs::read_to_string(dir.path().join("jobs.json.bad")).unwrap(),
         "{ not json"
     );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_kept_aside_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    // Not valid text: reading it as text fails before any JSON is parsed.
+    let bytes = b"{\"v\":1,\"jobs\":[\"\xff\"]}".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let m = JobManager::open(
+        path.clone(),
+        TestClock::new(at(2026, 12, 13, 9, 0, IST), IST),
+    );
+    assert_eq!(jobs_of(m.list_response()).len(), 1, "only the brief");
+    assert_eq!(
+        std::fs::read(dir.path().join("jobs.json.bad")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn a_second_damaged_file_does_not_replace_the_first_kept_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    let clock = || TestClock::new(at(2026, 12, 13, 9, 0, IST), IST);
+    std::fs::write(&path, "{ first").unwrap();
+    drop(JobManager::open(path.clone(), clock()));
+    std::fs::write(&path, "{ second").unwrap();
+    drop(JobManager::open(path.clone(), clock()));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("jobs.json.bad")).unwrap(),
+        "{ first"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("jobs.json.bad.1")).unwrap(),
+        "{ second"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_moved_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    // Every name for a kept copy is taken.
+    std::fs::write(dir.path().join("jobs.json.bad"), "x").unwrap();
+    for n in 1..=100 {
+        std::fs::write(dir.path().join(format!("jobs.json.bad.{n}")), "x").unwrap();
+    }
+    for damaged in ["{ not json".as_bytes(), b"{\"v\":1,\"jobs\":[\"\xff\"]}"] {
+        std::fs::write(&path, damaged).unwrap();
+        let m = JobManager::open(
+            path.clone(),
+            TestClock::new(at(2026, 12, 13, 9, 0, IST), IST),
+        );
+        // Changing something makes it save.
+        m.create(spec("Tidy", daily("20:00")));
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
 }
 
 // ------------------------------------------------------------ when they run

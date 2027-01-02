@@ -4,5 +4,22 @@ pikko-system
 Plutos OS system programs: snapshot updates with automatic fallback, the recovery
 menu, the boot report, the first-boot import and pikko-bootctl.
 
-There are no maintainer scripts, and installing the package changes nothing
-about the running desktop.
+There are no maintainer scripts. Installing the package already changes this
+computer, before you switch to Plutos:
+
+  - A watchdog restarts the computer if it stops responding for a minute
+    (/usr/lib/systemd/system.conf.d/pikko-watchdog.conf, with the kernel's
+    software watchdog from /usr/lib/modules-load.d/pikko-softdog.conf for
+    computers without one of their own).
+  - The Unbounded font is added.
+  - With the pikko package installed too (its
+    /etc/apt/apt.conf.d/52pikko-auto-updates is what pikko-snapup.timer waits
+    for), a Plutos update check runs every hour from 1 to 5 AM, when the
+    computer is plugged in and not in use. On a computer not installed from the
+    Plutos image it stops with an error in the system log; the only thing it
+    leaves is an empty lock file in /var/lib/pikko/snapup.
+  - In emergency and rescue mode, a Plutos step runs before the shell opens; on
+    a computer not installed from the Plutos image it only tries to make /boot
+    writable, then the shell opens as usual.
+
+Its other parts do nothing on a computer not installed from the Plutos image.

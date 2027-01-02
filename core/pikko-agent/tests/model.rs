@@ -127,7 +127,47 @@ async fn cloud_down_falls_back_to_local() {
     let (reply, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert!(matches!(reply, Reply::Text(t) if t == "local"));
     assert_eq!(used, Used::Local);
-    assert!(notice.unwrap().contains("couldn't reach"));
+    // A 503 is the service's own problem, and the notice says so.
+    assert!(notice.unwrap().contains("service has a problem"));
+}
+
+#[tokio::test]
+async fn an_unreachable_cloud_says_it_couldnt_be_reached() {
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    // A cloud that was there and is gone: the connection is refused.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let gone = format!("http://127.0.0.1:{port}/v1");
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&local), "local-model")),
+        gone,
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::new(5.0)),
+    );
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.unwrap().contains("couldn't reach the cloud"));
+}
+
+#[tokio::test]
+async fn a_busy_or_unpaid_cloud_says_so_when_this_device_answers() {
+    for (code, said) in [(429, "busy"), (402, "run out of credit")] {
+        let local =
+            server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+        let cloud = server_with(ResponseTemplate::new(code)).await;
+        let c = chooser(&local, &cloud, Some("k"), 5.0);
+        let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+        assert_eq!(used, Used::Local);
+        let notice = notice.unwrap();
+        assert!(notice.contains(said), "{code}: {notice}");
+        assert!(!notice.contains(&code.to_string()), "{notice}");
+    }
 }
 
 #[tokio::test]
@@ -148,6 +188,83 @@ async fn cap_reached_falls_back_to_local() {
     let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert_eq!(used, Used::Local);
     assert!(notice.unwrap().contains("monthly limit"));
+}
+
+#[tokio::test]
+async fn a_cloud_problem_with_no_device_model_is_reported_as_the_cloud_problem() {
+    // Nothing runs on this device, and the cloud says it is busy.
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(429)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(429)), "{err}");
+    // Out of credit the same way, and the monthly limit.
+    let cloud = server_with(ResponseTemplate::new(402)).await;
+    let c = chooser(&down, &cloud, Some("k"), 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::Status(402)), "{err}");
+    let c = chooser(&down, &cloud, Some("k"), 0.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::CapReached), "{err}");
+    // With no key and nothing on this device, a model really is missing.
+    let c = chooser(&down, &cloud, None, 5.0);
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::LocalUnavailable), "{err}");
+    // And a device that answers still wins over the cloud's problem.
+    let local = server_with(ResponseTemplate::new(200).set_body_json(text_reply("local"))).await;
+    let c = chooser(&local, &cloud, Some("k"), 5.0);
+    let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
+    assert_eq!(used, Used::Local);
+    assert!(notice.is_some());
+}
+
+/// A keyring that never answers (its unlock prompt is still up).
+struct StuckKeyring;
+
+impl SecretStore for StuckKeyring {
+    fn get(&self, _: &str) -> Option<String> {
+        std::thread::sleep(Duration::from_millis(400));
+        None
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), pikko_agent::secrets::SecretError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_locked_keyring_or_a_damaged_spend_record_with_no_device_model_says_so() {
+    let down = server_with(ResponseTemplate::new(500)).await;
+    let cloud = server_with(ResponseTemplate::new(200).set_body_json(text_reply("cloud"))).await;
+    // The keyring doesn't answer.
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(StuckKeyring),
+        Arc::new(SpendTracker::new(5.0)),
+    )
+    .with_secret_timeout(Duration::from_millis(50));
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::KeyringLocked), "{err}");
+    assert!(err.to_string().contains("keyring"), "{err}");
+    // The spending record can't be read.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "{ not json").unwrap();
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(url(&down), "local-model")),
+        url(&cloud),
+        "cloud-model".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::with_file(5.0, file)),
+    );
+    let err = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap_err();
+    assert!(matches!(err, ModelError::SpendRecordUnreadable), "{err}");
+    assert!(err.to_string().contains("spending record"), "{err}");
+    // Neither reads as "no model is set up".
+    assert!(!err.to_string().contains("none is set up"));
 }
 
 #[tokio::test]
@@ -264,12 +381,105 @@ async fn a_corrupt_spend_file_pauses_the_cloud_instead_of_resetting() {
     );
     let (_, used, notice) = c.chat_routed(Route::Cloud, &msgs(), &[]).await.unwrap();
     assert_eq!(used, Used::Local);
-    assert!(notice.unwrap().contains("spending record"));
-    // The bad file was not silently overwritten.
+    let notice = notice.unwrap();
+    assert!(notice.contains("spending record"), "{notice}");
+    assert!(notice.contains("until next month"), "{notice}");
+    assert!(!notice.contains("monthly limit"), "{notice}");
+    // The damaged file was kept, not lost or overwritten.
     assert_eq!(
-        std::fs::read_to_string(&file).unwrap(),
+        std::fs::read_to_string(dir.path().join("spend.json.bad")).unwrap(),
         "{ this is not json"
     );
+}
+
+#[test]
+fn a_damaged_record_holds_this_month_and_the_cap_comes_back_next_month() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "").unwrap();
+    let spend = SpendTracker::with_file(5.0, file.clone());
+    assert!(spend.is_corrupt());
+    assert_eq!(spend.remaining(), 0.0);
+    assert!(spend.snapshot().0 <= 5.0, "{:?}", spend.snapshot());
+    // The pause is saved: a restart does not forget it, or keep another copy.
+    let again = SpendTracker::with_file(5.0, file.clone());
+    assert!(again.is_corrupt());
+    assert_eq!(again.remaining(), 0.0);
+    assert!(!dir.path().join("spend.json.bad.1").exists());
+    // Next month it lifts by itself.
+    let later = SystemTime::now() + Duration::from_secs(40 * 86_400);
+    assert_eq!(again.remaining_at(later), 5.0);
+    // The file is never left half-written.
+    again.record_at(1.0, later);
+    let left_over = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension() == Some("tmp".as_ref()))
+        .count();
+    assert_eq!(left_over, 0);
+    assert_eq!(again.remaining_at(later), 4.0);
+}
+
+#[test]
+fn a_damaged_record_stays_where_it_is_when_the_pause_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    // The name leaves room for the kept copy's ".bad" but not for the longer
+    // name of the temporary file, so the copy is made and the save then fails
+    // (as on a full disk).
+    let file = dir.path().join("s".repeat(250));
+    std::fs::write(&file, "{ broken").unwrap();
+    let first = SpendTracker::with_file(5.0, file.clone());
+    assert_eq!(first.remaining(), 0.0);
+    // The damaged file is still there, so a restart is paused too, not counting from zero.
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    // Its copy is not left to pile up.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let second = SpendTracker::with_file(5.0, file.clone());
+    assert_eq!(second.remaining(), 0.0);
+    assert!(second.is_corrupt());
+}
+
+#[tokio::test]
+async fn screen_reading_in_the_cloud_says_the_record_is_unreadable_not_that_the_limit_is_reached() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "").unwrap();
+    let models = dir.path().join("models.toml");
+    std::fs::write(&models, "cloud_vision_model = \"test/cloud\"\n").unwrap();
+    let store = MemoryStore::default();
+    store.set(OPENROUTER_KEY, "k").unwrap();
+    let c = ModelChooser::new(
+        Arc::new(OpenAiCompatClient::local(
+            "http://127.0.0.1:1/v1".into(),
+            "m",
+        )),
+        "http://127.0.0.1:1/v1".into(),
+        "m".into(),
+        Arc::new(store),
+        Arc::new(SpendTracker::with_file(5.0, file)),
+    )
+    .with_models_file(models);
+    let err = c
+        .vision_handle()
+        .route(false)
+        .await
+        .err()
+        .expect("an error");
+    assert!(err.0.contains("spending record"), "{}", err.0);
+    assert!(err.0.contains("until next month"), "{}", err.0);
+    assert!(!err.0.contains("limit"), "{}", err.0);
+}
+
+#[test]
+fn a_second_damaged_record_never_overwrites_the_first_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("spend.json");
+    std::fs::write(&file, "first").unwrap();
+    let _ = SpendTracker::with_file(5.0, file.clone());
+    std::fs::write(&file, "second").unwrap();
+    let _ = SpendTracker::with_file(5.0, file.clone());
+    let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+    assert_eq!(read("spend.json.bad"), "first");
+    assert_eq!(read("spend.json.bad.1"), "second");
 }
 
 struct SleepyStore(Duration);
@@ -778,4 +988,35 @@ async fn a_reply_without_usage_leaves_none() {
     let client = OpenAiCompatClient::local(url(&s), "m");
     client.chat(&msgs(), &[]).await.unwrap();
     assert_eq!(client.last_usage(), None);
+}
+
+#[test]
+fn cloud_refusals_are_explained_in_plain_words() {
+    for (code, must_say) in [
+        (401, "key"),
+        (403, "key"),
+        (402, "credit"),
+        (429, "busy"),
+        (500, "problem"),
+        (502, "problem"),
+        (503, "problem"),
+        (418, "turned my request down"),
+    ] {
+        let text = ModelError::Status(code).to_string();
+        assert!(text.contains(must_say), "{code}: {text}");
+        assert!(
+            !text.contains(&code.to_string()),
+            "{code} stays out of the words: {text}"
+        );
+        assert!(!text.contains("code"), "{code}: {text}");
+    }
+}
+
+#[test]
+fn no_model_set_up_says_a_model_is_needed_and_how_to_add_one() {
+    let text = ModelError::LocalUnavailable.to_string();
+    assert!(text.contains("AI model"), "{text}");
+    assert!(text.contains("Ollama"), "{text}");
+    assert!(text.contains("cloud key"), "{text}");
+    assert!(!text.contains("Is it running?"), "{text}");
 }

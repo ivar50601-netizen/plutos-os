@@ -1,5 +1,5 @@
 [Unit]
-Description=Tell the person if the computer lost power or last night's update did not finish
+Description=Tell the person if the computer lost power, last night's update did not finish, or an update waits for a restart
 # Image only: Task 27 creates this marker, so on a converted machine the unit does nothing.
 ConditionPathExists=/var/lib/pikko/snapup/enabled
 PartOf=pikko-session.target

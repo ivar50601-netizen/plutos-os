@@ -176,6 +176,10 @@ pub fn on_wayland(idled: bool) {
             i.retry_gen += 1;
             i.sync_inhibited();
             i.feed(IdleInput::Resumed);
+            // A timeout that changed while the screens were off.
+            if !i.off {
+                i.register();
+            }
         });
     }
 }
@@ -194,6 +198,8 @@ pub fn resumed() {
         (i.send)(WlCommand::ScreenPower(true));
         i.sync_inhibited();
         i.feed(IdleInput::Resumed);
+        // Registered again if the timeout changed while the screens were off.
+        i.register();
     });
 }
 
@@ -386,7 +392,13 @@ impl Idle {
     fn set_on_battery(&mut self, on: bool) {
         self.on_battery = on;
         self.feed(IdleInput::OnBattery(on));
-        self.register();
+        // While the screens are off, the compositor's notification is what
+        // reports the key that brings them back: a new one starts out
+        // active, so it never would, and the screens would stay dark. The
+        // new timeout is registered once input is back ([`on_wayland`]).
+        if !self.off {
+            self.register();
+        }
     }
 
     /// The policy changed: a new machine with what is known now.

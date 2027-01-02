@@ -1,0 +1,336 @@
+/* Podcasts, a white window (startApp's look "light"): a narrow list on the
+   left, the chosen thing on the right, a slim player along the bottom while
+   something plays. Thin lines, one blue button per line. Type in rem, so the
+   text scale applies. */
+
+.podcasts {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  grid-template-rows: 1fr auto;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.side {
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 12px;
+  border-right: 1px solid var(--hairline);
+}
+
+.search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--page);
+}
+
+.places {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.places button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.places button:hover {
+  background: var(--soft-fill);
+}
+
+.places button[aria-current="page"] {
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold, 600);
+}
+
+.places span[dir] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count {
+  color: var(--brand);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-title {
+  margin: 12px 10px 0;
+  font-size: var(--fs-caption);
+  color: var(--quiet);
+  font-weight: var(--fw-medium, 500);
+}
+
+.side-do {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+}
+
+.side-do > div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pane {
+  grid-row: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px 24px;
+}
+
+h2 {
+  margin: 0 0 4px;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold, 600);
+}
+
+.show-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.facts,
+.hint,
+.empty {
+  margin: 0;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+
+.empty {
+  margin-top: 16px;
+}
+
+.hint {
+  margin: 8px 0;
+}
+
+.about {
+  margin: 6px 0 0;
+  color: var(--quiet);
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.show-about {
+  -webkit-line-clamp: 4;
+  margin-bottom: 12px;
+}
+
+.episodes,
+.hits {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.episode {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.episode h3 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold, 600);
+}
+
+.episode.played h3 {
+  color: var(--quiet);
+  font-weight: var(--fw-regular, 400);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: var(--brand);
+  vertical-align: middle;
+}
+
+.ep-text {
+  min-width: 0;
+}
+
+.ep-do {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.getting {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  font-variant-numeric: tabular-nums;
+}
+
+.hit {
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--hairline);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.follow {
+  display: flex;
+  gap: 8px;
+  max-width: 560px;
+}
+
+.follow input {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: 8px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--page);
+}
+
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+
+.pick select {
+  font: inherit;
+  color: var(--ink);
+}
+
+.error,
+.note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--soft-fill);
+}
+
+.error {
+  color: var(--needs-you);
+}
+
+.note {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.link {
+  border: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  cursor: pointer;
+}
+
+.player {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--hairline);
+  background: var(--page);
+}
+
+.np {
+  min-width: 0;
+  width: 200px;
+}
+
+.np p {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.np-show {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+
+.controls {
+  display: flex;
+  gap: 6px;
+}
+
+.where {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.where input {
+  flex: 1;
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-footnote);
+  color: var(--quiet);
+}
+
+.player .pick {
+  margin: 0;
+}

@@ -9,12 +9,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
+use pikko_agent::business::BusinessSetup;
+use pikko_agent::business::site::HttpFetcher;
 use pikko_agent::clock::Clock;
 use pikko_agent::computer::consent::GsettingsAccess;
 use pikko_agent::computer::service::{
     ChooserVision, ComputerService, DEFAULT_IDLE_CLOSE, RemoteHelperFactory, VisionSource,
 };
 use pikko_agent::computer::{ChildLauncher, SystemClock};
+use pikko_agent::connectors::Connectors;
 use pikko_agent::genapp::Store;
 use pikko_agent::generate::{LateChooser, ModelAppGenerator, ModelGenerator};
 use pikko_agent::ipc::{Request, Response, wipe};
@@ -42,7 +45,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufRead
 use tokio::net::{UnixListener, UnixStream};
 
 #[derive(Parser)]
-#[command(name = "agentd", about = "The Pikko assistant")]
+#[command(name = "agentd", version, about = "The Plutos assistant")]
 struct Args {
     /// Socket to listen on. Defaults to $XDG_RUNTIME_DIR/pikko/agentd.sock.
     #[arg(long)]
@@ -108,11 +111,51 @@ fn debug_env_or(name: &str, default: &str) -> String {
     }
 }
 
+/// How long to wait after a failed accept (the open-file limit) before trying again.
+const ACCEPT_RETRY_AFTER: Duration = Duration::from_millis(100);
+
 fn env_or(name: &str, default: &str) -> String {
     std::env::var(name)
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// A number from the environment. Unset or empty means `default`. A value
+/// `parse` refuses is not used: `default` is, and a plain note says so.
+fn number_from_env(
+    name: &str,
+    raw: Option<&str>,
+    parse: fn(&str) -> Option<f64>,
+    default: f64,
+    wanted: &str,
+) -> f64 {
+    let (value, note) = checked_number(name, raw, parse, default, wanted);
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
+    value
+}
+
+fn checked_number(
+    name: &str,
+    raw: Option<&str>,
+    parse: fn(&str) -> Option<f64>,
+    default: f64,
+    wanted: &str,
+) -> (f64, Option<String>) {
+    match raw.filter(|v| !v.is_empty()) {
+        None => (default, None),
+        Some(text) => match parse(text) {
+            Some(v) => (v, None),
+            None => (
+                default,
+                Some(format!(
+                    "{name} must be {wanted}, so I'm using the usual {default} instead."
+                )),
+            ),
+        },
+    }
 }
 
 fn base_dir(var: &str, fallback: &str) -> PathBuf {
@@ -287,18 +330,44 @@ fn open_journal(dir: PathBuf, home: &Path) -> Option<Arc<Journal>> {
     }
 }
 
+/// How the business setup reads sites with --fake-system. Debug test builds
+/// only: PIKKO_TEST_SITE_ORIGIN (`http://127.0.0.1:PORT`) sends every read to
+/// a practice site on this computer.
+fn site_fetcher() -> Arc<dyn pikko_agent::business::site::Fetcher> {
+    #[cfg(all(feature = "test-hooks", debug_assertions))]
+    if let Some(origin) = std::env::var("PIKKO_TEST_SITE_ORIGIN")
+        .ok()
+        .and_then(|o| pikko_agent::business::site::Url::parse(&o).ok())
+    {
+        return Arc::new(HttpFetcher::with_test_origin(origin));
+    }
+    Arc::new(HttpFetcher::new())
+}
+
 /// The service, and the staging folder to tidy (if any).
 fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option<PathBuf>)> {
-    let cap: f64 = env_or("PIKKO_MONTHLY_CAP_USD", "5").parse().unwrap_or(5.0);
+    let cap = number_from_env(
+        "PIKKO_MONTHLY_CAP_USD",
+        std::env::var("PIKKO_MONTHLY_CAP_USD").ok().as_deref(),
+        pikko_agent::prefs::parse_cap,
+        5.0,
+        "a number from 0 to 1000 (dollars)",
+    );
     let local = Arc::new(OpenAiCompatClient::local(
         env_or("PIKKO_LOCAL_URL", DEFAULT_LOCAL_URL),
         &env_or("PIKKO_LOCAL_MODEL", "llama3.2:3b"),
     ));
     let cloud_url = debug_env_or("PIKKO_CLOUD_URL", DEFAULT_CLOUD_URL);
     let cloud_model = env_or("PIKKO_CLOUD_MODEL", pikko_agent::model::DEFAULT_CLOUD_MODEL);
-    let fallback_price: f64 = env_or("PIKKO_FALLBACK_USD_PER_TOKEN", "0.00001")
-        .parse()
-        .unwrap_or(pikko_agent::model::DEFAULT_FALLBACK_USD_PER_TOKEN);
+    let fallback_price = number_from_env(
+        "PIKKO_FALLBACK_USD_PER_TOKEN",
+        std::env::var("PIKKO_FALLBACK_USD_PER_TOKEN")
+            .ok()
+            .as_deref(),
+        pikko_agent::prefs::parse_fallback_price,
+        pikko_agent::model::DEFAULT_FALLBACK_USD_PER_TOKEN,
+        "a number of 0 or more (dollars)",
+    );
 
     if args.fake_system {
         let base = socket
@@ -330,6 +399,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
                 files_write::Grant::for_home(&home, j.dir()),
             );
         }
+        pikko_agent::business::tool::register(&mut registry, home.clone());
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
@@ -382,21 +452,43 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         let app_undo = Arc::new(pikko_agent::undo::AppUndoSlot::default());
         let undo =
             pikko_agent::undo::RoutedUndo::staging(Box::new(undo)).with_app_undo(app_undo.clone());
-        let executor =
-            Executor::new(Policy::defaults(), registry, Box::new(undo)).with_app_undo(app_undo);
+        let connector_tools = registry.connector_tools();
+        let executor = Executor::new(Policy::defaults(), registry, Box::new(undo))
+            .with_app_undo(app_undo)
+            .with_settings_log(pikko_agent::settings_log::SettingsLog::new(
+                base.join("settings_history.json"),
+            ));
         executor.load_history(load_file_snapshots(&staging_for_history));
+        if let Some(notice) = executor.load_settings_history() {
+            eprintln!("{notice}");
+        }
         // The pretend lock screen: locked while this file exists.
         let lock = Arc::new(FileLock::new(base.join("fake-locked")));
+        // A test may move the date (PIKKO_TEST_NOW_FILE, debug builds only).
+        let job_clock: Arc<dyn pikko_agent::standing::Clock> = match fake::FileClock::from_env() {
+            Some(c) => Arc::new(c),
+            None => Arc::new(pikko_agent::standing::SystemClock),
+        };
         let mut service = Service::new(executor, chooser, lock)
             .with_made_apps(made)
             .with_jobs(pikko_agent::standing::JobManager::open(
                 base.join("jobs.json"),
-                Arc::new(pikko_agent::standing::SystemClock),
+                job_clock.clone(),
+            ))
+            .with_repeats(pikko_agent::repeats::Repeats::open(
+                base.join("repeats.json"),
+                job_clock,
             ))
             .with_prefs_file(prefs_path)
             .with_cloud_log(CloudLog::load(&base.join("cloud-log.json")));
         service.files_home = Some(home_for_files);
+        service = service.with_business(Arc::new(BusinessSetup::new(site_fetcher())));
         service.clock = clock;
+        service = service.with_connectors(Arc::new(Connectors::open(
+            &base,
+            Arc::new(MemoryStore::default()),
+            connector_tools,
+        )));
         if let Some(j) = journal {
             service = service.with_journal(j);
         }
@@ -469,6 +561,7 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         Arc::new(pikko_agent::appsrc_runner::HelperRunner::new());
     pikko_agent::tools::apps_install::register(&mut registry, app_sources.clone());
     if let Some(home) = home_dir.clone() {
+        pikko_agent::business::tool::register(&mut registry, home.clone());
         pikko_agent::tools::docs::register(
             &mut registry,
             Arc::new(ModelGenerator::new(late.clone())),
@@ -524,8 +617,20 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
     }
     let device_only_path = data.join("device_only");
     chooser.set_device_only(args.device_only || load_device_only(&device_only_path));
-    let executor = Executor::new(policy, registry, undo).with_app_undo(app_undo);
+    let connectors = Arc::new(Connectors::open(
+        &data,
+        secret_store(),
+        registry.connector_tools(),
+    ));
+    let executor = Executor::new(policy, registry, undo)
+        .with_app_undo(app_undo)
+        .with_settings_log(pikko_agent::settings_log::SettingsLog::new(
+            data.join("settings_history.json"),
+        ));
     executor.load_history(load_file_snapshots(&staging));
+    if let Some(notice) = executor.load_settings_history() {
+        eprintln!("{notice}");
+    }
     let service = Service {
         policy_path: Some(policy_path),
         device_only_path: Some(device_only_path),
@@ -540,9 +645,17 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
         ),
         ..Service::new(executor, chooser, system_lock()).with_made_apps(made)
     }
+    // ~/.local/share/pikko/repeats.json: suggestions for repeated jobs, kept
+    // on this computer only.
+    .with_repeats(pikko_agent::repeats::Repeats::open(
+        data.join("repeats.json"),
+        Arc::new(pikko_agent::standing::SystemClock),
+    ))
     .with_prefs(prefs, Some(prefs_path))
     .with_never_show_file(config.join("never-show.toml"))
-    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")));
+    .with_cloud_log(CloudLog::load(&data.join("cloud-log.json")))
+    .with_connectors(connectors)
+    .with_business(Arc::new(BusinessSetup::new(Arc::new(HttpFetcher::new()))));
     let service = match journal {
         Some(j) => service.with_journal(j),
         None => service,
@@ -555,7 +668,51 @@ fn build_service(args: &Args, socket: &Path) -> std::io::Result<(Service, Option
 }
 
 /// The bytes one request line may take.
-const LINE_LIMIT: usize = 64 * 1024;
+const LINE_LIMIT: usize = pikko_agent::ipc::MAX_REQUEST_LINE_BYTES;
+
+/// What reading one request line gave.
+#[derive(Debug, PartialEq, Eq)]
+enum Line {
+    /// A whole line is in the buffer.
+    Got,
+    /// The line was longer than [`LINE_LIMIT`]: it has been read to its end
+    /// and thrown away, so the next line starts clean.
+    TooLong,
+    /// The client went away, or sent what isn't text.
+    Gone,
+}
+
+const TOO_LONG: &str = "That request is too long.";
+
+/// Reads one request line into `line`. A line that fills the byte budget
+/// without ending is skipped up to its new line, so what is left of it is
+/// never read as a second request.
+async fn read_request_line<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<Wipeable<tokio::io::Take<R>>>,
+    line: &mut String,
+) -> Line {
+    let read = reader.read_line(line).await;
+    let full = reader.get_ref().inner.limit() == 0 && !line.ends_with('\n');
+    match read {
+        Ok(0) => return Line::Gone,
+        Err(_) if !full => return Line::Gone,
+        _ => {}
+    }
+    if !full {
+        return Line::Got;
+    }
+    wipe(std::mem::take(line));
+    let mut skipped = Vec::new();
+    loop {
+        reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+        skipped.clear();
+        match reader.read_until(b'\n', &mut skipped).await {
+            Ok(0) | Err(_) => return Line::Gone,
+            Ok(_) if skipped.last() == Some(&b'\n') => return Line::TooLong,
+            Ok(_) => {}
+        }
+    }
+}
 
 /// The connection's reader under its `BufReader`: the socket, with each
 /// request's byte budget. Asked to ([`wipe_buffered`]), it gives zeros
@@ -617,15 +774,27 @@ async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, st
         // Room for the longest line up front, so the line is never moved
         // (a move would leave a copy of a cloud key behind, unwiped).
         let mut line = String::with_capacity(LINE_LIMIT);
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        match read_request_line(&mut reader, &mut line).await {
+            Line::Got => {}
+            Line::Gone => return,
+            Line::TooLong => {
+                let said = Response::Error {
+                    message: TOO_LONG.into(),
+                };
+                if write_line(&mut write, &said).await.is_err() {
+                    return;
+                }
+                reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+                continue;
+            }
         }
         let request = serde_json::from_str::<Request>(line.trim());
         // The line a cloud key arrived in is wiped at once, and so is the
         // reader's buffer it passed through; the key itself is wiped when
         // the request is done with it.
-        if let Ok(Request::SetCloudKey { .. }) = request {
+        if let Ok(Request::SetCloudKey { .. } | Request::ConnectorAdd { token: Some(_), .. }) =
+            request
+        {
             wipe(std::mem::take(&mut line));
             wipe_buffered(&mut reader).await;
         }
@@ -633,7 +802,9 @@ async fn serve_connection(service: Arc<Service>, in_flight: Arc<AtomicUsize>, st
             // From here on the connection only carries events. It never
             // counts as in flight: an open subscriber must not hold back a
             // restart, and the client reconnects after one.
-            reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+            // Whatever it sends is only read to notice it hang up, so it has
+            // no byte budget: running out of one would end the subscription.
+            reader.get_mut().inner.set_limit(u64::MAX);
             serve_subscriber(&service, &mut reader, &mut write).await;
             return;
         }
@@ -771,14 +942,65 @@ fn bind(socket: &Path) -> std::io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// Binds with a umask that leaves no group or other access, so the socket is
-/// never even briefly wider than 0600.
+/// Binds the socket so that no other user can ever reach it, not even for a
+/// moment: it is born in a new folder beside its path that only this user can
+/// enter, made 0600 there, and only then linked into place. The umask is
+/// never touched: it is the whole process's, so changing it around the bind
+/// gave files other threads made meanwhile the wrong mode.
 fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
-    // SAFETY: umask only changes this process's file creation mask.
-    let old = unsafe { libc::umask(0o177) };
-    let result = UnixListener::bind(socket);
-    unsafe { libc::umask(old) };
-    result
+    bind_private_with(socket, |at: &Path| UnixListener::bind(at))
+}
+
+fn bind_private_with(
+    socket: &Path,
+    bind: impl FnOnce(&Path) -> std::io::Result<UnixListener>,
+) -> std::io::Result<UnixListener> {
+    let parent = socket
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Beside the socket, so the link below stays on one filesystem.
+    let nest = Nest::new(parent)?;
+    let inner = nest.0.join("s");
+    let listener = bind(&inner)?;
+    std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o600))?;
+    // A link, not a rename: it never replaces whatever is at the path (a
+    // second daemon starting at the same moment fails instead).
+    std::fs::hard_link(&inner, socket)?;
+    Ok(listener)
+}
+
+/// A folder only this user can enter, removed with what is in it on drop.
+struct Nest(PathBuf);
+
+impl Nest {
+    fn new(parent: &Path) -> std::io::Result<Nest> {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut n = 0u32;
+        loop {
+            let path = parent.join(format!(".agentd-bind-{}-{n}", std::process::id()));
+            // The umask can only take bits away from 0700, never add them.
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {
+                    let nest = Nest(path);
+                    // Back to 0700, in case the umask took the owner's own.
+                    std::fs::set_permissions(&nest.0, std::fs::Permissions::from_mode(0o700))?;
+                    return Ok(nest);
+                }
+                // Left by an earlier run with the same pid, or someone
+                // else's: never used, a new name is tried.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 16 => n += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for Nest {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("s"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -885,8 +1107,14 @@ async fn main() -> std::process::ExitCode {
                 }
             }
             accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
-                    tokio::spawn(serve_connection(service.clone(), in_flight.clone(), stream));
+                match accepted {
+                    Ok((stream, _)) => {
+                        tokio::spawn(serve_connection(service.clone(), in_flight.clone(), stream));
+                    }
+                    // Out of open files or memory: the connection stays queued
+                    // and the next accept fails at once, so wait a moment
+                    // instead of using a whole CPU core until some close.
+                    Err(_) => tokio::time::sleep(ACCEPT_RETRY_AFTER).await,
                 }
             }
             _ = restart_check.tick() => {
@@ -988,6 +1216,53 @@ mod tests {
         assert_eq!(last, "{\"type\":\"history\"}\n");
     }
 
+    fn limited(
+        a: tokio::io::DuplexStream,
+    ) -> BufReader<Wipeable<tokio::io::Take<tokio::io::DuplexStream>>> {
+        BufReader::new(Wipeable {
+            inner: a.take(LINE_LIMIT as u64),
+            zeros: false,
+            replay: Vec::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_one_error_and_the_next_line_is_clean() {
+        let (a, mut b) = tokio::io::duplex(1 << 20);
+        let mut reader = limited(a);
+        let mut long = vec![b'x'; 3 * LINE_LIMIT / 2];
+        long.push(b'\n');
+        b.write_all(&long).await.unwrap();
+        b.write_all(b"{\"type\":\"status\"}\n").await.unwrap();
+        let mut line = String::new();
+        assert_eq!(
+            read_request_line(&mut reader, &mut line).await,
+            Line::TooLong
+        );
+        assert!(line.is_empty());
+        reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+        assert_eq!(read_request_line(&mut reader, &mut line).await, Line::Got);
+        assert_eq!(line, "{\"type\":\"status\"}\n");
+        // A line of exactly the limit, new line included, is still fine.
+        reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+        let mut exact = vec![b'y'; LINE_LIMIT - 1];
+        exact.push(b'\n');
+        b.write_all(&exact).await.unwrap();
+        let mut line = String::new();
+        assert_eq!(read_request_line(&mut reader, &mut line).await, Line::Got);
+        assert_eq!(line.len(), LINE_LIMIT);
+        // A cut inside a Tamil letter is still just "too long".
+        reader.get_mut().inner.set_limit(LINE_LIMIT as u64);
+        let mut tamil = "அ".repeat(LINE_LIMIT / 3 + 5).into_bytes();
+        tamil.push(b'\n');
+        b.write_all(&tamil).await.unwrap();
+        let mut line = String::new();
+        assert_eq!(
+            read_request_line(&mut reader, &mut line).await,
+            Line::TooLong
+        );
+    }
+
     #[tokio::test]
     async fn wiping_fills_the_whole_buffer_with_zeros() {
         let (a, mut b) = tokio::io::duplex(4096);
@@ -1008,16 +1283,164 @@ mod tests {
         assert_eq!(got, vec![0u8; 64]);
     }
 
+    /// The process umask, read without changing it: the bits a new folder,
+    /// asked for with every bit set, comes out without. (Not from /proc: macOS
+    /// has none.)
+    fn process_umask() -> u32 {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        std::fs::DirBuilder::new()
+            .mode(0o777)
+            .create(&probe)
+            .unwrap();
+        0o777 & !std::fs::metadata(&probe).unwrap().permissions().mode()
+    }
+
+    /// The umask is the whole process's, so a bind that changes
+    /// it, even briefly, gives a file another thread makes at that moment the
+    /// wrong mode. The bind is run inside a seam, so "at that moment" is
+    /// certain, not a race the test might miss.
     #[tokio::test]
-    async fn the_socket_is_born_private_even_with_a_wide_open_umask() {
+    async fn binding_leaves_the_process_umask_alone() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("s.sock");
-        let before = unsafe { libc::umask(0) };
-        let listener = bind_private(&socket).unwrap();
-        let after = unsafe { libc::umask(before) };
-        assert_eq!(after, 0, "the old umask is put back");
+        let outside = process_umask();
+        let other = dir.path().join("made-by-another-thread");
+        let listener = bind_private_with(&socket, |at| {
+            assert_eq!(
+                process_umask(),
+                outside,
+                "the umask is the same during the bind"
+            );
+            let made = other.clone();
+            std::thread::spawn(move || {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o666)
+                    .open(&made)
+                    .unwrap();
+            })
+            .join()
+            .unwrap();
+            UnixListener::bind(at)
+        })
+        .unwrap();
+        let mode = std::fs::metadata(&other).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode,
+            0o666 & !outside,
+            "another thread's file got its usual mode"
+        );
+        assert_eq!(process_umask(), outside);
+        drop(listener);
+    }
+
+    /// While the socket is being made, nobody else can reach it: it is born in
+    /// a folder only this user can enter, and the final path only appears once
+    /// the socket is 0600.
+    #[tokio::test]
+    async fn the_socket_is_unreachable_until_it_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let listener = bind_private_with(&socket, |at| {
+            assert!(!socket.exists(), "nothing is at the final path yet");
+            let nest = at.parent().unwrap();
+            assert_ne!(nest, dir.path(), "born in a folder of its own");
+            let meta = std::fs::metadata(nest).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            assert_eq!(meta.uid(), unsafe { libc::geteuid() });
+            UnixListener::bind(at)
+        })
+        .unwrap();
         let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        drop(listener);
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("s.sock")],
+            "the folder is gone"
+        );
+        UnixStream::connect(&socket).await.unwrap();
+        let (_stream, _) = listener.accept().await.unwrap();
+    }
+
+    /// An existing socket is never replaced: a second daemon starting at the
+    /// same moment fails instead of taking over the path.
+    #[tokio::test]
+    async fn a_socket_already_there_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("s.sock");
+        let _first = bind_private(&socket).unwrap();
+        assert!(bind_private(&socket).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    const WIDE_UMASK_CHILD: &str = "AGENTD_TEST_WIDE_UMASK_DIR";
+
+    /// Even under a wide-open umask the socket ends up 0600. Setting the umask
+    /// is itself process-wide, so that part runs in a child test process.
+    #[tokio::test]
+    async fn the_socket_is_private_even_with_a_wide_open_umask() {
+        if let Some(dir) = std::env::var_os(WIDE_UMASK_CHILD) {
+            let socket = PathBuf::from(dir).join("s.sock");
+            // SAFETY: umask only changes this (child) process's mask.
+            unsafe { libc::umask(0) };
+            let listener = bind_private(&socket).unwrap();
+            let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            assert_eq!(process_umask(), 0, "the umask is put back");
+            drop(listener);
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::the_socket_is_private_even_with_a_wide_open_umask",
+                "--test-threads=1",
+            ])
+            .env(WIDE_UMASK_CHILD, dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_number_from_the_environment_is_checked_before_it_is_used() {
+        let cap = pikko_agent::prefs::parse_cap;
+        for (raw, want) in [
+            (None, 5.0),
+            (Some(""), 5.0),
+            (Some("20"), 20.0),
+            (Some("0"), 0.0),
+            (Some("abc"), 5.0),
+            (Some("nan"), 5.0),
+            (Some("inf"), 5.0),
+            (Some("-1"), 5.0),
+            (Some("1001"), 5.0),
+            (Some("1e9"), 5.0),
+        ] {
+            let (got, note) =
+                super::checked_number("PIKKO_MONTHLY_CAP_USD", raw, cap, 5.0, "a number");
+            assert_eq!(got, want, "{raw:?}");
+            let refused = matches!(raw, Some(t) if !t.is_empty() && cap(t).is_none());
+            assert_eq!(note.is_some(), refused, "{raw:?}");
+        }
+        let price = pikko_agent::prefs::parse_fallback_price;
+        let (got, note) = super::checked_number("P", Some("-1"), price, 0.5, "x");
+        assert_eq!(got, 0.5);
+        assert!(note.unwrap().starts_with("P must be x"));
     }
 }

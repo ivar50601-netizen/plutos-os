@@ -12,11 +12,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use futures_util::FutureExt;
-use gtk4::glib;
 use gtk4::prelude::*;
+use gtk4::{gio, glib};
 use pikko_app_bridge::roots::Roots;
 use pikko_app_bridge::token::TokenTable;
-use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, ClockEvent, MAX_OFFICE_TABS, Reply};
+use pikko_app_bridge::{AppCall, AppEnvelope, AppId, AppNs, CalendarNews, MAX_OFFICE_TABS, Reply};
 use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::pap::{PapSurface, WaylandCarrier};
 use pikko_web_host::scheme;
@@ -28,6 +28,7 @@ use webkit6::prelude::*;
 use crate::apps::office::{self, Kind};
 use crate::backend::{AppBackend, AppCtx, AppShared, TokenTarget};
 use crate::cli::Place;
+use crate::contrast;
 use crate::events::{self, EventLog};
 use crate::framework;
 use crate::host_app::HostApp;
@@ -134,6 +135,25 @@ fn tab_tagged(json: &str, tab: u8) -> String {
     }
 }
 
+/// WebKit keeps a text view of GTK's inside each web view, 0 px big, to
+/// read the key bindings it borrows from GTK. It could take the keyboard:
+/// Tab off the page's last part went there and stayed (Tab types into it),
+/// and never reached the top. It is kept out of the Tab order; WebKit hands
+/// it keys itself, wherever the keyboard is.
+fn keep_out_of_tab_order(page: &gtk4::Widget) {
+    if !page.is::<webkit6::WebView>() {
+        return;
+    }
+    let mut child = page.first_child();
+    while let Some(c) = child {
+        if c.is::<gtk4::TextView>() || c.is::<gtk4::Text>() {
+            c.set_focusable(false);
+            c.set_can_focus(false);
+        }
+        child = c.next_sibling();
+    }
+}
+
 /// How this window was asked for.
 #[derive(Debug, Clone, Default)]
 pub struct Launch {
@@ -148,8 +168,9 @@ pub struct Launch {
     /// Office: the kind of blank file to start (`pikko-app docs` and the
     /// other old words).
     pub new_kind: Option<Kind>,
-    /// `clock --alarm`: the alarm to show, ready to change.
-    pub alarm: Option<u32>,
+    /// A framework app's flags as its backend read them (`clock --alarm`):
+    /// its page hears them as `launch` in its `app_ready` answer.
+    pub app: Option<Value>,
 }
 
 /// Everything one `pikko-app` process shares.
@@ -226,7 +247,7 @@ impl AppEnv {
             .backend
             .window_title()
             .unwrap_or_else(|| self.app.title().to_owned());
-        let tabs = self.backend.top_tabs();
+        let tabs = self.top_tabs();
         let window = gtk4::ApplicationWindow::builder()
             .application(app)
             .title(title)
@@ -235,16 +256,32 @@ impl AppEnv {
             .default_height(h)
             .build();
         let view = Rc::new(RefCell::new(None));
-        // Only an app on the old path draws its own top.
-        let top = tabs.zip(self.app.legacy()).map(|(tabs, app)| {
+        // A framework app draws its own top when its manifest has `top_tabs`
+        // (the registry has its icon then); its backend names the tabs.
+        let top = tabs.zip(self.top_icon()).map(|(tabs, icon)| {
             let page = WindowHandle {
                 window: window.downgrade(),
                 view: view.clone(),
                 events: self.events.clone(),
                 tab: None,
             };
-            Top::new(&window, app, self.app.title(), tabs, page)
+            Top::new(&window, icon, self.app.title(), tabs, page)
         });
+        let stage = self.backend.stage(&window).map(|under| {
+            let stage = gtk4::Overlay::new();
+            stage.set_child(Some(&under));
+            window.set_child(Some(&stage));
+            stage
+        });
+        let contrast = contrast::follow(
+            &window,
+            WindowHandle {
+                window: window.downgrade(),
+                view: view.clone(),
+                events: self.events.clone(),
+                tab: None,
+            },
+        );
         if let Some(page) = launch.page {
             self.settings_page.set(Some(page));
         }
@@ -264,11 +301,14 @@ impl AppEnv {
             page,
             window,
             top,
+            stage,
+            contrast,
             view,
             state: RefCell::new(None),
             last_death: Cell::new(None),
             tokens: Rc::new(RefCell::new(tokens)),
-            alarm: Cell::new(launch.alarm),
+            app_launch: RefCell::new(launch.app.clone()),
+            opened: RefCell::new(launch.targets.clone()),
             launch,
             events: self.events.clone(),
             shown: Cell::new(false),
@@ -278,6 +318,7 @@ impl AppEnv {
             pap: RefCell::new(None),
             dirty: Cell::new(0),
             close_asked: Cell::new(None),
+            close_waits: Cell::new(false),
             force_close: Cell::new(false),
         });
         // The page owns the keyboard: whenever the window becomes active (or
@@ -298,10 +339,10 @@ impl AppEnv {
         let weak = Rc::downgrade(&win);
         win.window.connect_close_request(move |_| {
             if let (Some(env), Some(win)) = (env.upgrade(), weak.upgrade()) {
-                // Office: tabs with unsaved changes are the page's to ask
+                // Office and Text editor: unsaved changes are the page's to ask
                 // about. It is asked once; if it does not answer within a few
                 // seconds (it is stuck) the window closes, as any would.
-                if win.must_ask_before_closing(env.app) {
+                if win.must_ask_before_closing(&env) {
                     return glib::Propagation::Stop;
                 }
                 win.release_view(false);
@@ -313,9 +354,12 @@ impl AppEnv {
                 for session in left {
                     env.backend.forget(session, true);
                 }
+                if env.app == AppId::Editor {
+                    env.backend.forget(win.id, true);
+                }
                 // What was typed is kept; with no window left, so is the
                 // rule that nothing nobody typed into stays.
-                env.backend.flush(env.windows.borrow().is_empty());
+                env.flush(env.windows.borrow().is_empty());
             }
             glib::Propagation::Proceed
         });
@@ -361,15 +405,44 @@ impl AppEnv {
         }
     }
 
+    /// A window is closing (`closing_last`: it was the last) or the app is
+    /// being hidden (`false`): the backend keeps what was typed, a framework
+    /// app's own backend included.
+    /// The icon of the window's own top: a framework app's whose manifest
+    /// has `top_tabs`. The compositor draws every other app's.
+    fn top_icon(&self) -> Option<&'static [u8]> {
+        match self.app {
+            HostApp::Framework(entry) => entry.top_icon,
+            HostApp::Legacy(_) => None,
+        }
+    }
+
+    /// The tabs of the window's own top, which its backend names.
+    fn top_tabs(&self) -> Option<&'static [&'static str]> {
+        self.top_icon()?;
+        self.framework.as_deref().map(|app| app.top_tabs())
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.backend.flush(closing_last);
+        if let Some(app) = &self.framework {
+            app.flush(closing_last);
+        }
+    }
+
     /// The app is hidden (`true`): each window's view is destroyed, so the
     /// web process exits; or shown again (`false`): each view comes back and
     /// its page gets its kept state at `app_ready`.
     pub fn set_hidden(self: &Rc<Self>, hidden: bool) {
+        if hidden && self.backend.keeps_pages() {
+            self.backend.flush(false);
+            return;
+        }
         if self.hidden.replace(hidden) == hidden {
             return;
         }
         if hidden {
-            self.backend.flush(false);
+            self.flush(false);
         }
         let windows: Vec<_> = self.windows.borrow().clone();
         for w in windows {
@@ -395,6 +468,10 @@ pub struct AppWindow {
     pub window: gtk4::ApplicationWindow,
     /// The top the window draws itself, for an app that asks for one.
     pub top: Option<Top>,
+    /// Holds what the app draws under its page, for one that does.
+    stage: Option<gtk4::Overlay>,
+    /// Kept for its signal: it tells the page when high contrast changes.
+    contrast: Option<gio::Settings>,
     view: Rc<RefCell<Option<webkit6::WebView>>>,
     /// What the page last kept (`app_save_state`).
     state: RefCell<Option<String>>,
@@ -403,11 +480,15 @@ pub struct AppWindow {
     pub launch: Launch,
     events: Rc<EventLog>,
     shown: Cell<bool>,
-    /// Office and Clock: the page is listening for events (its first
-    /// `office_dirty` or `clock_state` since its view was made).
-    page_ready: Cell<bool>,
-    /// Clock: the alarm that was asked for, until the page hears of it.
-    alarm: Cell<Option<u32>>,
+    /// Office, Text editor and the framework apps with flags: the page is
+    /// listening for events (its first `office_dirty`, `editor_…` call, or
+    /// call to the app's own namespaces, since its `app_ready`).
+    pub page_ready: Cell<bool>,
+    /// A framework app's launch (what its backend made of its flags), until
+    /// the page hears of it: with its `app_ready`, or as a second launch.
+    pub app_launch: RefCell<Option<Value>>,
+    /// Calendar: files it was opened with that aren't imported yet.
+    opened: RefCell<Vec<TokenTarget>>,
     /// Office: files asked for (a second launch) while the page could not hear
     /// them; its first `office_dirty` (it is listening) gets them.
     pending_open: RefCell<Vec<Value>>,
@@ -419,9 +500,11 @@ pub struct AppWindow {
     pap: RefCell<Option<PapSurface>>,
     /// Office: how many tabs have unsaved changes (what the page last said).
     dirty: Cell<u8>,
-    /// Office: when the window was last asked to close with unsaved changes
-    /// and the page was asked what to do.
+    /// Office and Text editor: when the window was last asked to close with
+    /// unsaved changes and the page was asked what to do.
     close_asked: Cell<Option<std::time::Instant>>,
+    /// The window was asked to close while no page could ask about it.
+    close_waits: Cell<bool>,
     /// Office: the page has answered; close without asking again.
     force_close: Cell<bool>,
     /// When the page's web process last died (a second death within
@@ -432,8 +515,11 @@ pub struct AppWindow {
 /// Two web-process deaths within this show the error page, not another reload.
 const CRASH_LOOP_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long Office's page has to answer a close request that has unsaved tabs.
+/// How long a page has to answer a close request when something is unsaved.
 const CLOSE_ASK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// How long a page that isn't there yet has to come and ask.
+const PAGE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl AppWindow {
     pub fn handle(&self) -> WindowHandle {
@@ -449,27 +535,42 @@ impl AppWindow {
         self.view.borrow().is_some()
     }
 
-    /// Office: with unsaved tabs and a page that can answer, asks the page
-    /// (the `close_requested` event) and says the window should stay open.
-    fn must_ask_before_closing(&self, app: HostApp) -> bool {
-        if app != AppId::Office
-            || self.force_close.get()
-            || self.dirty.get() == 0
-            || !self.page_ready.get()
-            || !self.has_view()
-        {
+    /// With unsaved tabs (Office) and a page that can answer, or a backend
+    /// that has something to ask about: asks the page (the `close_requested`
+    /// event), once there is one, and says the window should stay open.
+    fn must_ask_before_closing(self: &Rc<Self>, env: &Rc<AppEnv>) -> bool {
+        let page = self.page_ready.get() && self.has_view();
+        let asks = env.backend.unsaved(self.id) || (page && self.dirty.get() > 0);
+        if self.force_close.get() || !asks {
             return false;
         }
-        if let Some(t) = self.close_asked.get()
-            && t.elapsed() > CLOSE_ASK_PATIENCE
-        {
+        let patience = if page {
+            CLOSE_ASK_PATIENCE
+        } else {
+            PAGE_PATIENCE
+        };
+        let before = self.close_asked.get();
+        if before.is_some_and(|t| t.elapsed() > patience) {
             return false;
         }
+        if page {
+            self.ask_to_close();
+        } else {
+            self.close_waits.set(true);
+            self.close_asked
+                .set(before.or_else(|| Some(std::time::Instant::now())));
+            env.set_hidden(false);
+            self.window.present();
+        }
+        true
+    }
+
+    fn ask_to_close(&self) {
         self.close_asked.set(Some(std::time::Instant::now()));
+        self.window.present();
         self.handle().emit(
             &json!({"event": "close_requested", "data": {"unsaved": self.dirty.get()}}).to_string(),
         );
-        true
     }
 
     /// Office: a second launch asked for these files (or a blank one). The
@@ -485,20 +586,50 @@ impl AppWindow {
         }
     }
 
-    /// Clock: an alarm was asked for (`--alarm`). The page hears it as the
-    /// `open_alarm` event; one that can't hear yet gets it with its
+    /// A framework app was launched again with flags (`clock --alarm 7`),
+    /// read by its backend into `launch`. A page that listens hears of it
+    /// from the backend now; one that can't hear yet gets it with its
     /// `app_ready`, or when it begins to listen.
-    pub fn open_alarm(&self, id: u32) {
-        if self.page_ready.get() && self.has_view() {
-            self.handle()
-                .emit(&json!(ClockEvent::OpenAlarm { id }).to_string());
-        } else {
-            self.alarm.set(Some(id));
+    pub fn launched_again(&self, env: &AppEnv, launch: Value) {
+        match &env.framework {
+            Some(app) if self.page_ready.get() && self.has_view() => {
+                app.launched_again(launch, &self.app_ctx());
+            }
+            _ => *self.app_launch.borrow_mut() = Some(launch),
         }
+    }
+
+    /// Calendar: a second launch brought these files. A page that starts asks for them itself.
+    pub fn open_files(&self, files: Vec<TokenTarget>) {
+        if !files.is_empty() {
+            self.opened.borrow_mut().extend(files);
+            self.handle()
+                .emit(&json!(CalendarNews::CalendarOpened).to_string());
+        }
+    }
+
+    /// What a framework app's backend is handed with a call from this window.
+    pub fn app_ctx(&self) -> plutos_app::AppCtx {
+        crate::framework::page_ctx(self)
     }
 
     /// Shows `what` in the window: below its own top, if it draws one.
     fn set_content(&self, what: Option<&gtk4::Widget>) {
+        if let Some(page) = what {
+            keep_out_of_tab_order(page);
+        }
+        if let Some(stage) = &self.stage {
+            if let Some(old) = stage
+                .last_child()
+                .filter(|w| Some(w) != stage.child().as_ref())
+            {
+                stage.remove_overlay(&old);
+            }
+            if let Some(new) = what {
+                stage.add_overlay(new);
+            }
+            return;
+        }
         match &self.top {
             Some(top) => top.set_page(what),
             None => self.window.set_child(what),
@@ -609,7 +740,13 @@ impl AppWindow {
         card.set_halign(gtk4::Align::Center);
         let title = gtk4::Label::new(Some("This app stopped working"));
         title.add_css_class("title-2");
-        let body = gtk4::Label::new(Some("Its page crashed twice in a row. Your work is kept."));
+        // Only an app that keeps unsaved text can say so; for the rest, what
+        // was saved is all that is certain.
+        let body = gtk4::Label::new(Some(if env.backend.keeps_unsaved_work() {
+            "Its page crashed twice in a row. Your work is kept."
+        } else {
+            "Its page crashed twice in a row. Anything you saved is safe."
+        }));
         let reload = gtk4::Button::with_label("Reload");
         reload.set_halign(gtk4::Align::Center);
         card.append(&title);
@@ -788,12 +925,12 @@ pub async fn handle_message(
             shared_call(env, win, id, body, tab).await
         }
         other => {
-            // Clock's page listens by now: what was asked for since its
-            // `app_ready` comes here.
-            if matches!(other, AppCall::ClockState) {
+            // Text editor's page is there, and answers a close with a call.
+            if env.app == AppId::Editor {
                 win.page_ready.set(true);
-                if let Some(alarm) = win.alarm.take() {
-                    win.open_alarm(alarm);
+                win.close_asked.set(None);
+                if win.close_waits.take() && env.backend.unsaved(win.id) {
+                    win.ask_to_close();
                 }
             }
             // Office: every call has a tab or is Home's; a tab is held to the
@@ -808,6 +945,10 @@ pub async fn handle_message(
                 };
                 handle = handle.for_tab(tab);
             }
+            let launch = match other {
+                AppCall::CalendarOpened => win.opened.take(),
+                _ => win.launch.targets.clone(),
+            };
             let ctx = AppCtx {
                 window: handle,
                 win_id: session,
@@ -816,7 +957,7 @@ pub async fn handle_message(
                 // Home, plus the drives and network folders that are open now.
                 roots: env.roots.with_drives(env.shared.drives.borrow().clone()),
                 agent: env.agent.clone(),
-                launch: win.launch.targets.clone(),
+                launch,
             };
             match env.backend.handle(other, &ctx).await {
                 Ok(value) => Reply::ok(id, value),
@@ -839,11 +980,25 @@ pub async fn shared_call(
     match body {
         AppCall::AppReady => {
             let mut reply = json!({ "state": win.state.borrow().clone() });
-            // A framework app's page gets its kept state only; its backend
-            // looks up now what its answers need.
-            if matches!(env.app, HostApp::Framework(_)) {
+            // The contrast, each time a page starts (a page made anew after
+            // the app was hidden or stopped too, and each Office tab's
+            // editor). A page listens from its start (`startApp`), so it
+            // hears this one before it can hear others.
+            contrast::tell(win.contrast.as_ref(), &win.handle().for_tab(tab));
+            // A framework app's page gets its kept state, and how it was
+            // launched when it takes flags; its backend looks up now what its
+            // answers need.
+            if let HostApp::Framework(entry) = env.app {
                 if let Some(app) = &env.framework {
                     app.starting();
+                }
+                // Once: a page that starts again doesn't hear it anew. It
+                // can't hear events yet; its first call to the app's own
+                // namespaces says when it can.
+                if let Some(parse) = entry.launch {
+                    let launch = win.app_launch.take().or_else(|| parse(&[]).ok());
+                    reply["launch"] = launch.unwrap_or(Value::Null);
+                    win.page_ready.set(false);
                 }
                 return Reply::ok(id, reply);
             }
@@ -892,20 +1047,6 @@ pub async fn shared_call(
             if env.app == AppId::Settings {
                 reply["launch"] = json!({ "page": env.settings_page.get() });
             }
-            // Clock learns which alarm it was asked to show, once: a page that
-            // starts again doesn't open it anew. As above, it can't hear yet:
-            // its first `clock_state` says when it can.
-            if env.app == AppId::Clock {
-                reply["launch"] = json!({ "alarm": win.alarm.take() });
-                win.page_ready.set(false);
-            }
-            // A window that draws its own top tells its page the contrast,
-            // each time a page starts (a page made anew after the app was
-            // hidden or stopped too). Clock's page listens for it from its
-            // first line, so it hears this one before it can hear others.
-            if let Some(top) = &win.top {
-                top.tell_contrast();
-            }
             Reply::ok(id, reply)
         }
         AppCall::AppSetTitle { title } => {
@@ -937,9 +1078,9 @@ pub async fn shared_call(
         // PAP (F14): a page's tree, checked and encoded by its surface. An
         // Office tab's calls go to its own part of the window's tree, whatever
         // editor it is bound to.
-        AppCall::PapOpen => {
+        AppCall::PapOpen { token } => {
             let source = office::pap_source(tab);
-            match with_pap(env, win, |s| s.source_open(source)) {
+            match with_pap(env, win, |s| s.source_open(source, &token)) {
                 Ok(on) => Reply::ok(id, json!({ "on": on })),
                 Err(e) => Reply::err(id, e.words()),
             }

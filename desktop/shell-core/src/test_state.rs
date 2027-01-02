@@ -69,6 +69,10 @@ pub struct ShellTestState {
     /// shows while this isn't empty, with "Stop reading" for each (Task 25).
     #[serde(default)]
     pub reading: Vec<String>,
+    /// The names the looking dot listed, each list as it was shown, newest
+    /// last (at most 32): what it showed during a read too short to catch.
+    #[serde(default)]
+    pub reading_seen: Vec<Vec<String>>,
     /// The menu bar's dot is on, for any of its reasons (computer control
     /// looking, a screen session running, apps read, recording, sharing).
     #[serde(default)]

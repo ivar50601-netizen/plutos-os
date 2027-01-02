@@ -1,5 +1,5 @@
 [Unit]
-Description=Pikko recovery menu
+Description=Plutos recovery menu
 Documentation=file:///usr/share/doc/pikko-system/README
 After=systemd-user-sessions.service plymouth-quit-wait.service
 Conflicts=getty@tty1.service greetd.service gdm.service

@@ -18,16 +18,19 @@ change, so a test can see what was typed into it. Its text area is
 #13579B, so a test can find it on screen and click into it.
 
 --fullscreen before any of these covers the whole screen.
+--fullscreen-on-usr1 there instead goes full screen when the process gets
+SIGUSR1 (kill -USR1 PID), as a video player does on a key.
 
 Each run is its own instance (NON_UNIQUE), so a test can open several.
 """
 
+import signal
 import sys
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gio, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 APP_ID = "org.pikkoos.TestApp"
 
@@ -36,6 +39,9 @@ def main() -> int:
     args = sys.argv[1:]
     whole_screen = bool(args) and args[0] == "--fullscreen"
     if whole_screen:
+        args = args[1:]
+    on_signal = bool(args) and args[0] == "--fullscreen-on-usr1"
+    if on_signal:
         args = args[1:]
     refuse = bool(args) and args[0] == "--refuse-close"
     if refuse:
@@ -73,6 +79,13 @@ def main() -> int:
             win.connect("close-request", lambda _w: True)
         if whole_screen:
             win.fullscreen()
+        if on_signal:
+
+            def go_full(*_a: object) -> bool:
+                win.fullscreen()
+                return GLib.SOURCE_CONTINUE
+
+            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, go_full)
         win.present()
 
     app.connect("activate", activate)

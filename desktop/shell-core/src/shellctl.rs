@@ -38,6 +38,9 @@ pub const XML: &str = r#"<node>
     <method name="ForceQuitApp">
       <arg name="app_id" type="s" direction="in"/>
     </method>
+    <method name="LaunchApp">
+      <arg name="desktop_id" type="s" direction="in"/>
+    </method>
     <method name="ShowApproval">
       <arg name="json" type="s" direction="in"/>
     </method>
@@ -137,6 +140,13 @@ pub const CANNED_ASK: &str = "CannedAsk";
 
 /// Opens the Force quit dialog with one app picked; nothing is quit by it.
 pub const FORCE_QUIT_APP: &str = "ForceQuitApp";
+
+/// The App store's Open: starts one installed app, as the dock does (its own
+/// unit, the apps' own display socket), so it never runs as part of the store.
+/// Only the store's own process may call it (the shell checks its program and
+/// unit), and only with the desktop id of an app the launcher shows; no path,
+/// file or argument can be given.
+pub const LAUNCH_APP: &str = "LaunchApp";
 
 /// `Heads() -> s` returns the screens connected now as JSON
 /// (`pikko_shell_core::outputs::heads_to_json`); `ReapplyDisplays()` makes

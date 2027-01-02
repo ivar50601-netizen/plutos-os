@@ -46,7 +46,10 @@ app_build() {
     echo "app_build: the UI build at $PIKKO_UI_DIST has no test app; run desktop/docker/ui-run.sh npm run build:test" >&2
     return 1
   fi
-  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-app-host --features test-hooks
+  if ! cargo build -q --manifest-path desktop/Cargo.toml -p pikko-app-host --features test-hooks; then
+    echo "app_build: pikko-app-host did not build (see cargo's error above)" >&2
+    return 1
+  fi
   APP_BIN="$PWD/desktop/target/debug/pikko-app"
 }
 
@@ -59,11 +62,14 @@ app_start() {
   shift
   case "$app" in
     calculator) APP_BUS=org.pikkoos.Calculator ;;
-    clock) APP_BUS=org.pikkoos.Clock ;;
+    calendar) APP_BUS=org.pikkoos.Calendar ;;
+    contacts) APP_BUS=org.pikkoos.Contacts ;;
     notes) APP_BUS=org.pikkoos.Notes ;;
     files) APP_BUS=org.pikkoos.Files ;;
     viewer) APP_BUS=org.pikkoos.Viewer ;;
+    editor) APP_BUS=org.pikkoos.Editor ;;
     office) APP_BUS=org.pikkoos.Office ;;
+    video) APP_BUS=org.pikkoos.Video ;;
     *)
       # An app in its own folder (desktop/apps/<dir>/app.toml).
       APP_BUS="$(apps_gen_bus "$app")" || { echo "app_start: no app $app" >&2; return 1; }

@@ -181,13 +181,15 @@ fn public(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
             let shared = a == 100 && (64..128).contains(&b);
+            // For protocols (192.0.0.0/24), and kept for later (240.0.0.0/4).
+            let reserved = matches!(v4.octets(), [192, 0, 0, _]) || a >= 240;
             return !(a == 0
                 || shared
+                || reserved
                 || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_multicast()
-                || v4.is_broadcast());
+                || v4.is_multicast());
         }
         IpAddr::V6(v6) => v6,
     };
@@ -198,8 +200,11 @@ fn public(ip: IpAddr) -> bool {
     };
     match s {
         [0, 0, 0, 0, 0, 0 | 0xffff, high, low] => v4(high, low),
+        [0, 0, 0, 0, 0xffff, 0, high, low] => v4(high, low),
         [0x64, 0xff9b, 0, 0, 0, 0, high, low] => v4(high, low),
         [0x2002, high, low, ..] => v4(high, low),
+        // A network's own way to IPv4, which may lead anywhere in it, and Teredo.
+        [0x64, 0xff9b, 1, ..] | [0x2001, 0, ..] => false,
         // Unique local, link-local, the old site-local, and multicast.
         [first, ..] => !matches!(first, 0xfc00..=0xfdff | 0xfe80..=0xfeff | 0xff00..),
     }
@@ -247,7 +252,7 @@ fn fault(e: &glib::Error, online: bool) -> Fault {
 mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, channel};
     use std::thread;
 
@@ -371,7 +376,8 @@ mod tests {
     fn https_connects_and_never_falls_back_to_plain() {
         let (at, asked) = server(|_, c| say(c, "200 OK", b"hello"));
         let url = format!("https://{at}/");
-        let got = glib::MainContext::new().block_on(fetch(&ask(url, 9), true, |_| true));
+        let got =
+            glib::MainContext::new().block_on(fetch(&ask(url, 9), true, |ip| ip.is_loopback()));
         assert_eq!(got, Err(Fault::Failed));
         assert!(asked.recv().unwrap().starts_with('\u{16}'));
         assert!(asked.try_iter().all(|hello| !hello.starts_with("GET")));
@@ -402,15 +408,20 @@ mod tests {
 
     #[test]
     fn a_name_that_leads_nearby_is_not_connected_to() {
-        static LOOKS: AtomicUsize = AtomicUsize::new(0);
+        static LOOKS: Mutex<Vec<IpAddr>> = Mutex::new(Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("https://{}/", listener.local_addr().unwrap());
         // Fine as it is written, as a name is, and not where it leads.
-        let may = |_| LOOKS.fetch_add(1, Ordering::SeqCst) == 0;
+        let may = |ip| {
+            let mut looks = LOOKS.lock().unwrap();
+            looks.push(ip);
+            looks.len() == 1
+        };
         let got = glib::MainContext::new().block_on(fetch(&ask(url, 9), false, may));
         assert_eq!(got, Err(Fault::Refused));
-        assert_eq!(LOOKS.load(Ordering::SeqCst), 2);
+        let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(*LOOKS.lock().unwrap(), [here, here]);
         assert!(listener.accept().is_err());
     }
 
@@ -438,6 +449,11 @@ mod tests {
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
             "2002:7f00:1::",
+            "192.0.0.8",
+            "240.0.0.1",
+            "64:ff9b:1::9df9:518d",
+            "::ffff:0:10.0.0.1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
         ] {
             assert!(!public(ip.parse().unwrap()), "{ip}");
         }
@@ -449,6 +465,11 @@ mod tests {
             "2606:4700::1111",
             "::ffff:157.249.81.141",
             "64:ff9b::9df9:518d",
+            "::ffff:0:157.249.81.141",
+            "192.0.1.1",
+            // Names behind some proxies all lead here.
+            "198.18.0.1",
+            "2001:4860:4860::8888",
         ] {
             assert!(public(ip.parse().unwrap()), "{ip}");
         }

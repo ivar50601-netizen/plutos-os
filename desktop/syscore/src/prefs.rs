@@ -225,6 +225,16 @@ impl PrefKey {
         PrefKey::ScreenAccess,
     ];
 
+    /// The words a yes-or-no setting is kept as, where GNOME keeps it as a
+    /// choice of two words (`(on, off)`): GNOME 50's `reduced-motion` is
+    /// `'reduce'` or `'no-preference'`. The page still says yes or no.
+    pub fn stored_words(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            PrefKey::ReduceMotion => Some(("reduce", "no-preference")),
+            _ => None,
+        }
+    }
+
     pub fn spec(self) -> PrefSpec {
         use PrefKey::*;
         use PrefType as T;

@@ -282,3 +282,67 @@ fn a_macro_excel_file_opens_to_read_only() {
     assert!(err.contains("macros"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
+
+#[test]
+fn a_date_typed_into_an_excel_file_with_no_styles_part_saves() {
+    let home = Home::new("xlsx-no-styles");
+    let path = home.put("excel-minimal.xlsx");
+    let original = std::fs::read(&path).unwrap();
+    let m = SheetsModule::new(
+        home.0.join("state"),
+        std::process::id(),
+        0,
+        PathBuf::from("/nonexistent"),
+    );
+    let roots = home.roots();
+    let info = m.open(1, &path, &roots).expect("opens");
+    assert_eq!(info["format"], "xlsx");
+    let c = m
+        .set_cell(1, book_of(&info), 0, 0, 3, "2026-12-25")
+        .unwrap();
+    assert_eq!(c["cells"][0]["fmt"], "date", "{c}");
+    m.save(1, book_of(&info), &roots)
+        .expect("a typed date saves into a file with no styles part");
+    let backup = home.0.join("orig.xlsx");
+    std::fs::write(&backup, &original).unwrap();
+    assert_eq!(
+        changed(&backup, &path),
+        [
+            "[Content_Types].xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+            "xl/workbook.xml",
+            "xl/worksheets/sheet1.xml"
+        ]
+    );
+    // Opened again, the date and what was there before are all in it.
+    let again = SheetsModule::new(
+        home.0.join("state2"),
+        std::process::id(),
+        0,
+        PathBuf::from("/nonexistent"),
+    );
+    let info = again.open(2, &path, &roots).expect("opens again");
+    let w = again.window(2, 0, 0, 1, 0, 4).unwrap();
+    let shown: Vec<(String, String)> = w["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["shown"].as_str().unwrap().to_owned(),
+                c["fmt"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("2".to_owned(), "general".to_owned()),
+            ("3".to_owned(), "general".to_owned()),
+            ("5".to_owned(), "general".to_owned()),
+            ("2026-12-25".to_owned(), "date".to_owned()),
+        ],
+        "{info}"
+    );
+}

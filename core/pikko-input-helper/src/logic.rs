@@ -329,14 +329,21 @@ pub fn element_name(p: &NameParts) -> String {
         .into_iter()
         .find(|s| !s.trim().is_empty())
         .unwrap_or("");
-    chosen
+    // Control characters are spaces, and a run of whitespace is one space.
+    let one_line = chosen
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
-        .trim()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    // The cut can land just after a space.
+    one_line
         .chars()
         .take(NAME_CAP)
-        .collect()
+        .collect::<String>()
+        .trim_end()
+        .to_string()
 }
 
 /// Roles a person clicks or types into.
@@ -1103,6 +1110,32 @@ mod tests {
             ..base
         });
         assert_eq!(capped.chars().count(), NAME_CAP);
+    }
+
+    #[test]
+    fn a_name_has_single_spaces_and_no_space_at_either_end() {
+        let name = |title: &str| {
+            element_name(&NameParts {
+                role: "AXButton",
+                title,
+                ..Default::default()
+            })
+        };
+        // A line break inside a name is one space, not two.
+        assert_eq!(name("Save\r\nAll"), "Save All");
+        assert_eq!(name("a  b   c"), "a b c");
+        assert_eq!(name("a \t\n b"), "a b");
+        assert_eq!(name("  padded \r\n"), "padded");
+        // A cut that lands on a space leaves no space behind.
+        let word = "x".repeat(NAME_CAP - 1);
+        assert_eq!(name(&format!("{word} tail")), word);
+        let cut = name(&format!("{word}  \r\n tail"));
+        assert_eq!(cut, word);
+        assert!(!cut.ends_with(' '));
+        // A cut that doesn't land on a space keeps the word's start.
+        let long = format!("{} {}", "y".repeat(NAME_CAP - 3), "z".repeat(10));
+        assert_eq!(name(&long), format!("{} zz", "y".repeat(NAME_CAP - 3)));
+        assert_eq!(name(&long).chars().count(), NAME_CAP);
     }
 
     #[test]

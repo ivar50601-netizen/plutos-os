@@ -1,0 +1,58 @@
+{
+  "about": "Small open-weight models the PAP bench measures on the on-device route (plutos-os issue 99). Each is one file at a fixed commit of its maker's own repository on Hugging Face (repo), with its SHA-256; fetch.sh downloads only these and checks every byte. All four are Apache-2.0, ungated, and need no account or key. The server is llama.cpp's llama-server, as pinned in ../../offline/model.lock.",
+  "models": [
+    {
+      "id": "qwen3-4b-q4_k_m",
+      "name": "Qwen3-4B",
+      "params": "4.0B",
+      "quant": "Q4_K_M",
+      "licence": "Apache-2.0",
+      "repo": "Qwen/Qwen3-4B-GGUF",
+      "commit": "bc640142c66e1fdd12af0bd68f40445458f3869b",
+      "file": "Qwen3-4B-Q4_K_M.gguf",
+      "bytes": 2497280256,
+      "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+      "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf"
+    },
+    {
+      "id": "qwen3-1.7b-q8_0",
+      "name": "Qwen3-1.7B",
+      "params": "1.7B (2.0B with embeddings)",
+      "quant": "Q8_0",
+      "licence": "Apache-2.0",
+      "repo": "Qwen/Qwen3-1.7B-GGUF",
+      "commit": "90862c4b9d2787eaed51d12237eafdfe7c5f6077",
+      "file": "Qwen3-1.7B-Q8_0.gguf",
+      "bytes": 1834426016,
+      "sha256": "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+      "url": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf"
+    },
+    {
+      "id": "ministral-3-3b-instruct-2512-q4_k_m",
+      "name": "Ministral 3 3B Instruct 2512",
+      "params": "3.4B language model (the 0.4B vision encoder is a separate file, not used)",
+      "quant": "Q4_K_M",
+      "licence": "Apache-2.0",
+      "repo": "mistralai/Ministral-3-3B-Instruct-2512-GGUF",
+      "commit": "eb599d408350ea2bb60452cb86be7c7b2fc28227",
+      "file": "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+      "bytes": 2147023008,
+      "sha256": "9ed150d4367e68df0ac8e1540f6ddc65b42d0ee26378329d1ecbca60f93fc5f8",
+      "url": "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/eb599d408350ea2bb60452cb86be7c7b2fc28227/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf"
+    },
+    {
+      "id": "granite-4.2-3b-q4_k_m",
+      "name": "Granite 4.2 3B",
+      "params": "3B",
+      "quant": "Q4_K_M",
+      "licence": "Apache-2.0",
+      "repo": "ibm-granite/granite-4.2-3b-GGUF",
+      "commit": "c40945d71cd90f249a56985e8155551a9188dc30",
+      "file": "granite-4.2-3b-Q4_K_M.gguf",
+      "bytes": 2244011552,
+      "sha256": "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5",
+      "url": "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf",
+      "note": "A reasoning model; run with thinking off (llama-server --reasoning off)."
+    }
+  ]
+}

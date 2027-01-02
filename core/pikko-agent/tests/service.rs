@@ -1335,7 +1335,8 @@ async fn status_lists_features() {
             "snapshot",
             "phone_events",
             "file_results",
-            "standing_jobs"
+            "standing_jobs",
+            "repeat_offers"
         ]
     );
     assert_eq!(
@@ -1360,6 +1361,7 @@ async fn status_lists_features() {
             "phone_events",
             "file_results",
             "standing_jobs",
+            "repeat_offers",
             "local_model"
         ]
     );
@@ -1398,4 +1400,107 @@ async fn a_local_model_that_stops_answering_drops_the_feature() {
             .iter()
             .any(|f| f == "local_model")
     );
+}
+
+#[tokio::test]
+async fn letting_an_always_ask_action_just_do_it_is_not_called_saved() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![], &ran);
+    let said = |r: Response| match r {
+        Response::Done { message, .. } => message,
+        other => panic!("{other:?}"),
+    };
+    let set = |action: &str, tier| Request::SetTier {
+        action: action.into(),
+        tier,
+    };
+    for action in ["storage.delete", "apps.install", "online.send"] {
+        let m = said(svc.handle(set(action, pikko_agent::Tier::JustDoesIt)).await);
+        assert!(m.contains("always asks first"), "{action}: {m}");
+        assert!(!m.contains("Saved"), "{action}: {m}");
+    }
+    let m = said(
+        svc.handle(set("storage.*", pikko_agent::Tier::JustDoesIt))
+            .await,
+    );
+    assert!(m.contains("always ask first"), "{m}");
+    // Saying "off" or "asks first" is saved as asked, and so is an ordinary action.
+    let m = said(
+        svc.handle(set("storage.delete", pikko_agent::Tier::Off))
+            .await,
+    );
+    assert_eq!(m, "Saved.");
+    let m = said(
+        svc.handle(set("audio.volume", pikko_agent::Tier::JustDoesIt))
+            .await,
+    );
+    assert_eq!(m, "Saved.");
+}
+
+#[tokio::test]
+async fn declining_an_id_that_is_not_waiting_says_so() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    // An approval is waiting after the page read.
+    let svc = service(vec![call("page.read"), call("audio.set_volume")], &ran);
+    let resp = svc
+        .handle(Request::Ask {
+            text: "why is my laptop slow".into(),
+            stream: false,
+            accept: vec![],
+        })
+        .await;
+    let Response::NeedsApproval { id, .. } = resp else {
+        panic!("expected an approval: {resp:?}");
+    };
+    // An id nobody was ever asked about.
+    let resp = svc
+        .handle(Request::Decline {
+            id: uuid::Uuid::new_v4(),
+        })
+        .await;
+    match resp {
+        Response::Error { message } => {
+            assert!(message.contains("nothing to decline"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    // The real one is still waiting, and declining it works exactly once.
+    assert!(matches!(
+        svc.handle(Request::Decline { id }).await,
+        Response::Done { .. }
+    ));
+    assert!(matches!(
+        svc.handle(Request::Decline { id }).await,
+        Response::Error { .. }
+    ));
+}
+
+#[tokio::test]
+async fn pending_approvals_lists_what_pending_leaves_out() {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let svc = service(vec![call("page.read"), call("audio.set_volume")], &ran);
+    let list = |r: Response| match r {
+        Response::Pending(q) => q,
+        other => panic!("{other:?}"),
+    };
+    assert!(list(svc.handle(Request::PendingApprovals).await).is_empty());
+    let Response::NeedsApproval { id, summary, .. } = svc
+        .handle(Request::Ask {
+            text: "why is my laptop slow".into(),
+            stream: false,
+            accept: vec![],
+        })
+        .await
+    else {
+        panic!("expected an approval");
+    };
+    let held = list(svc.handle(Request::PendingApprovals).await);
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].id, id);
+    assert_eq!(held[0].summary, summary);
+    // `Pending` is what it was: screen questions only.
+    assert!(list(svc.handle(Request::Pending).await).is_empty());
+    // Once it is answered it is no longer listed.
+    svc.handle(Request::Decline { id }).await;
+    assert!(list(svc.handle(Request::PendingApprovals).await).is_empty());
 }

@@ -54,3 +54,45 @@ fn extensions_are_the_documented_ones() {
     assert_eq!(Kind::Sheet.extension(), "pikkosheet");
     assert_eq!(Kind::Deck.extension(), "pikkoslides");
 }
+
+#[test]
+fn the_body_alone_is_read_without_the_pictures() {
+    use std::io::Cursor;
+    // The picture is not one at all, and isn't looked at.
+    let asset = format!("assets/{}", "a".repeat(64));
+    let bytes = zip_of(&[("body.json", BODY), (asset.as_str(), b"not a picture")]);
+    let (kind, body) = load_body(Cursor::new(&bytes), MAX_BODY_BYTES).unwrap();
+    assert_eq!(kind, Kind::Doc);
+    assert!(matches!(body, Body::Doc(d) if d.title == "T"));
+    // Its own cap, on what comes out.
+    assert!(matches!(
+        load_body(Cursor::new(&bytes), BODY.len() - 1),
+        Err(DocError::TooBig(_))
+    ));
+    assert!(load_body(Cursor::new(&bytes), BODY.len()).is_ok());
+}
+
+#[test]
+fn a_body_that_is_not_there_is_an_error_and_never_a_panic() {
+    use std::io::Cursor;
+    let good = zip_of(&[("body.json", BODY)]);
+    let many: Vec<String> = (0..2100).map(|i| format!("p{i}")).collect();
+    let many: Vec<(&str, &[u8])> = many.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    assert!(matches!(
+        load_body(Cursor::new(zip_of(&many)), MAX_BODY_BYTES),
+        Err(DocError::TooBig(_))
+    ));
+    for bad in [
+        Vec::new(),
+        b"hello".to_vec(),
+        vec![0; 4096],
+        zip_of(&[]),
+        zip_of(&[("body.json", b"{}")]),
+        good[..good.len() / 2].to_vec(),
+    ] {
+        assert!(matches!(
+            load_body(Cursor::new(bad), MAX_BODY_BYTES),
+            Err(DocError::Malformed(_))
+        ));
+    }
+}

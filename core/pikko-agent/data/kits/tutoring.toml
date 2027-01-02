@@ -1,0 +1,38 @@
+# A starter kit (SPEC-0037). Written by us and built into agentd: a page can
+# pick this kit and fill in the business's details, never change what is here.
+# Slice 1 offers the templates; the apps and jobs are checked when this file
+# loads and offered from slice 2.
+id = "tutoring"
+name = "Tutoring"
+described = "tutoring"
+words = [
+  "tutor", "tutors", "tutoring", "tuition", "lesson", "lessons", "homework",
+  "exam", "exams", "revision", "pupil", "pupils", "student", "students",
+  "gcse", "maths", "tutoring business",
+]
+
+[[templates]]
+template = "invoice"
+title = "Invoice for lessons"
+fill = true
+
+[[templates]]
+template = "letter"
+title = "Letter to parents"
+fill = true
+
+[[templates]]
+template = "timetable"
+title = "Lesson timetable"
+
+[[apps]]
+name = "Pupils"
+describe = "Pupils: name, parent's phone, subject, lessons paid or not"
+
+[[jobs]]
+name = "Unpaid lessons"
+what = "Every Friday, list the lessons that aren't paid yet in my Pupils app."
+schedule = { kind = "weekly", day = "fri", at = "17:00" }
+looks_at = ["apps"]
+does = "Lists the unpaid lessons. Changes nothing."
+never = ["Send messages"]

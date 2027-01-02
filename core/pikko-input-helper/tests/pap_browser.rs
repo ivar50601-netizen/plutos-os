@@ -449,6 +449,8 @@ async fn an_invoke_goes_with_what_was_judged() {
         params: Vec::new(),
         change_id: String::new(),
         deadline_unix_ms: 123,
+        approved_risk: None,
+        expect: None,
     };
     let rx = with_doc(&shared, ADDRESS, |src| {
         src.send_invoke_expecting(inv(9), expect_from_node("Send", &desc))

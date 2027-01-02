@@ -577,6 +577,19 @@ fn a_text_field_around_a_password_field_is_secure_too() {
         "its text is never asked for: {:?}",
         reader.detail_calls
     );
+    // A picture blacks out the outer field and the password field, not the
+    // window.
+    let inner = nodes
+        .iter()
+        .find(|n| n.role == Role::PasswordInput)
+        .unwrap();
+    let black = blacked_out(&nodes);
+    assert!(
+        black.contains(&outer.id) && black.contains(&inner.id),
+        "{black:?}"
+    );
+    assert!(!black.contains(&nodes[0].id), "{black:?}");
+    assert_never_sent(&nodes, "hunter2");
 }
 
 #[test]
@@ -608,6 +621,229 @@ fn a_text_field_two_levels_above_a_password_field_is_secure_too() {
     );
     // Counted, for the read's log line (only this test takes the count).
     assert!(pikko::atspi::take_wrapped_passwords() >= 1);
+    // The panel between them is no text field: not secure, and no value.
+    let middle = nodes
+        .iter()
+        .find(|n| n.role == Role::GenericContainer)
+        .unwrap();
+    assert!(!middle.states.contains(States::SECURE));
+    assert_eq!(middle.value, None);
+    let inner = nodes
+        .iter()
+        .find(|n| n.role == Role::PasswordInput)
+        .unwrap();
+    // A picture blacks out the outer field and the password field, not the
+    // window.
+    let black = blacked_out(&nodes);
+    assert!(
+        black.contains(&outer.id) && black.contains(&inner.id),
+        "{black:?}"
+    );
+    assert!(!black.contains(&nodes[0].id), "{black:?}");
+    assert_never_sent(&nodes, "hunter2");
+}
+
+/// The ids of the nodes a picture of this one window's read blacks out, as
+/// agentd decides it (`hidden_elements`), the window under a desktop.
+fn blacked_out(nodes: &[Node]) -> Vec<u64> {
+    const DESKTOP: u64 = u64::MAX;
+    let mut all = vec![Node {
+        id: DESKTOP,
+        role: Role::Desktop,
+        children: vec![nodes[0].id],
+        ..Node::default()
+    }];
+    all.extend(nodes.iter().cloned());
+    let m = pap_tree::Mirror::from_tree(1, DESKTOP, all, None);
+    pikko_agent::computer::pap::hidden_elements(&m)
+        .iter()
+        .map(|e| e.id.0.trim_start_matches('#').parse().unwrap())
+        .collect()
+}
+
+/// `text` is in no node's name, description, value or text.
+fn assert_never_sent(nodes: &[Node], text: &str) {
+    for n in nodes {
+        assert!(!format!("{n:?}").contains(text), "{text:?} is in {n:#?}");
+    }
+}
+
+fn password(name: &str, y: i32) -> Value {
+    let mut p = node("password text", name, &["editable", "sensitive"], y);
+    p["value"] = json!("hunter2");
+    p
+}
+
+#[test]
+fn a_password_field_directly_in_a_window_is_blacked_out_and_the_window_is_not() {
+    // A small sign-in window (#733): only the password box is black.
+    let mut ids = IdAlloc::new();
+    let mut user = node("text", "Username", &["editable", "sensitive"], 10);
+    user["value"] = json!("alice");
+    let (out, _) = bridge_with(
+        &made_up(json!([user, password("Password", 40)])),
+        &[made_up_window()],
+        &mut ids,
+        Caps::desktop(),
+    );
+    let (nodes, window) = only_read(out);
+    let w = &nodes[0];
+    assert_eq!(w.id, window);
+    assert!(!w.states.contains(States::SECURE), "{w:#?}");
+    assert_eq!(w.value, None);
+    assert!(!w.actions.contains(&3), "no set_value on the window");
+    let p = named(&nodes, Role::PasswordInput, "Password");
+    assert!(p.states.contains(States::SECURE));
+    assert_eq!(p.value, None);
+    assert!(!p.actions.contains(&3));
+    assert_eq!(blacked_out(&nodes), vec![p.id]);
+    assert_never_sent(&nodes, "hunter2");
+    // The user name field is no password field and wraps none.
+    let u = named(&nodes, Role::TextInput, "Username");
+    assert!(!u.states.contains(States::SECURE));
+    assert_eq!(u.value, Some(NodeValue::Text("alice".into())));
+}
+
+#[test]
+fn a_pane_two_levels_above_a_password_field_is_not_blacked_out() {
+    let mut ids = IdAlloc::new();
+    let mut filler = node("filler", "", &["sensitive"], 40);
+    filler["children"] = json!([password("Password", 40)]);
+    let mut pane = node("panel", "Sign in", &["sensitive"], 10);
+    pane["value"] = json!("hunter2 in the pane");
+    pane["children"] = json!([filler]);
+    let (out, _) = bridge_with(
+        &made_up(json!([pane])),
+        &[made_up_window()],
+        &mut ids,
+        Caps::desktop(),
+    );
+    let (nodes, _) = only_read(out);
+    let pane = named(&nodes, Role::GenericContainer, "Sign in");
+    let filler = nodes
+        .iter()
+        .find(|n| n.role == Role::GenericContainer && n.name.is_empty())
+        .unwrap();
+    for n in [&nodes[0], pane, filler] {
+        assert!(!n.states.contains(States::SECURE), "{n:#?}");
+        assert_eq!(n.value, None, "{n:#?}");
+        assert!(!n.actions.contains(&3), "{n:#?}");
+    }
+    let p = named(&nodes, Role::PasswordInput, "Password");
+    assert!(p.states.contains(States::SECURE));
+    assert_eq!(blacked_out(&nodes), vec![p.id]);
+    assert_never_sent(&nodes, "hunter2");
+}
+
+#[test]
+fn a_field_around_a_password_field_that_takes_no_typing_keeps_its_value_out() {
+    // Not a text field, so not blacked out; its value still never leaves.
+    let mut ids = IdAlloc::new();
+    let mut cell = node("table cell", "Secret", &["sensitive"], 10);
+    cell["value"] = json!("near-secret");
+    cell["children"] = json!([password("Password", 10)]);
+    let mut dial = node("slider", "Strength", &["sensitive"], 60);
+    dial["value"] = json!(42.5);
+    dial["children"] = json!([password("Again", 60)]);
+    let (out, _) = bridge_with(
+        &made_up(json!([cell, dial])),
+        &[made_up_window()],
+        &mut ids,
+        Caps::desktop(),
+    );
+    let (nodes, _) = only_read(out);
+    let cell = named(&nodes, Role::Cell, "Secret");
+    let dial = named(&nodes, Role::Slider, "Strength");
+    for n in [cell, dial] {
+        assert!(!n.states.contains(States::SECURE), "{n:#?}");
+        assert_eq!(n.value, None, "{n:#?}");
+        assert!(!n.actions.contains(&3), "{n:#?}");
+    }
+    let mut black = blacked_out(&nodes);
+    black.sort_unstable();
+    let mut want = vec![
+        named(&nodes, Role::PasswordInput, "Password").id,
+        named(&nodes, Role::PasswordInput, "Again").id,
+    ];
+    want.sort_unstable();
+    assert_eq!(black, want);
+    assert_never_sent(&nodes, "near-secret");
+    assert_never_sent(&nodes, "hunter2");
+}
+
+#[test]
+fn a_text_field_the_reader_left_unmarked_around_a_password_field_is_secure() {
+    // Not editable, so the reader didn't mark it; it is a text field by its
+    // role, so the bridge does.
+    let mut ids = IdAlloc::new();
+    let mut outer = node("text", "Password", &["sensitive"], 10);
+    outer["value"] = json!("hunter2 outside");
+    outer["children"] = json!([password("", 10)]);
+    let (out, _) = bridge_with(
+        &made_up(json!([outer])),
+        &[made_up_window()],
+        &mut ids,
+        Caps::desktop(),
+    );
+    let (nodes, _) = only_read(out);
+    let outer = named(&nodes, Role::TextInput, "Password");
+    assert!(outer.states.contains(States::SECURE));
+    assert_eq!(outer.value, None);
+    let inner = nodes
+        .iter()
+        .find(|n| n.role == Role::PasswordInput)
+        .unwrap();
+    let mut black = blacked_out(&nodes);
+    black.sort_unstable();
+    let mut want = vec![outer.id, inner.id];
+    want.sort_unstable();
+    assert_eq!(black, want);
+    assert_never_sent(&nodes, "hunter2");
+}
+
+#[test]
+fn a_password_field_with_no_box_leaves_what_holds_it_black() {
+    // Failing closed: a password field that can't be blacked out by itself
+    // (no box, an empty one, or left out of the read) is blacked out with
+    // what holds it, as before. With no box at all the walker already hides
+    // the window whole.
+    let none = json!(null);
+    let empty = json!({"x": 10, "y": 40, "width": 0, "height": 20});
+    let boxed = json!({"x": 10, "y": 40, "width": 100, "height": 20});
+    let cut = Caps {
+        window_nodes: 2,
+        ..Caps::desktop()
+    };
+    for (extents, caps, must_read) in [
+        (none, Caps::desktop(), false),
+        (empty, Caps::desktop(), false),
+        (boxed, cut, true),
+    ] {
+        let mut ids = IdAlloc::new();
+        let mut p = password("Password", 40);
+        p["extents"] = extents.clone();
+        let mut pane = node("panel", "Sign in", &["sensitive"], 10);
+        pane["children"] = json!([p]);
+        let (out, _) = bridge_with(&made_up(json!([pane])), &[made_up_window()], &mut ids, caps);
+        assert_eq!(out.len(), 1);
+        let nodes = match out.into_iter().next().unwrap().1 {
+            BridgeRead::Read(nodes, _) => nodes,
+            BridgeRead::HiddenWhole { .. } if !must_read => continue,
+            other => panic!("{extents}: {other:?}"),
+        };
+        let boxed_field = |n: &Node| {
+            n.role == Role::PasswordInput && n.bounds.is_some_and(|b| b.w > 0 && b.h > 0)
+        };
+        assert!(
+            !nodes.iter().any(boxed_field),
+            "{extents}: the case has a password field with a box"
+        );
+        let pane = named(&nodes, Role::GenericContainer, "Sign in");
+        assert!(pane.states.contains(States::SECURE), "{extents}: {pane:#?}");
+        assert!(nodes[0].states.contains(States::SECURE), "{extents}");
+        assert!(blacked_out(&nodes).contains(&nodes[0].id), "{extents}");
+        assert_never_sent(&nodes, "hunter2");
+    }
 }
 
 #[test]

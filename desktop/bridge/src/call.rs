@@ -24,7 +24,9 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 use crate::event::{MediaAction, RingKind};
-use crate::home::{HomeClockAct, HomeConflict, HomeJobAct, HomeJobSpec, HomeOpenWith};
+use crate::home::{
+    HomeClockAct, HomeConflict, HomeJobAct, HomeJobSpec, HomeOfferAnswer, HomeOpenWith,
+};
 use crate::surface::Namespace;
 
 /// One request from a surface: `{"id": 1, "body": {"call": "...", "args": {...}}}`.
@@ -186,6 +188,12 @@ pub enum Call {
     HomeJobAct {
         id: Uuid,
         act: HomeJobAct,
+    },
+    /// The answer to a suggestion card (`Event::HomeOffer`). Make on an app
+    /// suggestion comes back as an approval card (`apps.make` asks first).
+    HomeOfferAnswer {
+        id: Uuid,
+        answer: HomeOfferAnswer,
     },
     /// Agent mode: a run's review, as `HomeReview`. Also what the card reads
     /// again after a restart.
@@ -823,6 +831,9 @@ pub enum ShellTarget {
     Settings,
     /// The App store (the Pikko menu's **App store**).
     AppStore,
+    /// The question the home asks while windows cover it (the menu bar's
+    /// mark): the home's side panel opens with it in sight.
+    Question,
 }
 
 /// What [`Call::PowerRequest`] may ask for.
@@ -880,6 +891,7 @@ impl Call {
             | Call::HomeJobs
             | Call::HomeJobCreate { .. }
             | Call::HomeJobAct { .. }
+            | Call::HomeOfferAnswer { .. }
             | Call::ReviewOpen { .. }
             | Call::ReviewUndo { .. }
             | Call::ReviewAccept { .. }

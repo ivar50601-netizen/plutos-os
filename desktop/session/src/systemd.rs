@@ -363,3 +363,139 @@ pub(crate) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     // SAFETY: pipe2 succeeded, so both fds are open and owned only here.
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| {
+            pairs
+                .iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn from_env_uses_an_absolute_config_home() {
+        let d = AutostartDirs::from_env(env(&[
+            ("XDG_CONFIG_HOME", "/cfg"),
+            ("HOME", "/home/a"),
+            ("XDG_CONFIG_DIRS", "/etc/one:/etc/two"),
+        ]));
+        assert_eq!(d.user, PathBuf::from("/cfg/autostart"));
+        assert_eq!(
+            d.system,
+            vec![
+                PathBuf::from("/etc/one/autostart"),
+                PathBuf::from("/etc/two/autostart")
+            ]
+        );
+    }
+
+    #[test]
+    fn from_env_falls_back_to_home_for_a_relative_or_missing_config_home() {
+        for home in [Some("relative/cfg"), Some(""), None] {
+            let mut pairs = vec![("HOME", "/home/a")];
+            if let Some(h) = home {
+                pairs.push(("XDG_CONFIG_HOME", h));
+            }
+            let d = AutostartDirs::from_env(env(&pairs));
+            assert_eq!(
+                d.user,
+                PathBuf::from("/home/a/.config/autostart"),
+                "{home:?}"
+            );
+        }
+        // Neither: a folder that does not exist, never the current directory.
+        let d = AutostartDirs::from_env(env(&[]));
+        assert_eq!(d.user, PathBuf::from("/nonexistent/autostart"));
+    }
+
+    #[test]
+    fn from_env_defaults_the_system_folder_and_drops_relative_entries() {
+        for dirs in [None, Some("")] {
+            let mut pairs = vec![("HOME", "/h")];
+            if let Some(v) = dirs {
+                pairs.push(("XDG_CONFIG_DIRS", v));
+            }
+            let d = AutostartDirs::from_env(env(&pairs));
+            assert_eq!(
+                d.system,
+                vec![PathBuf::from("/etc/xdg/autostart")],
+                "{dirs:?}"
+            );
+        }
+        let d = AutostartDirs::from_env(env(&[
+            ("HOME", "/h"),
+            ("XDG_CONFIG_DIRS", "rel:/etc/abs::./x:/etc/two"),
+        ]));
+        assert_eq!(
+            d.system,
+            vec![
+                PathBuf::from("/etc/abs/autostart"),
+                PathBuf::from("/etc/two/autostart")
+            ]
+        );
+    }
+
+    fn dirs_in(root: &Path) -> AutostartDirs {
+        let user = root.join("user");
+        let system = root.join("system");
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        AutostartDirs {
+            user,
+            system: vec![system],
+        }
+    }
+
+    #[test]
+    fn find_prefers_the_users_copy_over_the_systems() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        fs::write(d.system[0].join("both.desktop"), "[Desktop Entry]\n").unwrap();
+        fs::write(d.user.join("both.desktop"), "[Desktop Entry]\n").unwrap();
+        fs::write(d.system[0].join("sys-only.desktop"), "[Desktop Entry]\n").unwrap();
+        assert_eq!(d.find("both"), Some(d.user.join("both.desktop")));
+        assert_eq!(
+            d.find("sys-only"),
+            Some(d.system[0].join("sys-only.desktop"))
+        );
+        assert_eq!(d.find("missing"), None);
+    }
+
+    #[test]
+    fn find_refuses_ids_that_start_with_a_dot_or_hold_a_slash() {
+        let t = tempfile::tempdir().unwrap();
+        let d = dirs_in(t.path());
+        fs::write(d.user.join(".hidden.desktop"), "[Desktop Entry]\n").unwrap();
+        fs::create_dir(d.user.join("sub")).unwrap();
+        fs::write(d.user.join("sub/x.desktop"), "[Desktop Entry]\n").unwrap();
+        fs::write(t.path().join("outside.desktop"), "[Desktop Entry]\n").unwrap();
+        for id in [".hidden", "sub/x", "../outside", "/abs", "", "a b", "x\0y"] {
+            assert_eq!(d.find(id), None, "{id:?}");
+        }
+    }
+
+    #[test]
+    fn valid_desktop_ids() {
+        for ok in ["my-app", "org.a.B", "a_b+c", "my-app@x", "9"] {
+            assert!(valid_desktop_id(ok), "{ok}");
+        }
+        for bad in ["", ".x", "a/b", "a b", "a;b", "é"] {
+            assert!(!valid_desktop_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn scope_name_escapes_dash_and_at_as_systemd_does() {
+        assert_eq!(
+            scope_name("my-app@x", 7),
+            "app-pikko-my\\x2dapp\\x40x-7.scope"
+        );
+        assert_eq!(scope_name("org.a_b:c", 42), "app-pikko-org.a_b:c-42.scope");
+        assert_eq!(scope_name("a+b", 1), "app-pikko-a\\x2bb-1.scope");
+    }
+}

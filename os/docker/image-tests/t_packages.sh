@@ -90,7 +90,12 @@ install_lists_match_built_files() {
         /*) [ "$mode" = link ] || missing="$missing $pkg:$src" ;;
         *) [ -e "$OS/$src" ] || missing="$missing $pkg:$src" ;;
       esac
-      dpkg-deb -c "$deb" | awk '{ print $6 }' | sed 's|^\./||' | grep -qxF "$dst" || notin="$notin $pkg:$dst"
+      # dpkg-deb -c ends a folder's name with "/": a tree is a folder, and it must not be empty.
+      if [ "$mode" = tree ]; then
+        dpkg-deb -c "$deb" | awk '{ print $6 }' | sed 's|^\./||' | grep -q "^$dst/." || notin="$notin $pkg:$dst/"
+      else
+        dpkg-deb -c "$deb" | awk '{ print $6 }' | sed 's|^\./||' | grep -qxF "$dst" || notin="$notin $pkg:$dst"
+      fi
     done <"$l"
   done
   [ -z "$missing" ] || { bad $t "missing after build-debs.sh:$missing"; return; }
@@ -111,15 +116,17 @@ install_lists_match_built_files() {
   ok $t "$(echo "$bins" | wc -w) binaries"
 }
 
-# Hash of what installing may change: /etc (minus dpkg's own state), enabled units, homes.
-state_hash() { # ROOT
+# What installing may change: /etc (minus dpkg's own state), enabled units, homes. SHIPPED
+# lists the files the packages carry themselves (dpkg-deb -c), which are left out: a file a
+# package ships is its content, not a change made by installing it.
+state_list() { # ROOT [SHIPPED]
   (cd "$1" && find etc home root -xdev \( -type f -o -type l \) \
-    ! -path 'etc/ld.so.cache' ! -path 'etc/apt/*' -print0 2>/dev/null | sort -z |
-    xargs -0 -r sha256sum 2>/dev/null; find etc/systemd -type l -printf '%p -> %l\n' 2>/dev/null | sort) | sha256sum | cut -d' ' -f1
+    ! -path 'etc/ld.so.cache' ! -path 'etc/apt/*' -print 2>/dev/null | grep -vxFf "${2:-/dev/null}" | sort |
+    tr '\n' '\0' | xargs -0 -r sha256sum 2>/dev/null; find etc/systemd -type l -printf '%p -> %l\n' 2>/dev/null | sort)
 }
 
 packages_have_no_maintainer_scripts_and_installing_changes_nothing() {
-  local t=packages_have_no_maintainer_scripts_and_installing_changes_nothing d p c r h0 h1 s
+  local t=packages_have_no_maintainer_scripts_and_installing_changes_nothing d p c r s
   for p in pikko-os pikko-convert pikko-system pikko-live; do
     d="$(ls "$IMG_DEBS/${p}_"*.deb 2>/dev/null | head -n 1)"
     [ -n "$d" ] || { bad $t "no $p deb"; return; }
@@ -140,14 +147,24 @@ packages_have_no_maintainer_scripts_and_installing_changes_nothing() {
   done
   rm -rf "$s"
   r="$(clean_root)" || { bad $t "could not make a clean root: $(tail -n 3 "$IMG_WORK/clean-root.log")"; return; }
-  h0="$(state_hash "$r")"
   cp "$IMG_DEBS"/pikko-system_*.deb "$IMG_DEBS"/pikko-live_*.deb "$r/tmp/"
-  in_chroot "$r" sh -c 'apt-get -qq update && apt-get -y -qq install /tmp/pikko-system_*.deb /tmp/pikko-live_*.deb' >"$IMG_WORK/install-sys-live.log" 2>&1 ||
+  # Their dependencies (calamares, fwupd, cryptsetup...) set up /etc as Ubuntu's packages do;
+  # that is theirs. So: everything installed once, then only the two purged (they have no
+  # scripts, so that only removes their files), and the change is measured on installing the
+  # two alone again.
+  in_chroot "$r" sh -c 'apt-get -qq update && apt-get -y -qq install /tmp/pikko-system_*.deb /tmp/pikko-live_*.deb && dpkg --purge pikko-live pikko-system' >"$IMG_WORK/install-sys-live.log" 2>&1 ||
+    { bad $t "installing pikko-system and pikko-live (with their dependencies) failed: $(tail -n 3 "$IMG_WORK/install-sys-live.log")"; return; }
+  for p in "$r"/tmp/pikko-system_*.deb "$r"/tmp/pikko-live_*.deb; do
+    dpkg-deb -c "$p" | awk '{ print $6 }' | sed 's|^\./||; s|/$||'
+  done >"$IMG_WORK/shipped.txt"
+  state_list "$r" "$IMG_WORK/shipped.txt" >"$IMG_WORK/state-before.txt"
+  in_chroot "$r" sh -c 'dpkg -i /tmp/pikko-system_*.deb /tmp/pikko-live_*.deb' >>"$IMG_WORK/install-sys-live.log" 2>&1 ||
     { bad $t "installing pikko-system and pikko-live failed: $(tail -n 3 "$IMG_WORK/install-sys-live.log")"; return; }
   rm -f "$r"/tmp/*.deb
-  h1="$(state_hash "$r")"
-  [ "$h0" = "$h1" ] || { bad $t "installing pikko-system and pikko-live changed /etc, unit links or homes"; return; }
-  ok $t
+  state_list "$r" "$IMG_WORK/shipped.txt" >"$IMG_WORK/state-after.txt"
+  cmp -s "$IMG_WORK/state-before.txt" "$IMG_WORK/state-after.txt" ||
+    { bad $t "installing pikko-system and pikko-live changed /etc, unit links or homes: $(diff "$IMG_WORK/state-before.txt" "$IMG_WORK/state-after.txt" | grep '^[<>]' | head -n 5 | tr '\n' ' ')"; return; }
+  ok $t "$(wc -l <"$IMG_WORK/shipped.txt") shipped paths left out"
 }
 
 no_ai_model_in_the_image() {

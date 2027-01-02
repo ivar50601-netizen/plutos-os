@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+# The first version whose prerm leaves the marker postinst looks for.
+FIRST_WITH_MARKER="0.4.2~"
+# `preinst install <old-version>` means the package was removed (its config
+# files were kept) and is being installed again; an upgrade is `preinst
+# upgrade <old-version>`, and a first install has no old version. A package an
+# older version removed left no marker, so leave it here: postinst then
+# turns the assistant back on, as it did for a first install.
+if [ "$1" = "install" ] && [ -n "${2:-}" ] && dpkg --compare-versions "$2" lt "$FIRST_WITH_MARKER"; then
+    dir="/var/lib/pikko"
+    if mkdir -p "$dir" 2>/dev/null; then
+        : > "$dir/disabled-by-package" || true
+    fi
+fi
+exit 0

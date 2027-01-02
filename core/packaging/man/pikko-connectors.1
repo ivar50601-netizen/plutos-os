@@ -1,0 +1,32 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH pikko-connectors 1  "connectors " 
+.SH NAME
+pikko\-connectors \- Show the services the assistant may use (connectors), or add or remove one
+.SH SYNOPSIS
+\fBpikko connectors\fR [\fB\-\-socket\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIsubcommands\fR]
+.SH DESCRIPTION
+Show the services the assistant may use (connectors), or add or remove one
+.SH OPTIONS
+.TP
+\fB\-\-socket\fR \fI<SOCKET>\fR
+Where the assistant is listening (normally found automatically)
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.SH SUBCOMMANDS
+.TP
+pikko\-connectors\-list(1)
+Show each connector and its tools
+.TP
+pikko\-connectors\-add(1)
+Add a remote MCP server by its address, for example: pikko connectors add https://example.com/mcp
+.TP
+pikko\-connectors\-remove(1)
+Remove a connector, its tools and its saved token
+.TP
+pikko\-connectors\-allow\-changes(1)
+Let a connector\*(Aqs tools change things (each change still asks), or take that back. A new connector may only read
+.TP
+pikko\-connectors\-refresh(1)
+List a connector\*(Aqs tools again and accept what they say now

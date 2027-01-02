@@ -42,8 +42,26 @@ pub enum UndoError {
 
 impl From<io::Error> for UndoError {
     fn from(e: io::Error) -> Self {
-        UndoError::Failed(format!("A file operation didn't work ({e})"))
+        UndoError::Failed(format!("A file operation didn't work ({})", plain_io(&e)))
     }
+}
+
+/// What went wrong with a file, in words for someone who has never used
+/// Linux. Never the system's own text ("os error 13").
+pub fn plain_io(e: &io::Error) -> String {
+    // An error this crate made itself ("it contains a special file I can't
+    // copy") already says it in plain words; only the system's are mapped.
+    if e.raw_os_error().is_none() && e.get_ref().is_some() {
+        return e.to_string();
+    }
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "I'm not allowed to change it",
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "the disk is full",
+        io::ErrorKind::NotFound => "it isn't there",
+        io::ErrorKind::ReadOnlyFilesystem => "that place is read-only",
+        _ => "something unexpected went wrong",
+    }
+    .to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -181,6 +199,34 @@ pub const TASK_SNAPSHOT_MAX_ENTRIES: usize = 20_000;
 pub const TASK_ACTION: &str = "screen.task";
 
 /// The actions whose changes the journal keeps (agent mode).
+/// The files a business starter kit made (`result.paths`): Undo removes
+/// them. Each must be a plain absolute path to a file that is there now.
+fn created_files_snapshot(plan: &ActionPlan, outcome: &Outcome) -> Option<Snapshot> {
+    let Outcome::Done {
+        result: Some(result),
+        ..
+    } = outcome
+    else {
+        return None;
+    };
+    let mut created = Vec::new();
+    for p in result.get("paths")?.as_array()? {
+        let path = PathBuf::from(p.as_str()?);
+        let plain =
+            path.is_absolute() && !path.components().any(|c| matches!(c, Component::ParentDir));
+        if !plain || !fs::symlink_metadata(&path).ok()?.is_file() {
+            return None;
+        }
+        created.push(path);
+    }
+    (!created.is_empty()).then(|| Snapshot {
+        id: Uuid::new_v4().simple().to_string(),
+        label: format!("Before: {}", plan.summary),
+        created: SystemTime::now(),
+        kind: SnapshotKind::Created { created },
+    })
+}
+
 pub fn is_journal_action(action: &str) -> bool {
     matches!(action, "files.write" | "files.move" | "files.delete")
 }
@@ -219,6 +265,12 @@ pub fn is_made_app_action(action: &str) -> bool {
 /// Runs an external program with a fixed argv. Never goes through a shell.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError>;
+
+    /// Like `run`, but the program may take up to `timeout`. A runner that
+    /// can't stop a program on its own keeps this default and ignores the limit.
+    fn run_with_timeout(&self, argv: &[&str], _timeout: Duration) -> Result<String, UndoError> {
+        self.run(argv)
+    }
 }
 
 /// Runs real programs. The argv is passed straight to the OS.
@@ -226,6 +278,10 @@ pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, argv: &[&str]) -> Result<String, UndoError> {
+        self.run_with_timeout(argv, COMMAND_TIMEOUT)
+    }
+
+    fn run_with_timeout(&self, argv: &[&str], timeout: Duration) -> Result<String, UndoError> {
         use std::io::Read;
         use std::process::{Command, Stdio};
         let (prog, args) = argv
@@ -238,7 +294,7 @@ impl CommandRunner for SystemRunner {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| {
-                let detail = format!("I couldn't start {prog} ({e})");
+                let detail = format!("I couldn't start {prog} ({})", plain_io(&e));
                 if e.kind() == std::io::ErrorKind::NotFound {
                     UndoError::CommandMissing {
                         prog: prog.to_string(),
@@ -255,7 +311,7 @@ impl CommandRunner for SystemRunner {
             let _ = stdout.read_to_string(&mut out);
             out
         });
-        let deadline = std::time::Instant::now() + COMMAND_TIMEOUT;
+        let deadline = std::time::Instant::now() + timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(st)) => break st,
@@ -267,7 +323,7 @@ impl CommandRunner for SystemRunner {
                     )));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(UndoError::Failed(format!("I lost track of {prog} ({e})"))),
+                Err(_) => return Err(UndoError::Failed(format!("I lost track of {prog}"))),
             }
         };
         let out = reader.join().unwrap_or_default();
@@ -299,7 +355,7 @@ pub async fn run_command_with(
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let job = tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        runner.run(&refs)
+        runner.run_with_timeout(&refs, timeout)
     });
     match tokio::time::timeout(timeout, job).await {
         Ok(Ok(result)) => result,
@@ -613,7 +669,9 @@ impl UndoStore for FallbackUndo {
             a if a.starts_with("audio.") => {
                 let argv = self.platform.volume_get();
                 let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-                let out = run_command(self.runner()?, &refs).await?;
+                let out = run_command(self.runner()?, &refs)
+                    .await
+                    .map_err(|e| self.explain_missing(e))?;
                 let (percent, muted) = self.platform.parse_volume(&out).ok_or_else(|| {
                     UndoError::Unavailable("I can't read the current volume".into())
                 })?;
@@ -674,6 +732,9 @@ impl UndoStore for FallbackUndo {
         }
         if is_journal_action(&plan.action) {
             return journal_snapshot(plan, outcome);
+        }
+        if plan.action == crate::business::tool::STARTER_KIT {
+            return created_files_snapshot(plan, outcome);
         }
         if !matches!(plan.action.as_str(), "docs.create" | "docs.export") {
             return None;
@@ -778,8 +839,12 @@ impl UndoStore for FallbackUndo {
                 } else if key.starts_with("audio.") {
                     let muted = previous.ends_with(" muted");
                     let percent: u32 = previous.trim_end_matches(" muted").parse().unwrap_or(0);
-                    run(self.platform.volume_set(percent)).await?;
-                    run(self.platform.mute_set(muted)).await?;
+                    run(self.platform.volume_set(percent))
+                        .await
+                        .map_err(|e| self.explain_missing(e))?;
+                    run(self.platform.mute_set(muted))
+                        .await
+                        .map_err(|e| self.explain_missing(e))?;
                 }
                 Ok(())
             }
@@ -1121,7 +1186,11 @@ fn stage_files(
             Ok(Some(pair)) => {
                 staged.push(pair);
                 // Keep the manifest current so a crash can be recovered by hand.
-                write_manifest(&dir, &Manifest::new(summary, &staged))?;
+                // If it can't be written (a full disk), the item is already moved:
+                // put everything back, or Undo could never find it.
+                if let Err(cause) = write_manifest(&dir, &Manifest::new(summary, &staged)) {
+                    return Err(roll_back(&dir, staged, cause));
+                }
             }
             Ok(None) => {}
             Err(cause) => return Err(roll_back(&dir, staged, cause)),
@@ -1148,6 +1217,15 @@ fn roll_back(dir: &Path, staged: Vec<(PathBuf, PathBuf)>, cause: UndoError) -> U
             dir.display(),
             stuck.join(", ")
         ))
+    }
+}
+
+/// "1 item" or "3 items".
+pub fn count_items(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
     }
 }
 
@@ -1190,9 +1268,9 @@ fn restore_files(staged: &[(PathBuf, PathBuf)]) -> Result<(), UndoError> {
     }
     let terminal = failed.iter().all(|(_, t)| *t);
     let text = format!(
-        "I couldn't put back {} of {} items: {}.",
+        "I couldn't put back {} of {}: {}.",
         failed.len(),
-        staged.len(),
+        count_items(staged.len()),
         failed
             .iter()
             .map(|(m, _)| m.as_str())
@@ -1243,6 +1321,26 @@ impl Manifest {
             restored: false,
         }
     }
+}
+
+/// Where things that Undo is holding came from: the original paths in every
+/// saved restore list under `staging` that hasn't been put back yet.
+pub fn held_originals(staging: &Path) -> std::collections::HashSet<PathBuf> {
+    let mut out = std::collections::HashSet::new();
+    let Ok(rd) = fs::read_dir(staging) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let Ok(text) = fs::read_to_string(entry.path().join("manifest.json")) else {
+            continue;
+        };
+        if let Ok(m) = serde_json::from_str::<Manifest>(&text)
+            && !m.restored
+        {
+            out.extend(m.staged.into_iter().map(|(orig, _)| orig));
+        }
+    }
+    out
 }
 
 fn mark_restored(dir: &Path) {
@@ -1627,7 +1725,7 @@ fn add_task_path(
         .and_then(|()| copy_tree(p, &to));
     if let Err(e) = copied {
         let _ = fs::remove_dir_all(dir.join(n.to_string()));
-        return vec![format!("I couldn't copy {} ({e}).", shown(p))];
+        return vec![format!("I couldn't copy {} ({}).", shown(p), plain_io(&e))];
     }
     *room.bytes += size;
     *room.entries += count + watched.as_ref().map_or(0, Vec::len);
@@ -1965,7 +2063,9 @@ fn restore_entry(path: &Path, copy: &Path, left: &HashSet<PathBuf>, aside: &mut 
                         restore_entry(&path.join(e.file_name()), &e.path(), left, aside);
                     }
                 }
-                Err(e) => aside.failed.push(format!("{} ({e})", path.display())),
+                Err(e) => aside
+                    .failed
+                    .push(format!("{} ({})", path.display(), plain_io(&e))),
             }
             return;
         }
@@ -1993,7 +2093,9 @@ fn restore_entry(path: &Path, copy: &Path, left: &HashSet<PathBuf>, aside: &mut 
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| copy_tree(copy, path))
     {
-        aside.failed.push(format!("{} ({e})", path.display()));
+        aside
+            .failed
+            .push(format!("{} ({})", path.display(), plain_io(&e)));
     }
 }
 
@@ -2174,4 +2276,34 @@ pub fn detect_undo_store(
         RoutedUndo::staging(Box::new(fallback))
     };
     Box::new(routed.with_app_undo(app_undo))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_that_cannot_be_written_puts_the_files_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let file = root.join("old.deb");
+        fs::write(&file, b"bytes").unwrap();
+        // A folder where the restore list belongs, so writing it fails, as it
+        // does on a full disk.
+        let dir = root.join("staging/batch");
+        fs::create_dir_all(dir.join("manifest.json")).unwrap();
+
+        let err = stage_files(
+            dir.clone(),
+            vec![file.display().to_string()],
+            None,
+            "Free up space",
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, UndoError::Failed(_)), "{err:?}");
+        assert!(err.to_string().contains("nothing was changed"), "{err}");
+        assert_eq!(fs::read(&file).unwrap(), b"bytes");
+        assert!(!dir.join("0").exists());
+    }
 }

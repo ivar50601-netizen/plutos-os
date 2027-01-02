@@ -32,6 +32,7 @@ typedef struct Plutos__Pap__V1__Activated Plutos__Pap__V1__Activated;
 typedef struct Plutos__Pap__V1__ActionDescriptor Plutos__Pap__V1__ActionDescriptor;
 typedef struct Plutos__Pap__V1__ParamSpec Plutos__Pap__V1__ParamSpec;
 typedef struct Plutos__Pap__V1__Invoke Plutos__Pap__V1__Invoke;
+typedef struct Plutos__Pap__V1__InvokeExpect Plutos__Pap__V1__InvokeExpect;
 typedef struct Plutos__Pap__V1__ParamValue Plutos__Pap__V1__ParamValue;
 typedef struct Plutos__Pap__V1__InvokeResult Plutos__Pap__V1__InvokeResult;
 
@@ -546,10 +547,27 @@ struct  Plutos__Pap__V1__Invoke
   char *change_id;
   protobuf_c_boolean has_deadline_unix_ms;
   uint64_t deadline_unix_ms;
+  protobuf_c_boolean has_approved_risk;
+  Plutos__Pap__V1__Risk approved_risk;
+  Plutos__Pap__V1__InvokeExpect *expect;
 };
 #define PLUTOS__PAP__V1__INVOKE__INIT \
  { PROTOBUF_C_MESSAGE_INIT (&plutos__pap__v1__invoke__descriptor) \
-    , 0, 0, 0, 0, 0, 0, 0,NULL, NULL, 0, 0 }
+    , 0, 0, 0, 0, 0, 0, 0,NULL, NULL, 0, 0, 0, PLUTOS__PAP__V1__RISK__RISK_UNSPECIFIED, NULL }
+
+
+struct  Plutos__Pap__V1__InvokeExpect
+{
+  ProtobufCMessage base;
+  char *name;
+  char *shown;
+  char *address;
+  char *method;
+  char *target;
+};
+#define PLUTOS__PAP__V1__INVOKE_EXPECT__INIT \
+ { PROTOBUF_C_MESSAGE_INIT (&plutos__pap__v1__invoke_expect__descriptor) \
+    , NULL, NULL, NULL, NULL, NULL }
 
 
 typedef enum {
@@ -919,6 +937,25 @@ Plutos__Pap__V1__Invoke *
 void   plutos__pap__v1__invoke__free_unpacked
                      (Plutos__Pap__V1__Invoke *message,
                       ProtobufCAllocator *allocator);
+/* Plutos__Pap__V1__InvokeExpect methods */
+void   plutos__pap__v1__invoke_expect__init
+                     (Plutos__Pap__V1__InvokeExpect         *message);
+size_t plutos__pap__v1__invoke_expect__get_packed_size
+                     (const Plutos__Pap__V1__InvokeExpect   *message);
+size_t plutos__pap__v1__invoke_expect__pack
+                     (const Plutos__Pap__V1__InvokeExpect   *message,
+                      uint8_t             *out);
+size_t plutos__pap__v1__invoke_expect__pack_to_buffer
+                     (const Plutos__Pap__V1__InvokeExpect   *message,
+                      ProtobufCBuffer     *buffer);
+Plutos__Pap__V1__InvokeExpect *
+       plutos__pap__v1__invoke_expect__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data);
+void   plutos__pap__v1__invoke_expect__free_unpacked
+                     (Plutos__Pap__V1__InvokeExpect *message,
+                      ProtobufCAllocator *allocator);
 /* Plutos__Pap__V1__ParamValue methods */
 void   plutos__pap__v1__param_value__init
                      (Plutos__Pap__V1__ParamValue         *message);
@@ -1010,6 +1047,9 @@ typedef void (*Plutos__Pap__V1__ParamSpec_Closure)
 typedef void (*Plutos__Pap__V1__Invoke_Closure)
                  (const Plutos__Pap__V1__Invoke *message,
                   void *closure_data);
+typedef void (*Plutos__Pap__V1__InvokeExpect_Closure)
+                 (const Plutos__Pap__V1__InvokeExpect *message,
+                  void *closure_data);
 typedef void (*Plutos__Pap__V1__ParamValue_Closure)
                  (const Plutos__Pap__V1__ParamValue *message,
                   void *closure_data);
@@ -1045,6 +1085,7 @@ extern const ProtobufCMessageDescriptor plutos__pap__v1__activated__descriptor;
 extern const ProtobufCMessageDescriptor plutos__pap__v1__action_descriptor__descriptor;
 extern const ProtobufCMessageDescriptor plutos__pap__v1__param_spec__descriptor;
 extern const ProtobufCMessageDescriptor plutos__pap__v1__invoke__descriptor;
+extern const ProtobufCMessageDescriptor plutos__pap__v1__invoke_expect__descriptor;
 extern const ProtobufCMessageDescriptor plutos__pap__v1__param_value__descriptor;
 extern const ProtobufCMessageDescriptor plutos__pap__v1__invoke_result__descriptor;
 

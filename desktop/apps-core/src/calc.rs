@@ -281,6 +281,9 @@ impl Parser {
         let deg = self.angle == AngleMode::Degrees;
         let to_rad = |x: f64| if deg { x.to_radians() } else { x };
         let from_rad = |x: f64| if deg { x.to_degrees() } else { x };
+        if deg && matches!(name, "sin" | "cos" | "tan") {
+            return right_angle_or(name, a);
+        }
         let v = match name {
             "sin" => to_rad(a).sin(),
             "cos" => to_rad(a).cos(),
@@ -296,6 +299,30 @@ impl Parser {
         };
         check(v)
     }
+}
+
+/// `sin`, `cos` or `tan` of an angle in degrees. A multiple of 90 degrees has an
+/// exact answer (sin(180) is 0, not the 1.2e-16 that radians leave behind), and
+/// tan of 90 or 270 has none. Other angles go through radians as before.
+fn right_angle_or(name: &str, deg: f64) -> Result<f64, CalcError> {
+    // The angle itself is tested: moving a negative one into 0..360 first
+    // would round a tiny one (-1e-14) up to exactly 360.
+    if deg % 90.0 == 0.0 {
+        let quarter = (deg / 90.0).rem_euclid(4.0) as u8;
+        let exact = match (name, quarter) {
+            ("sin", 0 | 2) | ("cos", 1 | 3) | ("tan", 0 | 2) => 0.0,
+            ("sin", 1) | ("cos", 0) => 1.0,
+            ("sin", 3) | ("cos", 2) => -1.0,
+            _ => return Err(CalcError::Domain),
+        };
+        return Ok(exact);
+    }
+    let r = deg.to_radians();
+    check(match name {
+        "sin" => r.sin(),
+        "cos" => r.cos(),
+        _ => r.tan(),
+    })
 }
 
 /// NaN and infinity have no answer.

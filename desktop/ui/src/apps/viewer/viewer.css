@@ -175,6 +175,20 @@ input:focus-visible {
   color: var(--page);
   font-weight: var(--fw-semibold);
 }
+.edit {
+  margin-inline-start: auto;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--soft-fill);
+}
+.edit:hover {
+  background: var(--press);
+}
+[data-hc] .edit {
+  border-color: var(--ink);
+}
 .primary:hover {
   background: color-mix(in srgb, var(--brand) 88%, var(--ink));
 }

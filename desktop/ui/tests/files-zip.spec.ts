@@ -61,6 +61,7 @@ const entry = (token: string, name: string, is_dir = false): Entry => ({
   is_dir,
   hidden: false,
   link_outside: false,
+  items: null,
 });
 
 const running: JobView = { job: 1, state: "running", title: "Extracting Goa trip.zip", files: 42, of: 120, percent: 35 };
@@ -494,7 +495,7 @@ test("a result chooses nothing for someone who is doing something else", async (
 
 test("a new folder isn't listed twice when the rest of a long list comes", async ({ page }) => {
   await mountFiles(page);
-  const part = (entries: Entry[], next_offset: number | null) => ({ crumbs: [{ label: "Home", token: HOME }], entries, next_offset });
+  const part = (entries: Entry[], next_offset: number | null) => ({ crumbs: [{ label: "Home", token: HOME }], entries, next_offset, stopped: null });
   await setReply(page, "files_list", part([entry(TRIP, "Goa trip.zip")], 1));
   await page.getByRole("button", { name: "Home" }).first().click();
   await expect(page.getByRole("option")).toHaveCount(1);

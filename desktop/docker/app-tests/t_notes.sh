@@ -167,22 +167,26 @@ rig_wait 'note_has "Power cut words"' 10 || {
 }
 rig_wait 'shows "I kept your unsaved text."' 15 || rig_assert_eq "no message" "the recovery message" "the first note's recovery is said"
 
-# ---- Summarise under the fake cloud, by the keyboard: Delete and Summarise
-# come just before the editor, so Shift+Tab twice from it. The note is ordinary
-# text: Summarise's own fixed marker line sends it to the cloud (pressed only).
+# ---- Summarise under the fake cloud, by the keyboard: the note's menu ("Note
+# actions") comes just before the editor, so Shift+Tab from it; Return opens the
+# menu on Pin note, and Summarise is the next one down. The note is ordinary text: Summarise's own fixed marker line sends it to the cloud (pressed only).
 new_note
 rig_type "Milk, eggs, bread for Saturday"
 rig_wait 'draft_has "bread for Saturday"' 5 || rig_assert_eq "no draft" "a draft" "the note is typed"
 rig_assert_eq "$(shows 'pretend cloud reply' && echo yes || echo no)" no "nothing is asked of the assistant until Summarise is pressed"
 rig_key shift+Tab
-rig_key shift+Tab
+rig_key Return
+rig_wait 'shows "menu item:Summarise"' 10 || {
+  names >&2 || true
+  rig_assert_eq "no menu" "Summarise in the note's menu" "Return opens the note's menu"
+}
+rig_key Down
 rig_key Return
 # The first Summarise asks before the note goes anywhere (b3fd2d8): Allow,
-# Never send notes, Not now, just after the bar. Focus stays on Summarise, so
-# Tab passes Delete note and reaches Allow.
+# Never send notes, Not now, just after the menu's button. The keyboard is back
+# on that button, so Tab reaches Allow.
 rig_wait 'shows "Send this note to the cloud?"' 10 || rig_assert_eq "no question" "Send this note to the cloud?" "the first Summarise asks before sending"
 rig_assert_eq "$(shows 'pretend cloud reply' && echo yes || echo no)" no "nothing is sent until the question is answered"
-rig_key Tab
 rig_key Tab
 rig_key Return
 rig_wait 'shows "(pretend cloud reply)"' 30 || {

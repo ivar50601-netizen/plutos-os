@@ -307,6 +307,24 @@ mod ubuntu {
     }
 
     #[test]
+    fn now_through_the_snapshot_updater_with_nothing_to_update_asks_for_no_restart() {
+        let conf = tempfile::tempdir().unwrap();
+        std::fs::write(conf.path().join("53pikko-updates-via-snapup"), "").unwrap();
+        let bin = fake_bin("pikko-snapup", "0.4.0~test202612131200");
+        // What the real pikko-snapup prints when it has nothing to prepare.
+        let f = bin.path().join("pikko-snapup");
+        std::fs::write(&f, "#!/bin/sh\necho 'Nothing to update.'\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut env = now_env(bin.path(), conf.path());
+        env.push(("PIKKO_UPDATE_ASSUME_ROOT", conf.path()));
+        let (code, out) = pikko(&env, &["updates", "now"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Nothing to update."), "{out}");
+        assert!(!out.contains("Restart"), "{out}");
+        assert!(!out.contains("prepared"), "{out}");
+    }
+
+    #[test]
     fn now_says_what_failed_and_exits_1() {
         let conf = tempfile::tempdir().unwrap();
         let bin = fake_bin("unattended-upgrade", "x");

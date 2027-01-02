@@ -4,7 +4,8 @@
    conversation, and the message box. Only the greeting and the line under it
    sit on the picture, so only they change with it (data-backdrop). Inside a
    panel there are hairlines, never a card in a card. As a side panel next to
-   an app the page is plain white. Only opacity, scale, translate and rotate
+   an app, and while it is up over the windows holding the keyboard (a Super
+   tap: .held), the page is plain white. Only opacity, scale, translate and rotate
    move, over the motion tokens. */
 
 :root {
@@ -44,6 +45,18 @@ body {
   grid-template-columns: minmax(0, 1fr);
   background: var(--page);
   --panel-shadow: none;
+}
+
+/* Up over the windows: white, with hairlines where the shadows were. */
+.home.held {
+  background: var(--page);
+  --panel-shadow: none;
+}
+
+.home.held .rail,
+.home.held .card,
+.home.held .composer {
+  border: 1px solid var(--hairline);
 }
 
 h1,
@@ -127,7 +140,11 @@ button {
   margin: 12px -8px 0;
   padding: 0 0 20px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Three columns at the usual text size. A column is at least as wide as
+     the longest name ("Calculator", about 3.6rem) and grows with the text
+     size, so with large text the grid has fewer columns and the names keep
+     whole words. */
+  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
   gap: 8px 0;
 }
 
@@ -176,7 +193,8 @@ button {
   max-width: 100%;
   font-size: var(--fs-caption);
   line-height: var(--lh-caption);
-  overflow-wrap: anywhere;
+  /* A word is split only if it can't fit on a line of its own. */
+  overflow-wrap: break-word;
 }
 
 .jobs {
@@ -404,13 +422,14 @@ kbd {
 }
 
 .home[data-backdrop="light"] .hello,
-.home.panel .hello {
+.home.panel .hello,
+.home.held .hello {
   color: var(--ink);
 }
 
 /* A person's own picture can be any colour, so the words bring their own
    shade: white on it is 4.5:1 even over a white photo. */
-.home[data-backdrop="photo"]:not(.panel) .hello {
+.home[data-backdrop="photo"]:not(.panel, .held) .hello {
   align-self: flex-start;
   width: fit-content;
   max-width: min(640px, 100%);

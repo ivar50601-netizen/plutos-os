@@ -192,3 +192,145 @@ fn events_are_recorded() {
         ]
     );
 }
+
+/// Keeps what it was told to flush.
+struct Flushing(Rc<std::cell::RefCell<Vec<bool>>>);
+
+impl App for Flushing {
+    type Call = DemoCall;
+
+    async fn handle(&self, _call: DemoCall, _ctx: &AppCtx) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.0.borrow_mut().push(closing_last);
+    }
+}
+
+#[test]
+fn flush_reaches_the_app() {
+    let told = Rc::default();
+    let h = Harness::new(Flushing(Rc::clone(&told)), OWNS);
+    h.flush(false);
+    h.flush(true);
+    assert_eq!(*told.borrow(), [false, true]);
+    // An app that keeps nothing needn't say anything.
+    let (h, _) = demo();
+    h.flush(true);
+}
+
+/// An app with its own top and a launch flag: it tells the page what it was
+/// launched again with, while the window is open.
+struct Tabbed;
+
+impl App for Tabbed {
+    type Call = DemoCall;
+
+    async fn handle(&self, _call: DemoCall, _ctx: &AppCtx) -> Result<Value, String> {
+        Ok(Value::Null)
+    }
+
+    fn top_tabs(&self) -> &'static [&'static str] {
+        &["One", "Two"]
+    }
+
+    fn launched_again(&self, launch: Value, ctx: &AppCtx) {
+        if ctx.is_open() {
+            ctx.emit("again", launch);
+        }
+    }
+}
+
+#[test]
+fn an_app_names_its_tabs_and_hears_a_second_launch() {
+    let h = Harness::new(Tabbed, OWNS);
+    assert_eq!(h.top_tabs(), ["One", "Two"]);
+    h.launched_again(json!({"alarm": 7}));
+    assert_eq!(h.events(), [("again".to_owned(), json!({"alarm": 7}))]);
+    // An app that has neither says so by saying nothing.
+    let (h, _) = demo();
+    assert!(h.top_tabs().is_empty());
+    h.launched_again(json!({"alarm": 7}));
+    assert!(h.events().is_empty());
+}
+
+/// One call whose answer takes `polls` polls to come (`u32::MAX`: never).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "call",
+    content = "args",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum WaitCall {
+    WaitAnswer,
+}
+
+impl Call for WaitCall {
+    fn namespace(&self) -> &'static str {
+        "wait"
+    }
+}
+
+struct Waiting {
+    polls: u32,
+}
+
+/// Pending until it has been polled `left` more times.
+struct Later {
+    left: u32,
+}
+
+impl Future for Later {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(());
+        }
+        self.left = self.left.saturating_sub(1);
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
+}
+
+impl App for Waiting {
+    type Call = WaitCall;
+
+    async fn handle(&self, _call: WaitCall, _ctx: &AppCtx) -> Result<Value, String> {
+        if self.polls == u32::MAX {
+            std::future::pending::<()>().await;
+        }
+        Later { left: self.polls }.await;
+        Ok(json!("done"))
+    }
+}
+
+const WAIT: &str = r#"{"id":1,"body":{"call":"wait_answer"}}"#;
+
+#[test]
+fn a_slow_answer_is_waited_for() {
+    let h = Harness::new(Waiting { polls: 50 }, &["wait"]);
+    assert_eq!(h.call(WAIT), json!({"id": 1, "ok": "done", "err": null}));
+}
+
+#[test]
+fn a_hung_call_fails_the_test_instead_of_stalling_it() {
+    let limit = std::time::Duration::from_millis(300);
+    let h = Harness::new(Waiting { polls: u32::MAX }, &["wait"]).with_time_limit(limit);
+    let started = std::time::Instant::now();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.call(WAIT)))
+        .expect_err("a call that never answers must fail the test");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    let message = panicked
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panicked.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default();
+    assert!(message.contains("wait_answer"), "{message}");
+    assert!(message.contains("300ms"), "{message}");
+}

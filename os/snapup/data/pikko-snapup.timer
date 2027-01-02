@@ -1,5 +1,5 @@
 [Unit]
-Description=Look for a good moment to prepare a Pikko update
+Description=Look for a good moment to prepare a Plutos update
 # One switch: "sudo pikko updates off" renames this file aside, which stops snapshot updates too.
 ConditionPathExists=/etc/apt/apt.conf.d/52pikko-auto-updates
 

@@ -30,6 +30,10 @@
 #     window's rectangle the elements are must-hide windows only, exactly
 #     one of them the private app id's, so nothing inside, not even the
 #     "Private" bar, was read)
+#   private_unread_whatever_its_title (the same, with the helper's check of
+#     each accessibility window's title off: the private window stays unread
+#     for its app id alone, as the helper walks only the accessibility
+#     windows it pairs with a readable compositor window)
 #   private_start_never_opens_the_profile (a browser started for a private
 #     window compiles the list for that run only, outside the home folder,
 #     and the next private start clears what a killed one left)
@@ -359,36 +363,52 @@ if grep -q -e "$TAMIL" -e "$PRIVATE" "$TMP/mixed.jsonl"; then
   echo "beside an ordinary window, the private page was read" >&2
   exit 1
 fi
-mkfifo "$TMP/sess2.in" "$TMP/sess2.out"
-python3 desktop/docker/rig/helper_session.py "$HELPER" --fake-guard "$TMP/guard.json" <"$TMP/sess2.in" >"$TMP/sess2.out" 2>"$TMP/sess.err" &
-SESS_PID=$!
-exec 7>"$TMP/sess2.in" 8<"$TMP/sess2.out"
-ask '{"op":"elements"}' || { echo "the helper did not answer elements" >&2; exit 1; }
-rig_assert_eq "$(printf '%s' "$ANSWER" | jq -r .kind)" elements "elements answers with a list"
-if printf '%s' "$ANSWER" | grep -q -e "$TAMIL"; then
-  echo "beside an ordinary window, the private page reached the elements" >&2
-  exit 1
-fi
-# Inside the private window's rectangle: must-hide windows only, and exactly
-# one with the private app id. The one under the ordinary app's bundle, if
-# any, is the walker's: it skips the window by its title (see the module
-# notes in desktop/apps/browser/src/private.rs).
-INSIDE="$(printf '%s' "$ANSWER" | jq -c --argjson r "$LAST_PRIVATE" '[.value[] | select(.frame.x >= $r.x - 16 and .frame.y >= $r.y - 16
-  and .frame.x + .frame.width <= $r.x + $r.width + 16 and .frame.y + .frame.height <= $r.y + $r.height + 16)]')"
-rig_assert_eq "$(printf '%s' "$INSIDE" | jq --arg b "$PRIVATE" '[.[] | select(.secure and .role == "AXWindow" and .app_bundle == $b)] | length')" 1 \
-  "exactly one must-hide window with the private app id covers the private window"
-# The ordinary window lies under the private one, offset a little, and its
-# chrome (a web view since Task 45b) is on the accessibility bus: its own
-# elements, named by its own title, can fall inside the rectangle. Anything
-# else there is the private window's.
-rig_assert_eq "$(printf '%s' "$INSIDE" | jq -c '[.[] | select((.secure and .role == "AXWindow" and .name == "") or (.window_title | test("(^| – )Plutos Browser$")) | not)]')" "[]" \
-  "nothing of the private window inside its rectangle is listed"
-rig_assert_eq "$(printf '%s' "$ANSWER" | jq -c --arg t "$TAMIL" '[.value[] | select(.name == "Private" or (.window_title | contains($t)))]')" "[]" \
-  "neither the private window's bar nor its page title is listed anywhere"
-echo "elements in the private window's rectangle: $(printf '%s' "$INSIDE" | jq -c '[.[] | {app_bundle, role, secure}]')"
-exec 7>&- 8<&-
-wait "$SESS_PID" 2>/dev/null || true
-SESS_PID=""
+# The screenshot path beside the ordinary window. beside_elements NAME
+# [VAR=VALUE…]: one helper session (its environment given), one elements
+# call, and what must hold of the answer.
+beside_elements() {
+  local name="$1"
+  shift
+  mkfifo "$TMP/$name.in" "$TMP/$name.out"
+  env "$@" python3 desktop/docker/rig/helper_session.py "$HELPER" --fake-guard "$TMP/guard.json" <"$TMP/$name.in" >"$TMP/$name.out" 2>"$TMP/sess.err" &
+  SESS_PID=$!
+  exec 7>"$TMP/$name.in" 8<"$TMP/$name.out"
+  ask '{"op":"elements"}' || { echo "the helper did not answer elements" >&2; exit 1; }
+  rig_assert_eq "$(printf '%s' "$ANSWER" | jq -r .kind)" elements "elements answers with a list"
+  if printf '%s' "$ANSWER" | grep -q -e "$TAMIL"; then
+    echo "beside an ordinary window, the private page reached the elements" >&2
+    exit 1
+  fi
+  # Inside the private window's rectangle: must-hide windows only, and
+  # exactly one with the private app id. The helper walks only the
+  # accessibility windows it pairs with a readable compositor window, so
+  # nothing of the private window's is read, whatever its title.
+  INSIDE="$(printf '%s' "$ANSWER" | jq -c --argjson r "$LAST_PRIVATE" '[.value[] | select(.frame.x >= $r.x - 16 and .frame.y >= $r.y - 16
+    and .frame.x + .frame.width <= $r.x + $r.width + 16 and .frame.y + .frame.height <= $r.y + $r.height + 16)]')"
+  rig_assert_eq "$(printf '%s' "$INSIDE" | jq --arg b "$PRIVATE" '[.[] | select(.secure and .role == "AXWindow" and .app_bundle == $b)] | length')" 1 \
+    "exactly one must-hide window with the private app id covers the private window"
+  # The ordinary window lies under the private one, offset a little, and its
+  # chrome (a web view since Task 45b) is on the accessibility bus: its own
+  # elements, named by its own title, can fall inside the rectangle. Anything
+  # else there is the private window's.
+  rig_assert_eq "$(printf '%s' "$INSIDE" | jq -c '[.[] | select((.secure and .role == "AXWindow" and .name == "") or (.window_title | test("(^| – )Plutos Browser$")) | not)]')" "[]" \
+    "nothing of the private window inside its rectangle is listed"
+  rig_assert_eq "$(printf '%s' "$ANSWER" | jq -c --arg t "$TAMIL" '[.value[] | select(.name == "Private" or (.window_title | contains($t)))]')" "[]" \
+    "neither the private window's bar nor its page title is listed anywhere"
+  echo "$name: elements in the private window's rectangle: $(printf '%s' "$INSIDE" | jq -c '[.[] | {app_bundle, role, secure}]')"
+  exec 7>&- 8<&-
+  wait "$SESS_PID" 2>/dev/null || true
+  SESS_PID=""
+}
+beside_elements sess2
+# ---- private_unread_whatever_its_title: the same with the walker's own
+# check of each accessibility window's title off (a test-hooks switch), as
+# if the private window's title held no never-show word. It stays unread
+# for its app id alone: the helper never walks an accessibility window that
+# isn't drawn as a readable compositor window.
+beside_elements sess3 PIKKO_HELPER_TEST_NO_TITLE_GUARD=1
+grep -q "test hook: the walker's title guard is off" "$TMP/sess.err" \
+  || { echo "the helper never turned its title guard off (so the app-id rule went untested)" >&2; exit 1; }
 browser_stop
 
 # ---- the control: the same Tamil page in an ordinary window is read.

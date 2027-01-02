@@ -41,8 +41,9 @@ fn s(v: &[&str]) -> Vec<String> {
 
 /// Choice 2. Fixed argv, no input from the person.
 pub fn repair_packages(r: &dyn Runner) -> io::Result<bool> {
-    // `dpkg --configure -a` first; if it fails the second step still gets its chance.
-    let first = r.run(&s(&["dpkg", "--configure", "-a"]))?;
+    // `dpkg --configure -a` first; if it fails, or cannot even start, the second step still
+    // gets its chance.
+    let first = r.run(&s(&["dpkg", "--configure", "-a"])).unwrap_or(false);
     let second = r.run(&s(&["apt-get", "-f", "install"]))?;
     Ok(first && second)
 }
@@ -86,6 +87,7 @@ pub fn users_from_passwd(passwd: &str) -> Vec<User> {
             if !(1000..60000).contains(&uid)
                 || shell.ends_with("nologin")
                 || shell.ends_with("/false")
+                || !Path::new(f[5]).is_dir()
             {
                 return None;
             }

@@ -1,9 +1,11 @@
 //! The built-in apps' own backends (the calls beyond the ones every app has).
 
 pub mod calculator;
-pub mod clock;
+pub mod calendar;
+pub mod contacts;
 pub mod convert;
 pub mod docs;
+pub mod editor;
 pub mod files;
 pub mod hwcheck;
 pub mod madeapp;
@@ -15,5 +17,6 @@ pub mod settings;
 pub mod sheets;
 pub mod slides;
 pub mod store;
+pub mod video;
 pub mod viewer;
 pub mod viewer_pdf;

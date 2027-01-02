@@ -3,7 +3,7 @@ use pikko_shell_core::appmatch::AppEntry;
 use pikko_shell_core::menubar::{
     ABOUT_NAME, ClockFormat, FrontTracker, LocalTime, MAX_APP_NAME, MAX_DETAIL, MAX_SSID,
     ask_placeholder, ask_placeholder_for, battery_view, clock_text, front_app, network_kind,
-    offline_or_connecting, plain_text, wifi_view, with_connectivity,
+    offline_or_connecting, plain_text, time_text, wifi_view, with_connectivity,
 };
 use pikko_shell_core::toplevel::Toplevel;
 use unicode_segmentation::UnicodeSegmentation;
@@ -299,6 +299,17 @@ fn clock_follows_gnome_clock_format() {
         clock_text(&t(6, 9, 9, 23, 59), ClockFormat::H12),
         "Sat 9 Sep  11:59 PM"
     );
+}
+
+#[test]
+fn the_time_alone_follows_the_clock_format() {
+    // The lock screen's big clock: the menu bar's time, without the date.
+    assert_eq!(time_text(17, 5, ClockFormat::H24), "17:05");
+    assert_eq!(time_text(5, 5, ClockFormat::H24), "05:05");
+    assert_eq!(time_text(17, 5, ClockFormat::H12), "5:05 PM");
+    assert_eq!(time_text(0, 30, ClockFormat::H12), "12:30 AM");
+    assert_eq!(time_text(12, 0, ClockFormat::H12), "12:00 PM");
+    assert_eq!(time_text(23, 59, ClockFormat::H12), "11:59 PM");
 }
 
 #[test]

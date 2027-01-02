@@ -1,7 +1,8 @@
 //! Builds the web UI (`npm ci && node build.mjs` in desktop/ui) and embeds
 //! the browser's pages only, `dist/apps/browser/**` (the chrome and the
 //! popover), as `static ASSETS: &[(&str, &[u8], &str)]`
-//! (key, bytes, mime), key `<app>/<path>` (`calculator/index.html`). With
+//! (key, bytes, mime), key `<app>/<path>` (`calculator/index.html`), and
+//! the page-world script `dist/pap-outside.js` as `PAP_OUTSIDE_JS`. With
 //! `PIKKO_UI_DIST` set to a prebuilt `dist/`, npm is skipped and that folder
 //! is embedded (the test rig has no npm; desktop/docker/ui-run.sh builds it).
 //! A dist with no
@@ -117,6 +118,26 @@ fn main() {
         .unwrap();
     }
     code.push_str("];\n");
+    // The page-world script (Task 45g, `inject.rs`): dist/pap-outside.js,
+    // which no page serves. A dist without it reads no page.
+    let outside = dist.join("pap-outside.js");
+    if outside.is_file() {
+        println!("cargo:rerun-if-changed={}", outside.display());
+        let path = outside.to_str().expect("UTF-8 path");
+        writeln!(
+            code,
+            "/// The page-world script, `dist/pap-outside.js`.\npub static PAP_OUTSIDE_JS: &str = include_str!({path:?});"
+        )
+        .unwrap();
+    } else {
+        println!(
+            "cargo:warning=no {} in the UI build: no page will be read",
+            outside.display()
+        );
+        code.push_str(
+            "/// No page-world script in this UI build.\npub static PAP_OUTSIDE_JS: &str = \"\";\n",
+        );
+    }
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("assets.rs");
     fs::write(out, code).expect("write assets.rs");
 }

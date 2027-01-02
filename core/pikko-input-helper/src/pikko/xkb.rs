@@ -13,11 +13,19 @@ use super::keymap::{KeyLookup, Mods, named_key};
 
 /// evdev codes go to xkb codes with this offset.
 const EVDEV_OFFSET: u32 = 8;
-/// The highest evdev code looked at: the main block, not media keys.
-const LAST_EVDEV: u32 = 0x58;
+/// The highest evdev code looked at: up to KEY_YEN (124), so the extra keys
+/// of Japanese and Brazilian boards (KEY_RO, 89, and KEY_YEN) are in:
+/// KEY_RO is the only way to type `_` on a Japanese board. Between 89 and 124 the keys
+/// make no characters (media, power, editing keys) but the keypad's, which
+/// `KEYPAD` skips.
+const LAST_EVDEV: u32 = 124;
 
-/// KEY_KPASTERISK and KEY_KP7 to KEY_KPDOT.
-const KEYPAD: &[u32] = &[55, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83];
+/// KEY_KPASTERISK, KEY_KP7 to KEY_KPDOT, and the keypad keys past KEY_RO:
+/// KEY_KPJPCOMMA (95), KEY_KPENTER (96), KEY_KPSLASH (98), KEY_KPEQUAL (117),
+/// KEY_KPPLUSMINUS (118) and KEY_KPCOMMA (121).
+const KEYPAD: &[u32] = &[
+    55, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 95, 96, 98, 117, 118, 121,
+];
 
 pub struct XkbLookup {
     chars: HashMap<char, (u32, Mods)>,
@@ -165,6 +173,31 @@ mod tests {
         assert_eq!(fr.masks().ctrl, 4);
         assert_eq!(us.key_for('é'), None);
         assert!(fr.key_for('é').is_some());
+    }
+
+    /// Japanese and Brazilian ABNT2 boards have keys past evdev 88: KEY_RO (89)
+    /// is the only way to type `_` on a Japanese one.
+    #[test]
+    fn the_extra_keys_of_japanese_boards_are_looked_at() {
+        let shift = Mods {
+            shift: true,
+            altgr: false,
+        };
+        let jp = XkbLookup::new("evdev", "pc105", "jp", "", None).unwrap();
+        assert_eq!(jp.key_for('_'), Some((89, shift)));
+        // `|` is on KEY_YEN (124) with Shift and, in this layout, on evdev 86 with
+        // AltGr: the lowest key wins the tie.
+        let altgr = Mods {
+            shift: false,
+            altgr: true,
+        };
+        assert_eq!(jp.key_for('|'), Some((86, altgr)));
+        // The main block still wins where it has the character.
+        assert_eq!(jp.key_for('a').map(|(code, _)| code), Some(30));
+        // The keypad's slash and enter are not used.
+        let us = XkbLookup::new("evdev", "pc105", "us", "", None).unwrap();
+        assert_eq!(us.key_for('/').map(|(code, _)| code), Some(53));
+        assert_eq!(us.key_for('='), qwerty().key_for('='));
     }
 
     #[test]

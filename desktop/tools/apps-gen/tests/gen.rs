@@ -37,6 +37,10 @@ const REGISTRY_RS: &str = "desktop/apps-registry/src/lib.rs";
 const HOST_TOML: &str = "desktop/app-host/Cargo.toml";
 const JSON: &str = "desktop/apps/apps.gen.json";
 const SH: &str = "desktop/apps/apps.gen.sh";
+const RC_XML: &str = "desktop/session/data/labwc/rc.xml";
+const RC_BEGIN: &str =
+    "    <!-- apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit) -->";
+const RC_END: &str = "    <!-- apps-gen: end -->";
 
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -59,6 +63,7 @@ fn real_copy() -> tempfile::TempDir {
         "desktop/apps",
         "desktop/apps-registry",
         "desktop/app-host/Cargo.toml",
+        "desktop/session/data/labwc/rc.xml",
         "desktop/ui/src/gen/apps/AppNs.ts",
         "desktop/ui/src/gen/apps/AppCall.ts",
     ] {
@@ -175,6 +180,13 @@ fn writes_every_registry() {
     assert!(registry_rs.contains("pub fn find(command: &str) -> Option<&'static Entry>"));
     assert!(registry_rs.contains("make: Some(|| plutos_app::erase(example_alpha::new()))"));
     assert!(registry_rs.contains("make: None"));
+    // Neither takes flags or draws its own top.
+    assert_eq!(
+        registry_rs
+            .matches("flags: &[], launch: None, top_icon: None }")
+            .count(),
+        2
+    );
     assert!(registry_rs.contains("#[rustfmt::skip]"));
     assert!(
         registry_rs.find("org.example.Alpha").unwrap()
@@ -221,6 +233,17 @@ fn writes_every_registry() {
     assert!(host.contains("\n  [\"../apps/data/org.example.Hand.desktop\""));
     host.parse::<toml::Table>().expect("still TOML");
 
+    // No app draws its own top, so labwc's rules are as they were.
+    assert_eq!(
+        read(root, RC_XML),
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/repo")
+                .join(RC_XML)
+        )
+        .unwrap()
+    );
+
     let json = read(root, JSON);
     assert_eq!(json.lines().next(), Some(JSON_FIRST));
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -231,12 +254,13 @@ fn writes_every_registry() {
                 "dir": "alpha", "id": "org.example.Alpha", "name": "Alpha", "command": "alpha",
                 "aliases": ["al"], "width": 640, "height": 480, "targets": false,
                 "owns": ["alpha"], "page": "../apps/alpha/ui/index.tsx",
-                "icon": "../apps/alpha/icon.svg"
+                "icon": "../apps/alpha/icon.svg", "top_tabs": false
             },
             {
                 "dir": "beta", "id": "org.example.Beta", "name": "Beta pad", "command": "beta-pad",
                 "aliases": [], "width": 400, "height": 300, "targets": false,
-                "owns": [], "page": null, "icon": "../apps/beta/icon.svg"
+                "owns": [], "page": null, "icon": "../apps/beta/icon.svg",
+                "top_tabs": false
             }
         ])
     );
@@ -465,26 +489,152 @@ fn refuses_phase_two_fields() {
     put(
         root,
         "desktop/apps/beta/app.toml",
-        &format!(
-            "{beta}flags = [\"--alarm <id>\"]\nframed_pages = true\ntop_tabs = true\ncsp = \"made-app\"\n\
-             targets = true\n"
-        ),
+        &format!("{beta}framed_pages = true\ncsp = \"made-app\"\ntargets = true\n"),
     );
     let errors = errors_of(root, &grants(), BUILTIN);
-    for field in ["flags", "framed_pages", "top_tabs", "csp", "targets"] {
+    for field in ["framed_pages", "csp", "targets"] {
         assert!(
             has(
                 &errors,
                 &[
                     "desktop/apps/beta/app.toml",
                     field,
-                    "not supported in phase 1"
+                    "isn't supported yet",
+                    "Not supported yet",
+                    "desktop/apps/README.md"
                 ]
             ),
             "{field}: {errors:#?}"
         );
     }
-    assert_eq!(errors.len(), 5, "{errors:#?}");
+    assert_eq!(errors.len(), 3, "{errors:#?}");
+}
+
+fn cli_with(args: &[&str]) -> (i32, String, String) {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli(
+        &args,
+        Path::new("/nowhere"),
+        &grants(),
+        BUILTIN,
+        &mut out,
+        &mut err,
+    );
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn help_prints_the_usage_and_succeeds() {
+    for flag in ["--help", "-h"] {
+        let (code, out, err) = cli_with(&[flag]);
+        assert_eq!(code, 0, "{flag}: {err}");
+        assert!(out.starts_with("usage: apps-gen"), "{flag}: {out}");
+        assert!(out.contains("--check"), "{flag}: {out}");
+        assert!(err.is_empty(), "{flag}: {err}");
+    }
+}
+
+#[test]
+fn an_unknown_option_is_a_usage_error() {
+    let (code, out, err) = cli_with(&["--frobnicate"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("unknown argument"), "{err}");
+    assert!(err.contains("--frobnicate"), "{err}");
+    assert!(err.contains("usage: apps-gen"), "{err}");
+}
+
+#[test]
+fn root_without_a_folder_is_a_usage_error() {
+    let (code, out, err) = cli_with(&["--root"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(err.contains("--root needs a folder"), "{err}");
+    assert!(err.contains("usage: apps-gen"), "{err}");
+}
+
+#[test]
+fn flags_and_own_tops_need_a_backend_that_reads_them() {
+    let dir = fixture();
+    let root = dir.path();
+    let alpha = read(root, "desktop/apps/alpha/app.toml");
+    let beta = read(root, "desktop/apps/beta/app.toml");
+    let lib = "desktop/apps/alpha/backend/src/lib.rs";
+    let alpha_lib = read(root, lib);
+    // Beta has only a page: nothing can read its flags or name its tabs.
+    put(
+        root,
+        "desktop/apps/beta/app.toml",
+        &format!("{beta}flags = [\"--alarm <id>\"]\ntop_tabs = true\n"),
+    );
+    put(
+        root,
+        "desktop/apps/alpha/app.toml",
+        &format!("{alpha}flags = [\"--alarm <id>\"]\ntop_tabs = true\n"),
+    );
+    let errors = errors_of(root, &grants(), BUILTIN);
+    assert!(
+        has(
+            &errors,
+            &["desktop/apps/beta/app.toml", "flags", "only a backend"]
+        ),
+        "{errors:#?}"
+    );
+    assert!(
+        has(
+            &errors,
+            &["desktop/apps/beta/app.toml", "top_tabs", "only a backend"]
+        ),
+        "{errors:#?}"
+    );
+    // Alpha's backend has no parse_launch yet.
+    assert!(
+        has(
+            &errors,
+            &["desktop/apps/alpha/backend", "pub fn parse_launch("]
+        ),
+        "{errors:#?}"
+    );
+    assert_eq!(errors.len(), 3, "{errors:#?}");
+
+    put(root, "desktop/apps/beta/app.toml", &beta);
+    put(
+        root,
+        lib,
+        &format!(
+            "{alpha_lib}\npub fn parse_launch(_: &[(String, String)]) -> Result<serde_json::Value, String> {{\n    \
+             Ok(serde_json::Value::Null)\n}}\n"
+        ),
+    );
+    let (code, _, err) = run(root, false, &grants(), BUILTIN);
+    assert_eq!(code, 0, "{err}");
+    let registry_rs = read(root, REGISTRY_RS);
+    assert!(
+        registry_rs.contains(
+            "flags: &[\"--alarm <id>\"], launch: Some(example_alpha::parse_launch), \
+             top_icon: Some(include_bytes!(\"../../apps/alpha/icon.svg\") as &[u8]) }"
+        ),
+        "{registry_rs}"
+    );
+    // Alpha draws its own top: labwc draws none for it.
+    let rc = read(root, RC_XML);
+    assert!(
+        rc.contains(&format!(
+            "{RC_BEGIN}\n    <windowRule identifier=\"org.example.Alpha\" serverDecoration=\"no\" />\n{RC_END}\n"
+        )),
+        "{rc}"
+    );
+    assert!(rc.contains("<windowRule identifier=\"org.example.*\" serverDecoration=\"yes\" />"));
+
+    // labwc's file without its markers is refused, not guessed at.
+    put(root, RC_XML, &rc.replace(RC_END, ""));
+    let errors = errors_of(root, &grants(), BUILTIN);
+    assert!(has(&errors, &[RC_XML, "apps-gen: end"]), "{errors:#?}");
 }
 
 #[test]

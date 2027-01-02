@@ -17,6 +17,7 @@ mod app;
 mod apps;
 mod backend;
 mod cli;
+mod contrast;
 mod events;
 mod framework;
 mod host_app;

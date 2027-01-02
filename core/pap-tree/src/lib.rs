@@ -36,13 +36,13 @@ pub use node::{
     TextInfo, UndoKind,
 };
 pub use outline::{
-    Change, DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Refs, Shape, compact_outline,
-    compact_outline_finding, is_element_id, outline_diff, outline_line,
+    Change, ChildrenRead, DEFAULT_MAX_CHILDREN, DEFAULT_MAX_LINES, Refs, Shape, compact_outline,
+    compact_outline_finding, is_element_id, outline_children, outline_diff, outline_line,
 };
 pub use risk::{
-    MARK_CLOSE, MARK_OPEN, PageMarks, amount_words, has_words, in_word, node_risk, page_marks,
-    plutos_risk, readings, risk_in_other_languages, risk_in_spaced_languages, risk_name,
-    risky_list_words, site_of, wire_text,
+    MARK_CLOSE, MARK_OPEN, PageMarks, amount_words, has_words, in_word, leaves_site,
+    link_destination, node_risk, page_marks, plutos_risk, readings, risk_in_other_languages,
+    risk_in_spaced_languages, risk_name, risky_list_words, site_of, wire_text,
 };
 pub use roles::{is_control, role_name};
 pub use secret_words::{
@@ -50,8 +50,8 @@ pub use secret_words::{
     names_card_field, names_secret, secret_words_source,
 };
 pub use site::{
-    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, Scripts, Site, WEB_APP_PREFIX, closed_frame_name,
-    is_browser, never_shown_builtin,
+    BROWSERS, MAX_SITE_BYTES, NEVER_SHOW_SITES, SITE_READERS, Scripts, Site, WEB_APP_PREFIX,
+    closed_frame_name, is_browser, never_shown_builtin, reads_sites,
 };
 pub use waitfor::{
     CANT_WAIT, Cond, Found, IdleMark, StateWord, WaitOutcome, WaitView, Waiter, parse, ref_id,

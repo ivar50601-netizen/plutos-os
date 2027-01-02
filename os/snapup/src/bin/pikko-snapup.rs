@@ -4,13 +4,15 @@
 //!   pikko-snapup run | restart-tonight  timer units: prepare in the window; restart tonight when idle and on power
 //!   pikko-snapup tonight [--can]        record "restart tonight" (polkit org.pikkoos.snapup.tonight); --can: exit 0 if offered
 //!   pikko-snapup firmware-apply         root only; refuses on battery
-//!   pikko-snapup drop-stale            shutdown hook: forget a prepared update the root has outgrown
+//!   pikko-snapup drop-stale            shutdown hook: forget a prepared update the root has outgrown,
+//!                                      or carry what was saved into it and make it the next start
 //!   pikko-snapup emergency             emergency.service/rescue.service drop-in: fail a pending try, restart
 //!   pikko-snapup guard                 timer: restart a pending root that never confirmed
 //!   pikko-snapup list [--json] | status [--json]
 //!   pikko-snapup mark-clean-shutdown   system unit ExecStop: write the clean-shutdown marker
 //!   pikko-snapup boot-report           system unit ExecStart: read and remove the marker, write the report
-//!   pikko-snapup boot-note             user unit: send at most one notification from the report
+//!   pikko-snapup boot-note             user unit: send at most one notification from the report,
+//!                                      and (hourly timer) once a day that an update waits 3+ days
 //! Test overrides: PIKKO_VAR (default /var/lib/pikko) and PIKKO_BOOT_REPORT (default /run/pikko/boot-report.json).
 use pikko_os_core::SystemRunner;
 use pikko_snapup::backend::{self, Ctx, Prepared};
@@ -56,9 +58,12 @@ fn main() -> ExitCode {
     }
     let result = match verb.as_str() {
         "mark-clean-shutdown" => bootreport::mark_clean_shutdown(&paths.clean_marker),
-        "boot-report" => {
-            bootreport::collect(&paths).and_then(|r| bootreport::save_report(&r, &report_path))
-        }
+        "boot-report" => bootreport::collect(&paths).and_then(|mut r| {
+            let ctx = Ctx::from_env();
+            r.left_behind =
+                bootreport::take_left_behind(&ctx.left_behind_file(), &backend::running_root(&ctx));
+            bootreport::save_report(&r, &report_path)
+        }),
         "boot-note" => boot_note(&report_path),
         _ => {
             eprintln!(
@@ -77,18 +82,34 @@ fn main() -> ExitCode {
 }
 
 /// Once per boot: the "sent" marker lives in the user's runtime dir, which is cleared at boot.
+/// Also, at most once a day, that an update has waited more than 3 days for a restart
+/// (`bootreport::waiting_note_due`); the session's timer runs this every hour for that.
 fn boot_note(report_path: &std::path::Path) -> std::io::Result<()> {
-    let Some(report) = bootreport::load_report(report_path) else {
-        return Ok(());
-    };
-    let Some(note) = bootreport::note_for(&report) else {
-        return Ok(());
-    };
     let sent =
         std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("pikko-boot-note-sent"));
-    if sent.as_ref().is_some_and(|s| s.exists()) {
+    let boot = if sent.as_ref().is_some_and(|s| s.exists()) {
+        None
+    } else {
+        bootreport::load_report(report_path).and_then(|r| bootreport::note_for(&r))
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let waiting_sent = waiting_note_file();
+    let last_sent = waiting_sent
+        .as_ref()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| t.trim().parse::<u64>().ok());
+    let waiting = bootreport::waiting_note_due(
+        backend::waiting_since(&Ctx::from_env(), &SystemRunner),
+        last_sent,
+        now,
+    );
+    let told_boot = boot.is_some();
+    let Some(note) = bootreport::note_with_waiting(boot, waiting) else {
         return Ok(());
-    }
+    };
     let status = Command::new("busctl")
         .args([
             "--user",
@@ -116,10 +137,26 @@ fn boot_note(report_path: &std::path::Path) -> std::io::Result<()> {
             "the notification service did not take the note",
         ));
     }
-    if let Some(s) = sent {
+    if let (true, Some(s)) = (told_boot, sent) {
         std::fs::write(s, b"1\n")?;
     }
+    if let (true, Some(f)) = (waiting, waiting_sent) {
+        if let Some(dir) = f.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(f, format!("{now}\n"))?;
+    }
     Ok(())
+}
+
+/// When the waiting notice was last shown, in the person's own state folder (it outlives a
+/// restart, so a power cut does not show it twice in a day).
+fn waiting_note_file() -> Option<PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    Some(state.join("pikko/update-waiting-note"))
 }
 
 fn is_root() -> bool {
@@ -195,6 +232,12 @@ fn snap_verb(verb: &str, rest: &[&str]) -> ExitCode {
                     println!("The prepared update {id} was out of date and is dropped.");
                     ExitCode::SUCCESS
                 }
+                Ok(backend::Waiting::Carried { id, count }) => {
+                    println!(
+                        "The prepared update {id} now has what was saved since it was made ({count} changes)."
+                    );
+                    ExitCode::SUCCESS
+                }
                 Ok(_) => ExitCode::SUCCESS,
                 Err(e) => fail(e),
             }
@@ -211,8 +254,11 @@ fn snap_verb(verb: &str, rest: &[&str]) -> ExitCode {
             }
             Err(e) => fail(e),
         },
-        ("rollback", [id]) => backend::rollback(&ctx, &r, id).map_or_else(fail, |_| {
+        ("rollback", [id]) => backend::rollback(&ctx, &r, id).map_or_else(fail, |names| {
             println!("The next start uses {id}.");
+            if let Some(words) = pikko_snapup::status::left_behind_words(names.as_deref(), false) {
+                println!("{words}");
+            }
             ExitCode::SUCCESS
         }),
         ("rollback-pikko", [version]) => {
@@ -379,6 +425,12 @@ fn sched_verb(verb: &str, rest: &[&str]) -> ExitCode {
             }
         }
         ("run", []) => {
+            // The timer is on wherever the package is (a standard Ubuntu too): there it has
+            // nothing to do, which is no failure. A Plutos install's faults still are.
+            if !backend::installed_as_plutos(&Ctx::from_env()) {
+                println!("{}", backend::WORDS_NOT_HERE);
+                return ExitCode::SUCCESS;
+            }
             if !is_root() {
                 return fail("this needs administrator rights");
             }
@@ -417,11 +469,14 @@ fn sched_verb(verb: &str, rest: &[&str]) -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             // The restart must not boot an update the root has outgrown: drop it and prepare
-            // again, and restart only into a root that is current.
+            // again, and restart only into a root that is current. This check names no next
+            // start: the restart's own shutdown step (drop-stale) carries what was saved and
+            // makes the update the next start, last, so a power cut before then starts this
+            // root (plutos-os#743).
             if var.join("snapup/enabled").exists() {
                 let ctx = Ctx::from_env();
                 let r = SystemRunner;
-                match backend::drop_if_stale(&ctx, &r) {
+                match backend::drop_if_outdated(&ctx, &r) {
                     Ok(backend::Waiting::Dropped(id)) => {
                         println!("The prepared update {id} was out of date; preparing it again.");
                         match backend::prepare(&ctx, &r) {

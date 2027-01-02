@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["pikko-ipc", "pikko-agent", "agentd", "pikko-cli", "pikko-input-helper", "pikko-doc", "pikko-calc", "pikko-appsrc", "pikko-appsrc-helper", "pikko-genapp", "fidelity/gen", "pikko-export", "pikko-browser-host", "pikko-link", "pikko-ooxml", "pap-schema", "pap-page", "pap-tree", "pap-accesskit", "pap-conformance", "plutos-app"]
+members = ["pikko-ipc", "pikko-agent", "agentd", "pikko-cli", "pikko-input-helper", "pikko-doc", "pikko-calc", "pikko-appsrc", "pikko-appsrc-helper", "pikko-genapp", "fidelity/gen", "pikko-export", "pikko-browser-host", "pikko-link", "pikko-ooxml", "pap-schema", "pap-page", "pap-tree", "pap-accesskit", "pap-conformance", "plutos-app", "pikko-mcp"]
 
 [workspace.package]
 version = "0.4.1"

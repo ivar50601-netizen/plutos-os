@@ -120,7 +120,13 @@ fn escape(s: &str) -> String {
 /// The reader page. No script can run in it: scripts are off for this load,
 /// and its policy allows none (images and media from the article's site
 /// still show).
-pub fn article_html(a: &Article) -> String {
+/// It is white, and dark in a private window, like the window around it.
+pub fn article_html(a: &Article, private: bool) -> String {
+    let look = if private {
+        "body{color:#F2F4F8;background:#12151C}.byline{color:#9AA3B2}a{color:#8FB0FF}"
+    } else {
+        "body{color:#12151C;background:#FFFFFF}.byline{color:#666D7C}a{color:#1F4FC4}"
+    };
     let dir = if a.dir == "rtl" { "rtl" } else { "ltr" };
     let lang: String = a
         .lang
@@ -139,10 +145,10 @@ pub fn article_html(a: &Article) -> String {
 img-src https: http: data:; media-src https: http:; style-src 'unsafe-inline'; font-src 'none'\">\
 <meta name=\"viewport\" content=\"width=device-width\">\
 <title>{title}</title><style>\
-body{{max-width:42rem;margin:2rem auto;padding:0 1.25rem;font:1.15rem/1.65 serif;color:#1d1d1f;background:#fbfaf7}}\
-h1{{font:600 1.9rem/1.25 sans-serif}}.byline{{color:#555;font-family:sans-serif}}\
+body{{max-width:42rem;margin:2rem auto;padding:0 1.25rem;font:1.15rem/1.65 serif}}\
+h1{{font:600 1.9rem/1.25 sans-serif}}.byline{{font-family:sans-serif}}\
 img,video,figure{{max-width:100%;height:auto}}pre{{overflow:auto}}\
-@media (prefers-color-scheme:dark){{body{{color:#e8e6e1;background:#1c1c1e}}.byline{{color:#aaa}}a{{color:#8ab4f8}}}}\
+{look}\
 </style></head><body><article><h1>{title}</h1>{byline}{content}</article></body></html>",
         title = escape(&a.title),
         content = a.content,
@@ -191,7 +197,8 @@ pub fn show(b: &Rc<Browser>, view: &webkit6::WebView, uri: &str, article: &Artic
     }
     b.reader.mode.set(Mode::Requested);
     *b.reader.from.borrow_mut() = Some(uri.to_owned());
-    view.load_alternate_html(&article_html(article), uri, Some(uri));
+    let private = b.tabs().is_some_and(|t| t.is_private());
+    view.load_alternate_html(&article_html(article, private), uri, Some(uri));
     b.emit_state();
 }
 

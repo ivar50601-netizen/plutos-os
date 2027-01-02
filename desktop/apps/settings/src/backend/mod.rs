@@ -8,6 +8,7 @@ pub mod ai;
 pub mod appearance;
 pub mod apps;
 pub mod bluetooth;
+pub mod connectors;
 pub mod developers;
 pub mod displays;
 pub mod input;

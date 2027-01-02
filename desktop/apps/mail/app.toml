@@ -1,0 +1,9 @@
+id = "org.pikkoos.Mail"
+name = "Mail"
+command = "mail"
+comment = "Read and send mail from your own accounts, with pictures that track you blocked"
+window = { width = 960, height = 640 }
+targets = false
+categories = ["Network", "Email"]
+keywords = ["email", "inbox", "imap", "smtp", "message"]
+owns = ["mail"]

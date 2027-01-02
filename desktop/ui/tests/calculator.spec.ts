@@ -6,7 +6,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import type { CalcState } from "../src/gen/apps/CalcState";
-import { appCalls, mountApp } from "./harness";
+import { appCalls, emitApp, mountApp } from "./harness";
 
 const result = (page: Page) => page.getByRole("group", { name: "Result" });
 
@@ -248,6 +248,30 @@ test("Ctrl+C copies the result", async ({ page }) => {
   await expect(result(page)).toHaveText("4,625");
   await page.keyboard.press("Control+c");
   expect(await page.evaluate(() => (window as unknown as { __copied: string[] }).__copied)).toEqual(["4,625"]);
+});
+
+test("Copy result copies the converted value on Convert, and the keypad's result elsewhere", async ({ page }) => {
+  await mountApp(page, "calculator");
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    (window as unknown as { __copied: string[] }).__copied = copied;
+    document.execCommand = (cmd: string) => {
+      if (cmd === "copy") copied.push(window.getSelection()?.toString() || (document.activeElement as HTMLTextAreaElement).value);
+      return true;
+    };
+  });
+  const copied = () => page.evaluate(() => (window as unknown as { __copied: string[] }).__copied);
+  await page.keyboard.type("18500/4");
+  await page.keyboard.press("Enter");
+  await expect(result(page)).toHaveText("4,625");
+  await emitApp(page, { event: "menu", data: { item: "edit.copy_result" } });
+  expect(await copied()).toEqual(["4,625"]);
+
+  await tab(page, "Convert");
+  await page.getByRole("textbox", { name: "From value" }).fill("10");
+  await expect(page.getByRole("textbox", { name: "To value" })).toHaveValue("6.21371192237");
+  await emitApp(page, { event: "menu", data: { item: "edit.copy_result" } });
+  expect(await copied()).toEqual(["4,625", "6.21371192237"]);
 });
 
 test("what was kept comes back: tab, angle, history and the converter", async ({ page }) => {

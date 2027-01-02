@@ -1198,3 +1198,65 @@ async fn raise_action_makes_a_just_does_it_tool_ask_first() {
         .await;
     assert!(matches!(off, Submit::Refused(_)), "{off:?}");
 }
+
+#[tokio::test]
+async fn history_keeps_a_fixed_number_and_undo_of_the_newest_still_works() {
+    let f = fixture();
+    f.undo.setting.store(true, SeqCst);
+    let total = MAX_HISTORY + 25;
+    for _ in 0..total {
+        match f.exec.submit(call("audio.set_volume"), false).await {
+            Submit::Done { change_id, .. } => assert!(change_id.is_some()),
+            other => panic!("{other:?}"),
+        }
+    }
+    let history = f.exec.history();
+    assert_eq!(history.len(), MAX_HISTORY, "the oldest are gone");
+    // Change n remembers snapshot n; the 25 oldest (0..25) were dropped.
+    assert_eq!(history[0].snapshot.as_ref().unwrap().id, "25");
+    assert_eq!(
+        history.last().unwrap().snapshot.as_ref().unwrap().id,
+        (total - 1).to_string()
+    );
+
+    f.exec.undo_last().await.unwrap();
+    assert_eq!(
+        f.undo.restored.lock().unwrap().as_slice(),
+        [(total - 1).to_string()]
+    );
+}
+
+#[tokio::test]
+async fn set_aside_files_stay_in_history_after_many_volume_steps() {
+    let f = fixture();
+    // One cleanup first: its files wait in the safe folder for days.
+    let cleanup_change = change(&f).await;
+    f.undo.setting.store(true, SeqCst);
+    for _ in 0..600 {
+        f.exec.submit(call("audio.set_volume"), false).await;
+    }
+    let state = f.exec.history_with_state();
+    assert_eq!(state.len(), MAX_HISTORY, "the volume steps were trimmed");
+    let (first, undoable) = &state[0];
+    assert_eq!(first.undo_id(), Some(cleanup_change));
+    assert!(*undoable, "the cleanup can still be put back");
+
+    f.exec.undo_change(cleanup_change).await.unwrap();
+    assert_eq!(f.undo.restored.lock().unwrap()[0], "0");
+}
+
+#[tokio::test]
+async fn a_change_that_was_put_back_is_let_go_first() {
+    let f = fixture();
+    let cleanup_change = change(&f).await;
+    f.exec.undo_change(cleanup_change).await.unwrap();
+    f.undo.setting.store(false, SeqCst);
+    for _ in 0..MAX_HISTORY + 5 {
+        f.exec.submit(call("audio.set_volume"), false).await;
+    }
+    // Volume steps here have file snapshots, so none is dead; the put-back
+    // cleanup is the one that goes.
+    let state = f.exec.history_with_state();
+    assert_eq!(state.len(), MAX_HISTORY + 5, "nothing undoable was dropped");
+    assert!(state.iter().all(|(_, undoable)| *undoable));
+}

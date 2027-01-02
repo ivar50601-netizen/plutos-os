@@ -26,12 +26,14 @@ snapup/data/pikko-boot-guard.timer usr/lib/systemd/system/pikko-boot-guard.timer
 snapup/data/pikko-boot-ok.service usr/lib/systemd/system/pikko-boot-ok.service 644
 snapup/data/pikko-clean-shutdown.service usr/lib/systemd/system/pikko-clean-shutdown.service 644
 snapup/data/pikko-boot-note.service usr/lib/systemd/user/pikko-boot-note.service 644
+snapup/data/pikko-boot-note.timer usr/lib/systemd/user/pikko-boot-note.timer 644
 /usr/lib/systemd/system/pikko-snapup.timer usr/lib/systemd/system/timers.target.wants/pikko-snapup.timer link
 /usr/lib/systemd/system/pikko-snapup-restart.timer usr/lib/systemd/system/timers.target.wants/pikko-snapup-restart.timer link
 /usr/lib/systemd/system/pikko-boot-guard.timer usr/lib/systemd/system/timers.target.wants/pikko-boot-guard.timer link
 /usr/lib/systemd/system/pikko-boot-ok.service usr/lib/systemd/system/graphical.target.wants/pikko-boot-ok.service link
 /usr/lib/systemd/system/pikko-clean-shutdown.service usr/lib/systemd/system/sysinit.target.wants/pikko-clean-shutdown.service link
 /usr/lib/systemd/user/pikko-boot-note.service usr/lib/systemd/user/pikko-session.target.wants/pikko-boot-note.service link
+/usr/lib/systemd/user/pikko-boot-note.timer usr/lib/systemd/user/pikko-session.target.wants/pikko-boot-note.timer link
 # First-boot import (the shell runs it from /usr/libexec/pikko/pikko-import) and the USB maker.
 target/release/pikko-import usr/libexec/pikko/pikko-import 755
 target/release/pikko-usb usr/bin/pikko-usb 755

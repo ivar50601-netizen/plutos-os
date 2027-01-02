@@ -64,7 +64,7 @@ export function AskPanel(p: Props) {
         {r.kind === "suggestion" && (
           <div class="suggestion" role="group" aria-label="Suggested changes">
             <div class="suggestion-top">
-              <span class="hint">{r.edits.length} changes</span>
+              <span class="hint">{r.edits.length === 1 ? "1 change" : `${r.edits.length} changes`}</span>
               {r.where && (
                 <span class={`where ${r.where}`} data-part="where">
                   {WHERE_TAG[r.where]}
@@ -80,7 +80,7 @@ export function AskPanel(p: Props) {
                 </li>
               ))}
             </ul>
-            {r.dropped > 0 && <p class="hint">{`${r.dropped} suggested changes couldn't be used and were left out.`}</p>}
+            {r.dropped > 0 && <p class="hint">{r.dropped === 1 ? "1 suggested change couldn't be used and was left out." : `${r.dropped} suggested changes couldn't be used and were left out.`}</p>}
             {r.truncated && <p class="hint">Only the first part of a large sheet was sent.</p>}
             <div class="suggestion-actions">
               <button type="button" class="primary" onClick={p.onApply}>

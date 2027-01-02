@@ -5,7 +5,9 @@
 //! - **High contrast:** `org.gnome.desktop.a11y.interface high-contrast`.
 //! - **Reduced motion:** `org.gnome.desktop.interface enable-animations`
 //!   off, or GNOME's newer `org.gnome.desktop.a11y.interface
-//!   reduced-motion` on (where the schema has it).
+//!   reduced-motion` set to `'reduce'` (where the schema has it: GNOME 50
+//!   on). That key is a choice of words, `'no-preference'` or `'reduce'`,
+//!   not yes or no ([`reduces_motion`], [`reduced_motion_word`]).
 //! - **Text scale:** `org.gnome.desktop.interface text-scaling-factor`,
 //!   clamped to 0.5–3.0 ([`TextScale`]). Native GTK surfaces get it as
 //!   GTK's font DPI ([`xft_dpi`]); web pages scale their own text from the
@@ -17,6 +19,10 @@ use pikko_bridge::{Event, TextScale};
 pub const A11Y_SCHEMA: &str = "org.gnome.desktop.a11y.interface";
 pub const HIGH_CONTRAST_KEY: &str = "high-contrast";
 pub const REDUCED_MOTION_KEY: &str = "reduced-motion";
+/// `reduced-motion`'s word for less motion.
+pub const REDUCE: &str = "reduce";
+/// `reduced-motion`'s word for the usual motion (its default).
+pub const NO_PREFERENCE: &str = "no-preference";
 pub const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 pub const ANIMATIONS_KEY: &str = "enable-animations";
 pub const TEXT_SCALE_KEY: &str = "text-scaling-factor";
@@ -58,6 +64,17 @@ impl A11yPrefs {
             text_scale: self.text_scale(),
         }
     }
+}
+
+/// Whether `reduced-motion`'s word asks for less motion. Any word but
+/// [`REDUCE`] (one a later GNOME may add too) leaves the motion as it is.
+pub fn reduces_motion(word: &str) -> bool {
+    word == REDUCE
+}
+
+/// The word `reduced-motion` stores for Reduce motion on or off.
+pub fn reduced_motion_word(on: bool) -> &'static str {
+    if on { REDUCE } else { NO_PREFERENCE }
 }
 
 /// GTK's font DPI for a text scale (clamped like [`TextScale`]).

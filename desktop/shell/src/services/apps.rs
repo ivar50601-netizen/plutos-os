@@ -102,7 +102,8 @@ pub async fn launch(desktop_id: &str) -> Result<(), LaunchError> {
     start(&app, desktop_id, &[], Entry::Itself).await
 }
 
-const CLOCK_APP: &str = "org.pikkoos.Clock.desktop";
+/// Clock's desktop id.
+pub const CLOCK_APP: &str = "org.pikkoos.Clock.desktop";
 
 /// Opens Clock, and in it the alarm with this number (`pikko-app clock
 /// --alarm 3`). Nothing but a number is ever added to an entry's words.
@@ -162,6 +163,13 @@ pub fn handlers(path: &Path, max: usize) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The desktop id of the app [`open_file`] opens `path` in.
+pub fn opener_of(path: &Path) -> Option<String> {
+    gio::AppInfo::default_for_type(&content_type(path), false)?
+        .id()
+        .map(|s| s.to_string())
 }
 
 /// Opens `path` in the app GIO names for its type (see the module notes).

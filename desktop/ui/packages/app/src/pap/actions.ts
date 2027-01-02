@@ -25,7 +25,7 @@
 // must still hold exactly ("It changed, so I looked again."), an address must
 // be one that can be compared whole, and the element must be what is on top
 // where a person would press it, with nothing painted over it. An invoke with no expect is refused, and so is an app verb.
-import { insideSecure, isSecure, liveExpect, liveNode } from "./nodes";
+import { insideSecure, isSecure, liveExpect, liveNode, picksValue } from "./nodes";
 import { Sight, UNCHECKABLE, onTop, readExpect, sameExpect, type InvokeExpect } from "./outside";
 import { isEditableRoot } from "./roles";
 import {
@@ -357,11 +357,19 @@ function setValue(el: Element, value: string): VerbResult {
     fire(el, option.value);
     return done;
   }
+  // A choice the page draws takes the value itself, or leaves it.
+  if (picksValue(el)) {
+    const taken = !el.dispatchEvent(new CustomEvent("pap-set-value", { cancelable: true, detail: value }));
+    return taken ? done : { status: "refused", message: "No such choice." };
+  }
   if (isEditableRoot(el)) {
     // Replacing the text would overwrite (and drop) a secure part inside it.
     if ([...el.querySelectorAll("*")].some(isSecure)) {
       return { status: "refused", message: "This text holds a secure part; its value is never set." };
     }
+    // An editor that keeps its own copy of the text takes the value itself, so
+    // that its lines come out as they do when they are typed.
+    if (!el.dispatchEvent(new CustomEvent("pap-set-value", { cancelable: true, detail: value }))) return done;
     el.textContent = value;
     fire(el, value);
     return done;

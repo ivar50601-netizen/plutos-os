@@ -807,3 +807,63 @@ fn offscreen_is_a_state_word_and_a_change() {
     let diff = outline_diff(&before, &after, &Refs::new(&after), &Shape::default());
     assert_eq!(diff, r#"~ [#1150] list item "Item 150""#);
 }
+
+/// What the outline writes for a button named `name`.
+fn button_line(name: &str) -> String {
+    let n = Node {
+        states: States::ENABLED,
+        ..node(9, Role::Button, name)
+    };
+    outline_line(Change::Added, &n, "[#9]")
+}
+
+/// The cut at 80 characters never ends inside one thing a person sees: a flag
+/// (two code points) or a letter with its accent (two code points) stops
+/// before it, as a family of emoji does.
+#[test]
+fn a_cut_name_never_ends_inside_a_grapheme_cluster() {
+    let a79 = "a".repeat(79);
+    // A flag is two regional indicators: 79 + 2 is past 80, so it is left out.
+    let flag = "\u{1F1EF}\u{1F1F5}";
+    assert_eq!(
+        button_line(&format!("{a79}{flag} and more")),
+        format!("+ [#9] button \"{a79}…\"")
+    );
+    // `e` and a combining acute accent.
+    assert_eq!(
+        button_line(&format!("{a79}e\u{301}xyz")),
+        format!("+ [#9] button \"{a79}…\"")
+    );
+    // A family: man, woman, girl joined by zero-width joiners (5 code points).
+    let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    assert_eq!(
+        button_line(&format!("{}{family}!", "a".repeat(77))),
+        format!("+ [#9] button \"{}…\"", "a".repeat(77))
+    );
+}
+
+/// A cluster that fits whole is kept, and the cut is still at 80 characters
+/// for a name made of single characters.
+#[test]
+fn a_cluster_that_fits_is_kept() {
+    let a78 = "a".repeat(78);
+    let flag = "\u{1F1EF}\u{1F1F5}";
+    assert_eq!(
+        button_line(&format!("{a78}{flag}tail")),
+        format!("+ [#9] button \"{a78}{flag}…\"")
+    );
+    // Ending exactly at the cap needs no mark.
+    assert_eq!(
+        button_line(&format!("{a78}{flag}")),
+        format!("+ [#9] button \"{a78}{flag}\"")
+    );
+}
+
+/// Escaping and control characters are as before, also next to a cluster.
+#[test]
+fn escaping_and_control_characters_are_unchanged() {
+    assert_eq!(
+        button_line("say \"hi\\\"\r\nnow"),
+        "+ [#9] button \"say \\\"hi\\\\\\\"  now\""
+    );
+}

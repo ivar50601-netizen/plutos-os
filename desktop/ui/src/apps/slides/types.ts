@@ -38,37 +38,8 @@ export const MAX_SLIDES = 200;
 
 export const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-const plain = (text: string): Run => ({
-  text,
-  bold: false,
-  italic: false,
-  underline: false,
-  font: null,
-  size_pt: null,
-  color: null,
-  link: null,
-});
-
 /** The text of a list of runs. */
 export const runsText = (runs: Run[]): string => runs.map((r) => r.text).join("");
-
-/**
- * Text typed into a field becomes runs again. A paragraph whose text did not
- * change keeps its runs (and so its bold, italic and links); a changed one
- * becomes one plain run. An empty paragraph has no runs.
- */
-export function paragraphsFrom(text: string, before: Run[][]): Run[][] {
-  return text.split("\n").map((line, i) => {
-    const old = before[i];
-    if (old && runsText(old) === line) return old;
-    return line === "" ? [] : [plain(line)];
-  });
-}
-
-export const titleFrom = (text: string, before: Run[]): Run[] =>
-  runsText(before) === text ? before : text === "" ? [] : [plain(text)];
-
-export const paragraphsText = (ps: Run[][]): string => ps.map(runsText).join("\n");
 
 export function blankSlide(layout: Layout = "TitleBody"): Slide {
   return { layout, title: [], body: [], right: [], image: null, notes: "" };

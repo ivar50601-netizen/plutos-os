@@ -76,14 +76,20 @@ export function clock(s: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
-/** What a screen reader says for the seek slider: "1 minute 23 seconds of 3 minutes 45 seconds". */
+/** What a screen reader says for the seek slider: "1 minute 23 seconds of 3 minutes 45 seconds";
+ * 3725 -> "1 hour 2 minutes 5 seconds", as the screen shows 1:02:05. */
 export function spoken(s: number): string {
   const t = Math.max(0, Math.floor(s));
-  const m = Math.floor(t / 60);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
   const sec = t % 60;
   const part = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
-  if (m === 0) return part(sec, "second");
-  return sec === 0 ? part(m, "minute") : `${part(m, "minute")} ${part(sec, "second")}`;
+  if (t === 0) return part(0, "second");
+  const parts: string[] = [];
+  if (h > 0) parts.push(part(h, "hour"));
+  if (m > 0) parts.push(part(m, "minute"));
+  if (sec > 0) parts.push(part(sec, "second"));
+  return parts.join(" ");
 }
 
 export const NEXT_REPEAT: Record<Repeat, Repeat> = { off: "all", all: "one", one: "off" };

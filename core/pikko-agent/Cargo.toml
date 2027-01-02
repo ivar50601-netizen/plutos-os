@@ -12,6 +12,7 @@ pikko-genapp = { path = "../pikko-genapp" }
 pikko-appsrc = { path = "../pikko-appsrc" }
 pap-schema = { path = "../pap-schema" }
 pap-tree = { path = "../pap-tree" }
+pikko-mcp = { path = "../pikko-mcp" }
 image = { version = "~0.25", default-features = false, features = ["png", "jpeg"] }
 async-trait = "~0.1"
 base64 = "~0.22"
@@ -34,6 +35,7 @@ uuid = { version = "~1.29", features = ["v4", "serde"] }
 test-hooks = []
 
 [dev-dependencies]
+pikko-mcp = { path = "../pikko-mcp", features = ["practice"] }
 tempfile = "~3.27"
 tokio = { version = "~1.54", features = ["macros", "rt-multi-thread", "test-util"] }
 wiremock = "~0.6"

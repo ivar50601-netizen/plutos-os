@@ -5,7 +5,8 @@
 // - Area: the page covers the screen with a dim overlay and the user drags a
 //   rectangle; letting go sends it (`capture_rect`, in the screen's own pixels)
 //   and the shell crops its picture of the screen. A drag too small to be on
-//   purpose cancels back to the bar. Screen is the keyboard's way to a picture.
+//   purpose, a cancelled one or one the host refuses goes back to the bar, with
+//   the focus on Area. Screen is the keyboard's way to a picture.
 // - Window: drawn only when the host says it can (`window`: window geometry
 //   known). A window that is partly hidden is refused by the host with
 //   "Bring the window to the front first.", shown here.
@@ -56,6 +57,21 @@ function ShotBar() {
   const [note, setNote] = useState("");
   const first = useRef<HTMLButtonElement>(null);
   const bar = useRef<HTMLDivElement>(null);
+  // Set when Area mode ends without a picture: Area takes the focus back once
+  // the bar is drawn again, so Left and Right work at once.
+  const back = useRef(false);
+
+  useEffect(() => {
+    if (!area && back.current) {
+      back.current = false;
+      first.current?.focus();
+    }
+  }, [area]);
+
+  const backToBar = () => {
+    back.current = true;
+    setArea(false);
+  };
 
   useEffect(() => {
     const off = on("shot_bar", (d) => {
@@ -106,13 +122,13 @@ function ShotBar() {
     const r = rectBetween(drag.from, point(e));
     setDrag(null);
     if (r.width < MIN_DRAG || r.height < MIN_DRAG) {
-      setArea(false);
+      backToBar();
       return;
     }
     try {
       await call({ call: "capture_rect", args: r });
     } catch (err) {
-      setArea(false);
+      backToBar();
       setNote(message(err));
     }
   };
@@ -132,7 +148,7 @@ function ShotBar() {
         onPointerUp={finish}
         onPointerCancel={() => {
           setDrag(null);
-          setArea(false);
+          backToBar();
         }}
       >
         {r ? (

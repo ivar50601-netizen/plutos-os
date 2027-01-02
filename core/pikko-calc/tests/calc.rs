@@ -122,6 +122,24 @@ fn rupee_lakh_grouping() {
 }
 
 #[test]
+fn percent_keeps_sign_for_small_negatives() {
+    let e = Engine::new(
+        &wb(&[
+            (0, 0, "-0.004"),
+            (0, 1, "-0.001"),
+            (0, 2, "-0.00004"),
+            (0, 3, "0.004"),
+        ]),
+        TODAY,
+    );
+    assert_eq!(e.shown(0, 0, 0, NumFmt::Percent), "-0.40%");
+    assert_eq!(e.shown(0, 0, 1, NumFmt::Percent), "-0.10%");
+    // -0.004% is below the two decimals shown, so the sign goes with it.
+    assert_eq!(e.shown(0, 0, 2, NumFmt::Percent), "0.00%");
+    assert_eq!(e.shown(0, 0, 3, NumFmt::Percent), "0.40%");
+}
+
+#[test]
 fn division_by_zero_is_error_value() {
     let e = Engine::new(&wb(&[(0, 0, "=1/0"), (0, 1, "=A1+1")]), TODAY);
     assert_eq!(e.value(0, 0, 0), Value::Error("#DIV/0!"));
@@ -230,4 +248,22 @@ fn ten_thousand_cells_stay_under_twenty_megabytes() {
         after.saturating_sub(before)
     );
     assert!(after < 20 * 1024, "process resident set {after} kB");
+}
+
+#[test]
+fn two_decimals_round_halves_up_like_round() {
+    let e = Engine::new(
+        &wb(&[
+            (0, 0, "1.005"),
+            (0, 1, "2.675"),
+            (0, 2, "0.125"),
+            (0, 3, "-1.005"),
+        ]),
+        TODAY,
+    );
+    // ROUND(1.005,2) gives 1.01 in the sheet; the two-decimal format must agree.
+    assert_eq!(e.shown(0, 0, 0, NumFmt::Number2), "1.01");
+    assert_eq!(e.shown(0, 0, 1, NumFmt::Number2), "2.68");
+    assert_eq!(e.shown(0, 0, 2, NumFmt::Number2), "0.13");
+    assert_eq!(e.shown(0, 0, 3, NumFmt::Number2), "-1.01");
 }

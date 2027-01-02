@@ -1,0 +1,239 @@
+/* The page is clear while a film is on: the window draws the film under it. */
+.app-frame[data-look="light"]:has(.film) {
+  background: transparent;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Nothing to play, or why it doesn't. */
+.start {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  padding: 24px;
+}
+.about {
+  margin: auto;
+  max-width: 52ch;
+  text-align: center;
+}
+.about h1,
+.about p {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.about p {
+  color: var(--quiet);
+  font-size: var(--fs-headline);
+  line-height: var(--lh-body);
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 24px;
+}
+.btn {
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+.btn:hover {
+  background: color-mix(in srgb, var(--ink) 8%, var(--soft-fill));
+}
+.btn.go {
+  background: var(--brand);
+  color: var(--page);
+  font-weight: var(--fw-semibold);
+}
+.btn.go:hover {
+  background: color-mix(in srgb, var(--brand) 88%, var(--ink));
+}
+[data-hc] .btn {
+  border-color: var(--ink);
+}
+
+/* The film, and the strip of controls at its foot. */
+.film {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  color: var(--on-dark);
+  color-scheme: dark;
+  --focus-ring: 2px solid var(--brand-on-dark);
+  --key-hover: color-mix(in srgb, var(--on-dark) 10%, var(--surface-dark));
+}
+.film[data-status="opening"] {
+  background: var(--ground);
+}
+.film[data-shown="false"] {
+  cursor: none;
+}
+.picture {
+  position: absolute;
+  inset: 0;
+}
+.opening {
+  margin: auto;
+  padding: 24px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.strip {
+  position: absolute;
+  inset: auto 0 0;
+  max-height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  background: var(--ground);
+  transition: opacity var(--dur-base) var(--ease-standard);
+}
+.film[data-shown="false"] .strip {
+  opacity: 0;
+  pointer-events: none;
+}
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.row input[type="range"] {
+  min-height: 24px;
+  margin: 0;
+  color: inherit;
+  accent-color: var(--brand-on-dark);
+}
+.seek {
+  flex: 1;
+  min-width: 120px;
+}
+.volume {
+  width: 96px;
+}
+.at {
+  font-variant-numeric: tabular-nums;
+}
+.gap {
+  flex: 1;
+}
+
+.key,
+.word,
+.list select {
+  min-height: 36px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--on-dark);
+  font-weight: var(--fw-medium);
+}
+.key {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  padding: 0;
+  background: transparent;
+}
+.word {
+  padding: 6px 12px;
+  background: var(--surface-dark);
+}
+.key:hover,
+.word:hover {
+  background: var(--key-hover);
+}
+.main,
+.main:hover {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--page);
+  color: var(--ink);
+}
+.film [disabled] {
+  opacity: 0.55;
+}
+.list {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--quiet-on-dark);
+}
+.list select {
+  max-width: 180px;
+  padding: 4px 8px;
+  border-color: var(--field-line);
+  background: var(--surface-dark);
+}
+[data-hc] .key,
+[data-hc] .word,
+[data-hc] .list select {
+  border-color: var(--on-dark);
+}
+
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 6px 6px 12px;
+  border-radius: 8px;
+  background: var(--surface-dark);
+  color: var(--on-dark);
+}
+.note > p,
+.note > span {
+  flex: 1;
+  min-width: 20ch;
+  margin: 0;
+}
+.note .word {
+  background: var(--ground);
+}
+.start .note {
+  margin-top: 24px;
+  background: var(--soft-fill);
+  color: var(--ink);
+  text-align: start;
+}
+.start .note .word {
+  background: var(--page);
+  color: var(--ink);
+}
+[data-hc] .note {
+  outline: 1px solid var(--on-dark);
+}
+[data-hc] .start .note,
+[data-hc] .start .note .word {
+  outline-color: var(--ink);
+  border-color: var(--ink);
+}
+@media (forced-colors: active) {
+  .main {
+    border: 2px solid ButtonText;
+  }
+}

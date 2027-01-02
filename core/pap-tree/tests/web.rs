@@ -432,3 +432,75 @@ fn words_on_screen_other_than_its_name_ask() {
     );
     assert_eq!(risk("press", &n), Risk::Read);
 }
+
+#[test]
+fn a_link_is_judged_by_where_it_goes() {
+    // A link to the page's own site just goes, as a press of anything
+    // harmless does: a shop's product link is never a send, and needs no
+    // picture of it (the web bench's product link, plutos-os#176).
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Blue Heron Kettle",
+        "⟦goes to: https://mail.example.com⟧⟦link to this site⟧⟦shape: link⟧⟦risk at least: read⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Read);
+    // As the helper hands it on with no hint: the address's site is the page's.
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Inbox",
+        "⟦goes to: https://mail.example.com⟧⟦shape: link⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Read);
+    // A link to another site takes the tab there: a change, never a read,
+    // whatever it says.
+    for d in [
+        "⟦goes to: https://pay.example.net⟧⟦link to another site⟧",
+        "⟦goes to: https://pay.example.net⟧⟦shape: link⟧",
+        "⟦goes to: https://mail.example.com.evil.example⟧⟦shape: link⟧",
+    ] {
+        let n = on_page(Some(SITE), Role::Link, "Read more", d);
+        assert_eq!(risk("press", &n), Risk::Change, "{d}");
+    }
+    // To something that isn't a website (mail, a phone number): it leaves
+    // the page too.
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Write to us",
+        "⟦goes to: not a website⟧⟦link to something that isn't a website⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Change);
+    assert_eq!(
+        page_marks("⟦link to something that isn't a website⟧").leads,
+        Some(("link".to_string(), true))
+    );
+    // Its words and the page's floor still raise it.
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Buy now",
+        "⟦goes to: https://pay.example.net⟧⟦link to another site⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Spend);
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Read more",
+        "⟦goes to: https://pay.example.net⟧⟦link to another site⟧⟦risk at least: send⟧",
+    );
+    assert_eq!(risk("press", &n), Risk::Send);
+    // Scrolling to it or focusing it goes nowhere.
+    let n = on_page(
+        Some(SITE),
+        Role::Link,
+        "Read more",
+        "⟦goes to: https://pay.example.net⟧⟦link to another site⟧",
+    );
+    assert_eq!(risk("scroll_into_view", &n), Risk::Read);
+    assert_eq!(risk("focus", &n), Risk::Read);
+    // In an app, a link is judged by its words, as before.
+    let n = on_page(None, Role::Link, "Read more", "");
+    assert_eq!(risk("press", &n), Risk::Read);
+}

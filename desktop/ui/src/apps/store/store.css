@@ -1,12 +1,15 @@
-/* The App store, a white window of 1000 x 680 (board: PvAppStore; startApp's
-   look "light"). Ink text on the page, --quiet for second text, --soft-fill
-   for fields, keys and chips, --hairline between rows, --chosen-fill behind
-   a chosen tab or source (its second text turns ink: --quiet on it is
-   4.46:1), and --brand with white text for the one main action (Install,
-   Search, Add website). "Installed" and "Verified publisher" carry a
+/* The App store, a white window (startApp's look "light"; drawing: KB
+   design/canvas-colours-and-website/source/app-store-2026-12-25). Ink text
+   on the page, --quiet for second text, --soft-fill for fields, buttons and
+   chips, --hairline between rows, --chosen-fill behind the chosen tab or
+   source (its second text turns ink: --quiet on it is 4.46:1), and --brand
+   with white text for the one main action. A button's own words are --brand
+   on the soft fill, as drawn. "Installed" and "Verified publisher" carry a
    --working dot, a question waiting on the dock and an error a --needs-you
-   dot: on light these are dots beside words, never coloured text. Inter for
-   everything; all type is in rem so the text scale applies.
+   dot: on light these are dots beside words, never coloured text.
+
+   Lists of apps are columns of at least 17.5rem: rem, so larger text gives
+   fewer columns, not cut words.
 
    High contrast sets --soft, --line and --box on the page for the dark
    surfaces, so none of those names is used here; --quiet deepens and
@@ -17,53 +20,90 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 16px 20px 0;
   --hover: color-mix(in srgb, var(--ink) 4%, var(--page));
   --fill-hover: color-mix(in srgb, var(--ink) 6%, var(--soft-fill));
   --brand-hover: color-mix(in srgb, var(--ink) 14%, var(--brand));
 }
 
 .store h1,
-.store h2,
-.store h3 {
+.store h2 {
   margin: 0;
   font-family: var(--font-heading);
   color: var(--ink);
+  font-weight: var(--fw-semibold);
+  overflow-wrap: anywhere;
 }
 .store h1 {
-  font-size: var(--fs-title);
-  line-height: var(--lh-title);
-  letter-spacing: var(--ls-title);
-  font-weight: var(--fw-semibold);
-}
-.store h2 {
-  font-size: var(--fs-title);
-  line-height: var(--lh-title);
-  letter-spacing: var(--ls-title);
-  font-weight: var(--fw-semibold);
-}
-/* An app's name on its page: the large title (drawn at 26 px, 600). */
-.detail h2 {
   font-size: var(--fs-large-title);
   line-height: var(--lh-large-title);
   letter-spacing: var(--ls-large-title);
 }
-/* Section headings ("What it can do", "Where to get it"): 17 px at 600, as
-   drawn; below the display cut's floor, so the text cut. */
-.store h3 {
+/* It takes the focus when a page opens, so a screen reader starts there; it
+   isn't a control, so it shows no ring. */
+.store h1:focus {
+  outline: none;
+}
+.store h2 {
   font-family: var(--font-ui);
   font-size: var(--fs-headline);
   line-height: var(--lh-headline);
   letter-spacing: var(--ls-headline);
-  font-weight: var(--fw-semibold);
 }
 
+/* The tabs and the search field, over a line. */
 .top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 16px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--hairline);
+}
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--quiet);
+}
+.tab:hover {
+  background: var(--hover);
+}
+.tab[aria-selected="true"] {
+  background: var(--chosen-fill);
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+.badge {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--page);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.told {
+  display: flex;
+  flex-direction: column;
+  padding: 0 24px;
+}
+.told > * {
+  margin: 12px 0 0;
 }
 
 .body {
@@ -71,19 +111,38 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
-  padding-bottom: 20px;
+  padding: 20px 24px 28px;
 }
 .body::-webkit-scrollbar {
   display: none;
 }
-
-.sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 14px;
+}
+/* Two columns, one when they'd be narrow. */
+.halves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 0 40px;
+}
+.halves > * {
+  min-width: 0;
 }
 
 button {
@@ -102,46 +161,51 @@ input:focus-visible {
   outline-offset: 2px;
 }
 
-/* Buttons: plain keys on the soft fill, or `go` (--brand, white text, the
-   one thing to do), 9 px corners as drawn. */
-.store .btn,
-.store .back,
-.store .searchbar button,
-.store .webform button {
-  background: var(--soft-fill);
+/* Buttons: --brand words on the soft fill, or `go` (--brand, white text, the
+   one thing to do); round ends, as drawn. */
+.store .btn {
+  flex: none;
+  min-height: 32px;
+  padding: 4px 16px;
   border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 8px 16px;
-}
-.store .btn:hover,
-.store .back:hover,
-.store .searchbar button:hover {
-  background: var(--fill-hover);
-}
-.store .btn.go,
-.store .searchbar button.go,
-.store .webform button.go {
-  background: var(--brand);
-  color: var(--page);
+  border-radius: 999px;
+  background: var(--soft-fill);
+  color: var(--brand);
   font-weight: var(--fw-semibold);
 }
-.store .btn.go:hover,
-.store .searchbar button.go:hover,
-.store .webform button.go:hover {
-  background: var(--brand-hover);
+.store .btn:hover {
+  background: var(--fill-hover);
 }
-/* Install, beside the app's name: 44 px tall, as drawn. */
-.detail-head .btn {
-  min-height: 44px;
-  padding: 0 18px;
+.store .btn.act {
+  min-width: 5rem;
+}
+.store .btn.go {
+  background: var(--brand);
+  color: var(--page);
+}
+.store .btn.go:hover {
+  background: var(--brand-hover);
 }
 .store [aria-disabled="true"] {
   opacity: 0.55;
   cursor: default;
 }
-.store .back {
+/* A quiet way on or back: just the words. */
+.store .back,
+.store .link {
   align-self: flex-start;
-  padding: 5px 12px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font-weight: var(--fw-semibold);
+}
+.store .back {
+  margin-bottom: 8px;
+}
+.store .back:hover,
+.store .link:hover {
+  text-decoration: underline;
 }
 
 input[type="search"],
@@ -149,15 +213,15 @@ input[type="text"] {
   flex: 1;
   min-width: 0;
   font-family: var(--font-ui);
-  font-size: var(--fs-headline);
+  font-size: var(--fs-body);
   font-weight: var(--fw-regular);
-  line-height: var(--lh-headline);
-  letter-spacing: var(--ls-headline);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
   color: var(--ink);
   background: var(--soft-fill);
   border: 1px solid transparent;
   border-radius: 10px;
-  padding: 9px 12px;
+  padding: 5px 12px;
 }
 input::placeholder {
   color: var(--quiet);
@@ -165,31 +229,9 @@ input::placeholder {
 }
 
 .searchbar {
+  flex: 0 1 20rem;
   display: flex;
   gap: 8px;
-  margin-bottom: 10px;
-}
-
-/* The sections: a soft track, the chosen one on the chosen fill. */
-.store .segmented {
-  display: flex;
-  gap: 4px;
-  padding: 3px;
-  background: var(--soft-fill);
-  border-radius: 12px;
-}
-.store .seg {
-  background: transparent;
-  border: 0;
-  border-radius: 9px;
-  padding: 6px 12px;
-}
-.store .seg:hover {
-  background: var(--fill-hover);
-}
-.store .seg[aria-checked="true"] {
-  background: var(--chosen-fill);
-  font-weight: var(--fw-semibold);
 }
 
 .chip {
@@ -204,19 +246,25 @@ input::placeholder {
 .chip:hover {
   background: var(--fill-hover);
 }
-.suggest {
+/* Games or Apps, on Charts: the chosen one on the chosen fill. */
+.kinds {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: center;
 }
-.suggest .hint {
-  flex-basis: 100%;
+.kind {
+  min-height: 32px;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
 }
-
+.kind[aria-pressed="true"] {
+  background: var(--chosen-fill);
+  font-weight: var(--fw-semibold);
+}
 .hint,
 .empty {
-  margin: 8px 0;
+  margin: 4px 0;
   color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
@@ -238,17 +286,17 @@ input::placeholder {
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
-.note {
-  margin: 8px 0;
+.failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }
 .error,
 .notice.error {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-}
-.error {
-  margin: 8px 0;
 }
 
 /* The dots: 8 px, beside the words they belong to (the words always say it
@@ -275,29 +323,37 @@ input::placeholder {
   margin-block-start: calc((var(--lh-body) * 1em - 8px) / 2);
 }
 
-/* Lists of apps (results, installed, made for you, websites): rows with a
-   hairline between them. */
+/* Lists of apps: rows over a hairline, in columns where the names are short. */
 .rows {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  flex-direction: column;
+}
+.rows.cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 0 28px;
 }
 .row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  align-content: center;
   gap: 8px 12px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  min-width: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--hairline);
 }
-.row + .row {
-  border-top: 1px solid var(--hairline);
-  border-radius: 0;
+.row > .waiting {
+  flex-basis: 100%;
 }
-.row:has(> .row-main:hover) {
-  background: var(--hover);
+.row-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.row-main:not(.static):hover .row-name {
+  color: var(--brand);
 }
 .row-main {
   flex: 1;
@@ -313,9 +369,6 @@ input::placeholder {
 .row-main.static {
   cursor: default;
 }
-.row:has(> .row-main.static:hover) {
-  background: transparent;
-}
 .row-text {
   min-width: 0;
   display: flex;
@@ -324,10 +377,10 @@ input::placeholder {
 }
 .row-name {
   font-family: var(--font-ui);
-  font-size: var(--fs-headline);
+  font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
-  line-height: var(--lh-headline);
-  letter-spacing: var(--ls-headline);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -353,6 +406,64 @@ input::placeholder {
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
   color: var(--quiet);
+}
+/* A chart: the number, then the row as anywhere else. */
+.rank {
+  flex: none;
+  min-width: 1.5rem;
+  text-align: center;
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+  font-variant-numeric: tabular-nums;
+}
+.star-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.star-line > :nth-child(2) {
+  color: var(--ink);
+  font-weight: var(--fw-semibold);
+}
+/* The same five stars twice: outlines, and over them full ones cut off where
+   the average is, from the side the page starts at. */
+.stars {
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: 75px;
+  height: 15px;
+  color: var(--tile-orange);
+}
+.stars > svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.stars svg {
+  display: block;
+  width: 75px;
+  height: 15px;
+}
+.stars-on {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  overflow: hidden;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.rated-by {
+  margin-top: -6px;
 }
 /* Where a listed app comes from: ink at 500, so it reads before the size. */
 .row-meta .source {
@@ -388,42 +499,347 @@ input::placeholder {
   background: var(--soft-fill);
 }
 .app-icon.big {
-  width: 88px;
-  height: 88px;
-  border-radius: 22px;
+  width: 104px;
+  height: 104px;
+  border-radius: 24px;
 }
 
-/* One app's page: the icon, name and one line, with Install at the end;
-   then "What it can do" and "Where to get it" as rows. */
+/* Cards: an app's own picture, its name over a shade. The shade starts at
+   nothing, is 62% of --ground where the words start and goes on darker below
+   them: one fade without an edge, and white words are over 4.5:1 all the way
+   even on a white picture. */
+.hero {
+  display: grid;
+  grid-template-columns: 1.7fr 1fr;
+  grid-auto-rows: minmax(12rem, auto);
+  gap: 16px;
+}
+.hero.alone {
+  grid-template-columns: 1fr;
+}
+/* Only one beside the big card is as tall as it. */
+.hero > .card:nth-child(2):last-child {
+  grid-row: span 2;
+}
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 16px;
+}
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 12rem;
+  padding: 0;
+  overflow: hidden;
+  text-align: start;
+  background: var(--ground);
+  background-clip: padding-box;
+  border: 1px solid transparent;
+  border-radius: 16px;
+}
+/* No dark line around a picture, where its edge falls between two pixels. */
+.card:has(> .card-pic) {
+  background: var(--page);
+}
+.card.big {
+  grid-row: span 2;
+  min-height: 20rem;
+}
+.card-pic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.card > .app-icon {
+  margin: 20px 20px 0;
+}
+.card-words {
+  --fade: 76px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--fade) 20px 16px;
+  color: var(--page);
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    color-mix(in srgb, var(--ground) 8%, transparent) calc(var(--fade) * 0.25),
+    color-mix(in srgb, var(--ground) 26%, transparent) calc(var(--fade) * 0.5),
+    color-mix(in srgb, var(--ground) 47%, transparent) calc(var(--fade) * 0.75),
+    color-mix(in srgb, var(--ground) 62%, transparent) var(--fade),
+    color-mix(in srgb, var(--ground) 84%, transparent)
+  );
+}
+.card.big .card-words {
+  --fade: 140px;
+}
+/* The day a version came out, dark on white in the picture's corner. */
+.card-day {
+  position: absolute;
+  /* Over the shade, which can reach this far up a small card. */
+  z-index: 1;
+  inset-block-start: 12px;
+  inset-inline-start: 12px;
+  max-width: calc(100% - 24px);
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--ink);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.event-top h1 {
+  margin: 0;
+  color: inherit;
+}
+.card-label {
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.card-name {
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+}
+.card.big .card-name {
+  font-family: var(--font-heading);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  letter-spacing: var(--ls-title);
+}
+.card-sum {
+  font-weight: var(--fw-regular);
+}
+/* A name keeps its own direction, but lines up with the page. */
+.card-name,
+.card-sum,
+.row-name,
+.row-sum,
+.detail-title h1,
+.detail-sum {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+/* Two lines at most, whatever the app is called. */
+.card-name,
+.card-sum {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* A picture with its app's row under it. */
+.picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 12px 28px;
+}
+.pick {
+  min-width: 0;
+}
+ul.picks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pick > .card {
+  width: 100%;
+}
+.pick .row {
+  border-bottom: 0;
+}
+.pick-pic {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 10.5rem;
+  padding: 0;
+  overflow: hidden;
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+}
+.pick-pic > img:not(.app-icon) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+/* The kinds of apps. White on each of these tones is
+   at least 4.5:1 (on the orange it is 4.49, so that one is not used). Six in
+   a row at most (Apps.tsx). */
+.tiles {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(13rem, (100% - 60px) / 6)), 1fr));
+  gap: 12px;
+}
+.tile {
+  --tone: var(--brand);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 100%;
+  min-height: 4.5rem;
+  padding: 10px 14px;
+  text-align: start;
+  background: var(--tone);
+  color: var(--page);
+  border: 1px solid transparent;
+  border-radius: 14px;
+  font-weight: var(--fw-semibold);
+}
+.tile > svg {
+  flex: none;
+}
+.tile:hover {
+  background: color-mix(in srgb, var(--ink) 14%, var(--tone));
+}
+.tile[data-tone="purple"] {
+  --tone: var(--tile-purple);
+}
+.tile[data-tone="slate"] {
+  --tone: var(--tile-slate);
+}
+.tile[data-tone="indigo"] {
+  --tone: var(--tile-indigo);
+}
+.tile[data-tone="magenta"] {
+  --tone: var(--tile-magenta);
+}
+.tile[data-tone="teal"] {
+  --tone: var(--tile-teal);
+}
+.tile[data-tone="navy"] {
+  --tone: var(--tile-navy);
+}
+
+/* One app's page. Its name wraps: here is where a long one is read whole. */
 .detail {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  max-width: 760px;
-  padding: 4px 24px 0;
+  gap: 14px;
 }
 .detail-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 22px;
+  gap: 16px 22px;
   align-items: center;
 }
 .detail-title {
   flex: 1;
-  min-width: 12em;
+  min-width: 12rem;
 }
-.detail-sum {
+.detail-sum,
+.detail-by {
   margin: 2px 0 0;
-  color: var(--quiet);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
-  max-width: 70ch;
+  overflow-wrap: anywhere;
+}
+.detail-by {
+  color: var(--quiet);
 }
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   align-items: center;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 12px;
+  margin: 4px 0 0;
+  padding: 12px 0;
+  border-block: 1px solid var(--hairline);
+  text-align: center;
+}
+.facts > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.facts dt {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+  letter-spacing: var(--ls-footnote);
+}
+.facts dd {
+  margin: 0;
+  font-size: var(--fs-headline);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-headline);
+  letter-spacing: var(--ls-headline);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+/* The app's pictures, whole, whatever their shape. */
+.shots {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+  gap: 14px;
+}
+.shots li {
+  height: 12rem;
+  overflow: hidden;
+  background: var(--soft-fill);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+}
+.shots img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.blocks {
+  max-width: 70ch;
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  overflow-wrap: anywhere;
+}
+.blocks p,
+.blocks ul {
+  margin: 0 0 8px;
+}
+.blocks ul {
+  padding-inline-start: 1.25em;
+}
+.blocks-head,
+.release-head {
+  font-weight: var(--fw-semibold);
+}
+.release-head {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
 }
 .installed-mark {
   font-weight: var(--fw-semibold);
@@ -438,16 +854,6 @@ input::placeholder {
   line-height: var(--lh-body);
   letter-spacing: var(--ls-body);
 }
-.installed .waiting {
-  display: inline-flex;
-}
-.part {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 14px;
-}
-
 /* A row of the app's page: words at the start, the answer quiet at the end,
    44 px tall, a hairline between rows. */
 .lines {
@@ -463,7 +869,7 @@ input::placeholder {
   justify-content: space-between;
   gap: 16px;
   min-height: 44px;
-  padding: 0 12px;
+  padding: 0;
   color: var(--ink);
   font-size: var(--fs-body);
   font-weight: var(--fw-regular);
@@ -478,6 +884,9 @@ input::placeholder {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 4px 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: end;
   color: var(--quiet);
   font-variant-numeric: tabular-nums;
 }
@@ -498,6 +907,7 @@ input::placeholder {
    fill, its answer ink. */
 .source-line {
   width: 100%;
+  padding: 0 12px;
   text-align: start;
   background: transparent;
   border: 0;
@@ -523,20 +933,6 @@ input::placeholder {
 .source-line[aria-checked="true"] + .source-line {
   border-top-color: transparent;
 }
-.sizes {
-  display: flex;
-  gap: 16px;
-  margin: 0;
-  padding: 0 12px;
-  font-family: var(--font-ui);
-  font-size: var(--fs-footnote);
-  font-weight: var(--fw-regular);
-  line-height: var(--lh-footnote);
-  letter-spacing: var(--ls-footnote);
-  font-variant-numeric: tabular-nums;
-  color: var(--quiet);
-}
-
 /* Websites. */
 .websites {
   display: flex;
@@ -567,29 +963,49 @@ input::placeholder {
   justify-self: start;
 }
 
-/* High contrast (hc.css): keys, chips and fields get an ink edge, and a
+/* A narrow window: the big card over the others. */
+@media (max-width: 720px) {
+  .hero {
+    grid-template-columns: 1fr;
+  }
+  .searchbar {
+    flex-basis: 100%;
+  }
+}
+
+/* High contrast (hc.css): buttons, chips and fields get an ink edge, a
    chosen tab or source an ink ring, as the fills alone are too close to the
-   page. */
+   page, and the shade under a card's words is solid. */
 [data-hc] .store .btn,
-[data-hc] .store .back,
-[data-hc] .store .searchbar button,
 [data-hc] .chip,
+[data-hc] .card,
+[data-hc] .tile,
 [data-hc] input[type="search"],
 [data-hc] input[type="text"] {
   border-color: var(--ink);
 }
-[data-hc] .store .btn.go,
-[data-hc] .store .searchbar button.go,
-[data-hc] .store .webform button.go {
+[data-hc] .store .btn.go {
   border-color: var(--brand);
 }
-[data-hc] .store .seg[aria-checked="true"],
-[data-hc] .source-line[aria-checked="true"] {
+[data-hc] .tab[aria-selected="true"],
+[data-hc] .source-line[aria-checked="true"],
+[data-hc] .kind[aria-pressed="true"] {
   box-shadow: inset 0 0 0 1px var(--ink);
 }
+[data-hc] .card .card-words {
+  --fade: 16px;
+  background: var(--ground);
+}
+[data-hc] .stars {
+  color: var(--ink);
+}
+[data-hc] .tile {
+  background: var(--ground);
+}
 
-/* Forced colours: the dots keep a system colour, the chosen source and tab
-   an outline. */
+/* Forced colours: the dots keep a system colour, the chosen source an
+   outline (the frame gives the chosen tab one), and a card's words a solid
+   ground, as its gradient isn't replaced. */
 @media (forced-colors: active) {
   .error::before,
   .verified::before,
@@ -598,9 +1014,11 @@ input::placeholder {
     forced-color-adjust: none;
     background: CanvasText;
   }
-  .store .seg[aria-checked="true"],
   .source-line[aria-checked="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+  .card-words {
+    background: Canvas;
   }
 }

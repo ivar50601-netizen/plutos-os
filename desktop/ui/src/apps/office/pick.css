@@ -1,0 +1,76 @@
+/* A choice that shows what is chosen (Pick.tsx): flat, with a small arrow.
+   Its list has the look of the bar's menus, which is in editorbar.css. */
+.pick {
+  position: relative;
+  display: inline-flex;
+}
+.pick .pick-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 11rem;
+  min-height: 32px;
+  padding: 0 9px 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  text-align: start;
+  cursor: pointer;
+}
+.pick .pick-now:dir(rtl) {
+  padding: 0 10px 0 9px;
+}
+.edbar .pick-now:hover:not(:disabled) {
+  background: var(--soft-fill);
+}
+.edbar .pick-now[aria-expanded="true"] {
+  background: var(--chosen-fill);
+}
+.pick .pick-now:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pick-words {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pick-now svg {
+  flex: none;
+  width: 9px;
+  height: 6px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* In a row under the bar and in a side bar it has the edge of a field. */
+.edstrip .pick .pick-now,
+.side-section .pick .pick-now {
+  border: 1px solid var(--hairline);
+  background: var(--page);
+}
+.side-section .pick {
+  display: flex;
+}
+.side-section .pick .pick-now {
+  flex: 1;
+  max-width: none;
+  padding: 5px 9px 5px 8px;
+  font-weight: var(--fw-regular);
+}
+[data-hc] .pick .pick-now {
+  border: 1px solid var(--hairline);
+}
+[data-hc] .pick-item.at {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}

@@ -674,3 +674,143 @@ fn it_is_not_a_document() {
     assert!(XlsxFile::open(&fixture("word-minimal.docx")).is_err());
     assert!(XlsxFile::open(b"PK").is_err());
 }
+
+/// How many times `needle` is in the part `part` of `bytes`.
+fn count_in(bytes: &[u8], part: &str, needle: &str) -> usize {
+    text(bytes, part).matches(needle).count()
+}
+
+#[test]
+fn a_format_in_a_file_with_no_styles_part_adds_one() {
+    // Excel files may leave the styles part out; this one has none.
+    let original = fixture("excel-minimal.xlsx");
+    assert!(!parts(&original).contains_key("xl/styles.xml"));
+    let mut f = XlsxFile::open(&original).unwrap();
+    f.apply_ops(
+        &[
+            SheetOp::SetCells {
+                sheet: "Data".into(),
+                cells: vec![
+                    ("D1".into(), "2026-12-25".into()),
+                    ("E1".into(), "0.5".into()),
+                ],
+            },
+            SheetOp::SetFormat {
+                sheet: "Data".into(),
+                cell: "D1".into(),
+                fmt: Some(NumFmt::Date),
+                bold: None,
+            },
+            SheetOp::SetFormat {
+                sheet: "Data".into(),
+                cell: "E1".into(),
+                fmt: Some(NumFmt::Percent),
+                bold: Some(true),
+            },
+        ],
+        TODAY,
+    )
+    .expect("a format is added to a file with no styles part");
+    let (bytes, mut again) = reopen(&mut f);
+
+    // The formats are there when the file is opened again.
+    let wb = again.view().unwrap();
+    let d1 = cell(&wb, "Data", "D1").expect("D1");
+    assert_eq!(d1.fmt, NumFmt::Date);
+    let e1 = cell(&wb, "Data", "E1").expect("E1");
+    assert_eq!(e1.fmt, NumFmt::Percent);
+    assert!(e1.bold);
+    let engine = Engine::new(&wb, TODAY);
+    assert_eq!(engine.value(0, 0, 3), Value::Number(46381.0));
+    assert_eq!(engine.value(0, 0, 4), Value::Number(0.5));
+    // What was in the file is still there.
+    assert_eq!(input(&wb, "Data", "A1"), "2");
+    assert_eq!(input(&wb, "Data", "C1"), "=A1+B1");
+    assert_eq!(engine.value(0, 0, 2), Value::Number(5.0));
+
+    // A styles part, its relationship from the workbook and its content type; nothing else
+    // changed but the sheet and the workbook (which asks for a full calculation).
+    assert_eq!(
+        changed_parts(&original, &bytes),
+        [
+            "[Content_Types].xml",
+            "xl/_rels/workbook.xml.rels",
+            "xl/styles.xml",
+            "xl/workbook.xml",
+            "xl/worksheets/sheet1.xml",
+        ]
+    );
+    let rels = text(&bytes, "xl/_rels/workbook.xml.rels");
+    assert!(rels.contains("Target=\"worksheets/sheet1.xml\""), "{rels}");
+    assert_eq!(
+        count_in(
+            &bytes,
+            "xl/_rels/workbook.xml.rels",
+            "relationships/styles\""
+        ),
+        1,
+        "{rels}"
+    );
+    assert!(rels.contains("Target=\"styles.xml\""), "{rels}");
+    let types = text(&bytes, "[Content_Types].xml");
+    assert!(
+        types.contains("PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\""),
+        "{types}"
+    );
+    assert!(
+        types.contains("PartName=\"/xl/worksheets/sheet1.xml\""),
+        "{types}"
+    );
+
+    // Another format later uses the same part: no second one.
+    again
+        .apply_ops(
+            &[SheetOp::SetFormat {
+                sheet: "Data".into(),
+                cell: "A1".into(),
+                fmt: Some(NumFmt::Number2),
+                bold: None,
+            }],
+            TODAY,
+        )
+        .unwrap();
+    let (bytes2, mut third) = reopen(&mut again);
+    assert_eq!(
+        count_in(
+            &bytes2,
+            "xl/_rels/workbook.xml.rels",
+            "relationships/styles\""
+        ),
+        1
+    );
+    assert_eq!(
+        count_in(&bytes2, "[Content_Types].xml", "/xl/styles.xml"),
+        1
+    );
+    let wb3 = third.view().unwrap();
+    assert_eq!(cell(&wb3, "Data", "A1").unwrap().fmt, NumFmt::Number2);
+    assert_eq!(cell(&wb3, "Data", "D1").unwrap().fmt, NumFmt::Date);
+}
+
+#[test]
+fn a_failed_operation_adds_no_styles_part() {
+    let original = fixture("excel-minimal.xlsx");
+    let mut f = XlsxFile::open(&original).unwrap();
+    let r = f.apply_ops(
+        &[
+            SheetOp::SetFormat {
+                sheet: "Data".into(),
+                cell: "A1".into(),
+                fmt: Some(NumFmt::Date),
+                bold: None,
+            },
+            SheetOp::SetCells {
+                sheet: "Nope".into(),
+                cells: vec![("A1".into(), "x".into())],
+            },
+        ],
+        TODAY,
+    );
+    assert!(r.is_err());
+    assert_eq!(f.save().unwrap(), original);
+}

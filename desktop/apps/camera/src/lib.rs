@@ -23,7 +23,9 @@ use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 use image::RgbImage;
 use pikko_app_bridge::{AppCall, AppEnvelope, AppId, CamMode, Reply, ScanEnhance, decode};
-use pikko_camera_core::{CameraError, CameraSource, Capture, CaptureEvent, MAX_PAGES, find_page};
+use pikko_camera_core::{
+    CameraError, CameraSource, Capture, CaptureEvent, CloseAsk, MAX_PAGES, close_ask, find_page,
+};
 use pikko_web_host::scheme::{self, Dynamic};
 use pikko_web_host::view::{self, ShellViews, bridge_attach_raw, refused_with};
 use serde_json::{Value, json};
@@ -100,6 +102,9 @@ struct Cam {
     /// finished because the window was hidden).
     note: RefCell<Option<String>>,
     runtime: OnceCell<tokio::runtime::Runtime>,
+    /// When the page was last asked about closing with scanned pages and has
+    /// not answered "Keep scanning" since (as Office's `close_asked`).
+    close_asked: Cell<Option<std::time::Instant>>,
 }
 
 pub fn build() -> gtk4::Application {
@@ -178,10 +183,14 @@ impl Cam {
             generation: Cell::new(0),
             note: RefCell::new(None),
             runtime: OnceCell::new(),
+            close_asked: Cell::new(None),
         });
         let weak = Rc::downgrade(&cam);
         cam.window.connect_close_request(move |_| {
             if let Some(cam) = weak.upgrade() {
+                if cam.ask_before_closing() {
+                    return glib::Propagation::Stop;
+                }
                 // A clip being recorded is finished and kept, then the camera goes.
                 cam.release();
                 cam.destroy_view(false);
@@ -272,6 +281,36 @@ impl Cam {
         }
     }
 
+    /// Scanned pages not yet saved: asks the page (the `close_requested`
+    /// event, with how many) and says the window should stay open. The page
+    /// answers "Throw away and close" with `camera_scan_discard` and then
+    /// `app_request_close`, which finds no pages and closes; "Keep scanning"
+    /// with `camera_close_kept`, so the next close asks again. A page that
+    /// cannot answer (none, still loading, or its web process stuck) is not
+    /// asked, and one that has not answered within
+    /// [`pikko_camera_core::CLOSE_ASK_PATIENCE`] lets a second close go
+    /// through, so the window always closes in the end.
+    fn ask_before_closing(&self) -> bool {
+        let pages = self.pages.borrow().len();
+        let held = self.view.borrow();
+        let can_answer = held
+            .as_ref()
+            .is_some_and(|v| !v.is_loading() && v.is_web_process_responsive());
+        let now = std::time::Instant::now();
+        if close_ask(pages, can_answer, self.close_asked.get(), now) == CloseAsk::Close {
+            return false;
+        }
+        let Some(v) = held.as_ref() else {
+            return false;
+        };
+        self.close_asked.set(Some(now));
+        view::emit_json(
+            v,
+            &json!({ "event": "close_requested", "data": { "pages": pages } }).to_string(),
+        );
+        true
+    }
+
     fn emit(&self, value: Value) {
         if let Some(v) = self.view.borrow().as_ref() {
             view::emit_json(v, &value.to_string());
@@ -325,6 +364,10 @@ impl Cam {
             AppCall::CameraScanFinish { mode } => self.scan_finish(mode).await,
             AppCall::CameraScanDiscard => {
                 self.pages.borrow_mut().clear();
+                Ok(Value::Null)
+            }
+            AppCall::CameraCloseKept => {
+                self.close_asked.set(None);
                 Ok(Value::Null)
             }
             _ => Err("I didn't understand that request.".to_owned()),

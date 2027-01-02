@@ -1,9 +1,20 @@
 #!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-    # Start agentd for every user at their next login. Nothing is started or
-    # restarted now, so a running assistant is never interrupted mid-request.
-    systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || true
-    echo "Plutos is installed. It starts at your next login, or now with: systemctl --user start pikko-agentd"
+    # Start agentd for every user at their next login, on the first install
+    # only: $2 is empty then. An upgrade must not undo a
+    # `systemctl --global disable pikko-agentd` made by whoever looks after
+    # this computer. Nothing is started or restarted now, so a running
+    # assistant is never interrupted mid-request.
+    # `apt remove` keeps config files, so a reinstall after it also has $2; the
+    # marker prerm leaves tells that case (the package's own disable) apart
+    # from an administrator's.
+    marker="/var/lib/pikko/disabled-by-package"
+    # (A package an older version removed has no marker; preinst leaves one.)
+    if [ -z "${2:-}" ] || [ -e "$marker" ]; then
+        rm -f "$marker"
+        systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || true
+        echo "Plutos is installed. It starts at your next login, or now with: systemctl --user start pikko-agentd"
+    fi
 fi
 exit 0

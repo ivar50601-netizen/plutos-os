@@ -2,11 +2,11 @@
 .el .ds Aq '
 .TH pikko-do 1  "do " 
 .SH NAME
-pikko\-do \- Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+pikko\-do \- Ask Plutos to do something on the screen, for example: pikko do "open the calculator"
 .SH SYNOPSIS
 \fBpikko do\fR [\fB\-\-even\-while\-sharing\fR] [\fB\-\-socket\fR] [\fB\-\-show\-me\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fIGOAL\fR> 
 .SH DESCRIPTION
-Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+Ask Plutos to do something on the screen, for example: pikko do "open the calculator"
 .SH OPTIONS
 .TP
 \fB\-\-even\-while\-sharing\fR
@@ -16,10 +16,13 @@ Allow this even while the screen is shared or a call is on
 Where the assistant is listening (normally found automatically)
 .TP
 \fB\-\-show\-me\fR
-Do it yourself: Pikko points at each step and waits for you to do it. It never clicks or types
+Do it yourself: Plutos points at each step and waits for you to do it. It never clicks or types
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .TP
 <\fIGOAL\fR>
 
+.SH EXTRA
+Exit status 3 means it is waiting for your OK. Run the `pikko approve` line it
+prints to go ahead.

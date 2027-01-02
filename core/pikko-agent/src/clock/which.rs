@@ -112,9 +112,23 @@ fn seconds(said: &str) -> Option<u32> {
     }
     let mut all = 0_u32;
     let mut number: Option<u32> = None;
-    for word in said.split([' ', '-']) {
+    // "Two and a half hours": the half waits for its unit.
+    let mut half = false;
+    // "An hour and a half": the half belongs to the unit before it.
+    let mut last_unit: Option<u32> = None;
+    let mut words = said.split([' ', '-']).peekable();
+    while let Some(word) = words.next() {
         let unit = match word {
             "and" => continue,
+            "a" | "an" if words.peek() == Some(&"half") => continue,
+            "half" => {
+                match (number, last_unit) {
+                    (Some(_), _) => half = true,
+                    (None, Some(unit)) => all = all.checked_add(unit / 2)?,
+                    (None, None) => return None,
+                }
+                continue;
+            }
             "hour" | "hours" | "hr" | "hrs" | "h" => 3600,
             "minute" | "minutes" | "min" | "mins" | "m" => 60,
             "second" | "seconds" | "sec" | "secs" | "s" => 1,
@@ -124,9 +138,15 @@ fn seconds(said: &str) -> Option<u32> {
                 continue;
             }
         };
-        all = all.checked_add(number.take()?.checked_mul(unit)?)?;
+        let count = number.take()?;
+        all = all.checked_add(count.checked_mul(unit)?)?;
+        if half {
+            all = all.checked_add(unit / 2)?;
+            half = false;
+        }
+        last_unit = Some(unit);
     }
-    (number.is_none() && all > 0).then_some(all)
+    (number.is_none() && !half && all > 0).then_some(all)
 }
 
 fn a_number(word: &str) -> Option<u32> {
@@ -137,12 +157,20 @@ fn a_number(word: &str) -> Option<u32> {
     let place = UP_TO_TWELVE.iter().position(|w| *w == word);
     Some(match word {
         "a" | "an" => 1,
+        "thirteen" => 13,
+        "fourteen" => 14,
         "fifteen" => 15,
+        "sixteen" => 16,
+        "seventeen" => 17,
+        "eighteen" => 18,
+        "nineteen" => 19,
         "twenty" => 20,
         "thirty" => 30,
         "forty" => 40,
         "fifty" => 50,
         "sixty" => 60,
+        "seventy" => 70,
+        "eighty" => 80,
         "ninety" => 90,
         _ => match place {
             Some(i) => i as u32 + 1,
@@ -246,6 +274,90 @@ mod tests {
             ("10 minute rice", &[6]),
         ] {
             assert_eq!(found(ClockKind::Timer, which), ids, "{which}");
+        }
+    }
+
+    #[test]
+    fn every_number_word_to_ninety_nine_is_a_length() {
+        let words = [
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+        ];
+        for (i, w) in words.iter().enumerate() {
+            assert_eq!(
+                seconds(&format!("{w} minute")),
+                Some(60 * (i as u32 + 1)),
+                "{w}"
+            );
+        }
+        let tens = [
+            ("twenty", 20),
+            ("thirty", 30),
+            ("forty", 40),
+            ("fifty", 50),
+            ("sixty", 60),
+            ("seventy", 70),
+            ("eighty", 80),
+            ("ninety", 90),
+        ];
+        for (w, n) in tens {
+            assert_eq!(seconds(&format!("{w} minute")), Some(60 * n), "{w}");
+            assert_eq!(
+                seconds(&format!("{w}-five minute")),
+                Some(60 * (n + 5)),
+                "{w}-five"
+            );
+        }
+    }
+
+    #[test]
+    fn a_half_is_read_after_an_hour_or_a_number() {
+        for (said, want) in [
+            ("an hour and a half", Some(5400)),
+            ("one hour and a half", Some(5400)),
+            ("two and a half hours", Some(9000)),
+            ("two and a half minutes", Some(150)),
+            ("half an hour", Some(1800)),
+            ("an hour and a half and ten minutes", Some(6000)),
+            ("a half", None),
+            ("half", None),
+            ("two and a half", None),
+        ] {
+            assert_eq!(seconds(said), want, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_timer_with_a_big_number_word_or_a_half_is_found() {
+        for (which, ids) in [("eighteen minute", &[9][..]), ("an hour and a half", &[7])] {
+            let state = State {
+                sentence: Sentence::default(),
+                alarms: vec![],
+                timers: vec![
+                    timer(7, "1 hour 30 minute timer", 5400),
+                    timer(9, "18 minute timer", 1080),
+                ],
+            };
+            let rows = meant(&state, &HashMap::new(), ClockKind::Timer, which);
+            let got: Vec<u32> = rows.iter().map(|r| r.id).collect();
+            assert_eq!(got, ids, "{which}");
         }
     }
 

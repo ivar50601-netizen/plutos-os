@@ -12,7 +12,6 @@ import { startApp } from "@plutos/app";
 import { call as ask, onHostEvent } from "@plutos/app/appbridge";
 import { Button } from "@plutos/app/components/Button";
 import { type Option, Segmented } from "@plutos/app/components/Segmented";
-import { followContrast } from "../../../ui/src/lib/a11y";
 import { Find } from "./Find";
 import { SkyIcon } from "./icons";
 import "./weather.css";
@@ -207,8 +206,8 @@ function Weather() {
   const waits = asking > 0 && (wanted || !(updated || trouble));
   const sends = (
     <p id="sends" class="quiet">
-      The forecast comes from {source.name}. Weather sends it where the city is, and never where you are. {source.name} also sees and keeps
-      your internet address.
+      The forecast comes from {source.name}. Weather tells {source.name} where the city is, never where you are. {source.name} also
+      sees and keeps your internet address.
     </p>
   );
   return (
@@ -301,9 +300,4 @@ function Weather() {
   );
 }
 
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp(() => <Weather />, { look: "light" });

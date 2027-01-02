@@ -61,6 +61,8 @@ async function serious(page: Page) {
     .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
 }
 
+/** The bar's own notice, as against the hidden "No results." region. */
+const notice = (page: Page) => page.locator(".foot").getByRole("status");
 const selected = (page: Page) => page.locator('[role="option"][aria-selected="true"]');
 const modeButton = (page: Page, name: string) => page.getByRole("group", { name: "Modes" }).getByRole("button", { name });
 
@@ -121,7 +123,7 @@ test("clipboard: Enter copies, the menu pins and unpins", async ({ page }) => {
   await clearCalls(page);
   await page.keyboard.press("Enter");
   await expect.poll(() => named(page, "clip_copy")).toEqual([{ call: "clip_copy", args: { id: 4 } }]);
-  await expect(page.getByRole("status")).toHaveText("Copied. Press Ctrl+V to paste.");
+  await expect(notice(page)).toHaveText("Copied. Press Ctrl+V to paste.");
   await page.keyboard.press("Control+k");
   const menu = page.getByRole("menu", { name: "Actions" });
   await expect(menu.getByRole("menuitem")).toHaveText(["Copy", "Unpin"]);
@@ -159,7 +161,7 @@ test("snippets: Enter copies the snippet and says how to paste", async ({ page }
   await clearCalls(page);
   await page.keyboard.press("Enter");
   await expect.poll(() => named(page, "snippet_copy")).toEqual([{ call: "snippet_copy", args: { id: 2 } }]);
-  await expect(page.getByRole("status")).toHaveText("Copied. Press Ctrl+V to paste.");
+  await expect(notice(page)).toHaveText("Copied. Press Ctrl+V to paste.");
 });
 
 test("snippets: create, edit and delete", async ({ page }) => {
@@ -180,7 +182,7 @@ test("snippets: create, edit and delete", async ({ page }) => {
     { call: "snippet_save", args: { id: null, short: "home", text: "Flat 4\n2 Lake Road" } },
   ]);
   await expect(form).toHaveCount(0);
-  await expect(page.getByRole("status")).toHaveText("Snippet saved.");
+  await expect(notice(page)).toHaveText("Snippet saved.");
   await expect.poll(() => named(page, "snippet_list")).toEqual([{ call: "snippet_list" }]);
 
   // Edit from the Actions menu; a refusal shows the host's words.
@@ -196,7 +198,7 @@ test("snippets: create, edit and delete", async ({ page }) => {
   await expect.poll(() => named(page, "snippet_save")).toEqual([
     { call: "snippet_save", args: { id: 1, short: "sig", text: "12 Main Street, Erode" } },
   ]);
-  await expect(page.getByRole("status")).toHaveText("Another snippet already has that short name.");
+  await expect(notice(page)).toHaveText("Another snippet already has that short name.");
   await expect(form).toBeVisible();
   // Esc closes the editor only.
   await page.keyboard.press("Escape");
@@ -212,7 +214,7 @@ test("snippets: create, edit and delete", async ({ page }) => {
   await page.waitForTimeout(700);
   await ask.getByRole("button", { name: "Delete" }).click();
   await expect.poll(() => named(page, "snippet_delete")).toEqual([{ call: "snippet_delete", args: { id: 1 } }]);
-  await expect(page.getByRole("status")).toHaveText("Snippet deleted.");
+  await expect(notice(page)).toHaveText("Snippet deleted.");
   await expect(ask).toHaveCount(0);
 });
 

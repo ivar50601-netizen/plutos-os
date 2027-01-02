@@ -6,6 +6,8 @@
 # all attached yet (an amd64 and an arm64 deb), downloads the debs, takes the age
 # from the release's publishedAt and "Phasing: immediate" from the first line
 # of its notes, and appends "<package> <version> <percent>" for every deb.
+# A release's debs must be exactly those its build signed (debs-list.sh check):
+# with no signed list it is left out, and any other difference stops the script.
 # $PIKKO_NOW (epoch seconds) replaces the clock, for tests.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -61,10 +63,16 @@ for tag in "$@"; do
         pct=$(sh "$here/phase-percent.sh" "$age")
     fi
     mkdir "$work/$tag"
-    gh release download "$tag" --repo "$repo" --pattern '*.deb' --dir "$work/$tag" \
+    gh release download "$tag" --repo "$repo" --pattern '*.deb' --pattern SHA256SUMS-debs.asc --dir "$work/$tag" \
         || { echo "::warning::Couldn't fetch the packages of $tag, so it is left out."; continue; }
     set -- "$work/$tag"/*.deb
     [ -e "$1" ] || { echo "::warning::$tag has no .deb files, so it is left out."; continue; }
+    # Only the debs its own build made: a release without its signed list is left out,
+    # and one whose debs differ from the list stops the job before anything is signed.
+    rc=0
+    sh "$here/debs-list.sh" check "$tag" "$work/$tag" || rc=$?
+    if [ "$rc" = 3 ]; then echo "::warning::$tag has no signed list of its packages, so it is left out."; continue; fi
+    [ "$rc" = 0 ] || { echo "phase-fetch: $tag's packages are not the ones its build made; stopping" >&2; exit 1; }
     cp "$@" "$pool/"
     add_debs "$table" "$pct" "$@"
     echo "phase-fetch: $tag age ${age}h -> $pct%"

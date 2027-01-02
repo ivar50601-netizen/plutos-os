@@ -13,6 +13,41 @@ const WORDS_APPLIED: &str = "Last night's update was installed.";
 
 const SECURITY_PAUSE_DAYS: u64 = 14;
 
+/// How many places the words after a rollback name before "and N more".
+const LEFT_BEHIND_NAMED: usize = 5;
+
+/// The words for going back to an older version, about what the person saved since: it stays
+/// in the version they leave (`kept::saved_since`). `None` names: the version could not be
+/// compared, so the folders are named instead. No names: nothing to say. `after_restart`
+/// picks the words for the notification once the older version has started.
+pub fn left_behind_words(names: Option<&[String]>, after_restart: bool) -> Option<String> {
+    let leaving = if after_restart {
+        "the version you left"
+    } else {
+        "the version you are leaving"
+    };
+    let Some(names) = names else {
+        return Some(format!(
+            "Things saved in /var/lib, /var/mail, /var/spool, /var/www, /opt, /usr/local, /root or /srv after you last used this version are not in it. They stay in {leaving}. Your home folder is not affected."
+        ));
+    };
+    if names.is_empty() {
+        return None;
+    }
+    let mut list = names
+        .iter()
+        .take(LEFT_BEHIND_NAMED)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > LEFT_BEHIND_NAMED {
+        list.push_str(&format!(" and {} more", names.len() - LEFT_BEHIND_NAMED));
+    }
+    Some(format!(
+        "Things saved after this version was made are not in it. They stay in {leaving}: {list}. Your home folder is not affected."
+    ))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Safety {
     FullSnapshots,

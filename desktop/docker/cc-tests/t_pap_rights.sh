@@ -17,6 +17,12 @@
 #                                  Settings lands in pap-rights.toml through
 #                                  Shell1.SetRights; Settings, whose own config
 #                                  folder is read-only here, writes nothing
+#   a_dump_lights_the_dot_from_the_compositor: `pikko pap dump` reads through
+#                                  the helper outside any session, so agentd
+#                                  names nothing; the compositor names every
+#                                  app the helper reads, and the dot lists
+#                                  them by name (a desktop entry's), then
+#                                  clears when the read ends
 # shellcheck disable=SC2016
 # shellcheck source-path=SCRIPTDIR
 set -euo pipefail
@@ -78,6 +84,11 @@ export GTK_A11Y=atspi
 rig_up --trusted --outputs 1
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
 mkdir -p "$HOME"
+# An app with a desktop entry, for the dump case: the dot names it by it.
+NOTES=org.example.Notes
+mkdir -p "$HOME/.local/share/applications"
+printf '[Desktop Entry]\nType=Application\nName=Field Notes\nExec=true\n' \
+  >"$HOME/.local/share/applications/$NOTES.desktop"
 echo '[]' >"$TMP/pw-dump.json"
 export PIKKO_PW_DUMP="$TMP/pw-dump.json"
 RIGHTS="$XDG_CONFIG_HOME/pikko/pap-rights.toml"
@@ -206,7 +217,9 @@ begin pap-rights-reading.json "Keep reading the unknown app" --fake-vision-step-
 rig_wait '[ "$(dot)" = True ]' 30 || fail "the looking dot didn't come on with the session"
 rig_wait '[ "$(observed)" = 1 ]' 30 || fail "the app's ring was never read: $(tail -n 3 "$TMP/app.out")"
 rig_wait 'case " $(reading) " in *" $UNKNOWN "*) true ;; *) false ;; esac' 30 || fail "the dot doesn't list the app: '$(reading)'"
-jq -e --arg a "$UNKNOWN" 'select(.type == "pap_reading") | .data.apps | map(.app_id) | index($a)' "$EVENTS" >/dev/null \
+# The compositor names it as soon as the ring is subscribed; agentd says so
+# after its step.
+rig_wait 'jq -e --arg a "$UNKNOWN" "select(.type == \"pap_reading\") | .data.apps | map(.app_id) | index(\$a)" "$EVENTS" >/dev/null' 30 \
   || fail "agentd never said it reads the app"
 # "Stop reading Unknown" on the dot (the menu bar's own call).
 reply="$(shell_call_as menu_bar "{\"id\":1,\"body\":{\"call\":\"shell_stop_reading\",\"args\":{\"app_id\":\"$UNKNOWN\"}}}")"
@@ -268,5 +281,30 @@ grep -qF "Only Settings can change this." "$TMP/gdbus.out" || fail "SetRights re
 rig_assert_eq "$(saved)" "$WANT" "still Settings' answer"
 chmod 0755 "$SETTINGS_CONFIG/pikko"
 echo "ok: settings_change_is_written_by_the_shell"
+
+# ---- a_dump_lights_the_dot_from_the_compositor
+# Settings lets Notes be seen, and its window opens (in its own app unit).
+NOTES_SEE='{"id":4,"body":{"call":"ai_pap_set","args":{"app_id":"org.example.Notes","rights":{"see":true,"see_text":true,"act":false,"pixels":false,"teach":false}}}}'
+reply="$(app_call_as settings "$NOTES_SEE")"
+rig_assert_eq "$(json_get "$reply" 'j["err"]')" None "Settings lets Notes be seen: $reply"
+rig_wait 'grep -qF "[apps.\"$NOTES\"]" "$RIGHTS"' 10 || fail "the shell didn't save Notes' rights"
+(as_app "app-pikko-$NOTES@5c5c.service" "$PROBE" pap-tree-provider "$NOTES" "Notes window" "Notes window") \
+  >"$TMP/notes.out" 2>"$TMP/notes.err" &
+RIG_PIDS+=("$!")
+rig_wait "grep -q '\"mapped\":true' '$TMP/notes.out'" 15 || fail "Notes' window did not map"
+rig_wait '[ -z "$(reading)" ] && [ "$(dot)" = False ]' 10 || fail "something is read before the dump: '$(reading)'"
+agentd_said="$(jq -c 'select(.type == "pap_reading")' "$EVENTS" | grep -c . || true)"
+# The dump: the helper reads every app it may, and stops.
+"$PIKKO" pap dump >"$TMP/pap-dump.json" 2>"$TMP/pap-dump.err" || fail "pikko pap dump failed: $(cat "$TMP/pap-dump.err")"
+grep -qF "Notes window" "$TMP/pap-dump.json" || fail "the dump didn't read Notes: $(head -c 600 "$TMP/pap-dump.json")"
+# While it read, the dot listed both, Notes by its desktop entry's name; then
+# it cleared, though no session ran and agentd said nothing.
+rig_wait '[ -z "$(reading)" ] && [ "$(dot)" = False ]' 10 || fail "the dot outlived the dump: '$(reading)' $(dot)"
+seen="$(shell_json 'json.dumps(s["reading_seen"][-8:])')"
+python3 -I -c 'import json, sys; seen = json.loads(sys.argv[1]); sys.exit(0 if any("Field Notes" in l and "Unknown" in l for l in seen) else 1)' "$seen" \
+  || fail "the dot never listed Field Notes and Unknown during the dump: $seen"
+rig_assert_eq "$(shell_json 's["reading_seen"][-1]')" "[]" "the last list the dot showed is empty"
+rig_assert_eq "$(jq -c 'select(.type == "pap_reading")' "$EVENTS" | grep -c . || true)" "$agentd_said" "agentd named no app: the list was the compositor's"
+echo "ok: a_dump_lights_the_dot_from_the_compositor"
 
 echo "pap_rights OK"

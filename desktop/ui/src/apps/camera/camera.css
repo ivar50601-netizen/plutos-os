@@ -285,6 +285,34 @@
   flex: 1;
   margin: 0;
 }
+/* Closing with scanned pages not yet saved: the question covers the strip, so
+   nothing under it can be pressed, and its safe answer comes first. */
+.cam-ask {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--ground);
+  color: var(--on-dark);
+  text-align: center;
+}
+.cam-ask h2 {
+  margin: 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-title);
+}
+.cam-ask p {
+  margin: 0;
+  color: var(--quiet-on-dark);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
 @media (forced-colors: active) {
   .cam-device::before,
   .cam-card::before {

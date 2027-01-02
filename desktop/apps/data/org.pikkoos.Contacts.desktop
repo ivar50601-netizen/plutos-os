@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Contacts
+Comment=Keep people's phone numbers and addresses
+Exec=pikko-app contacts %U
+Icon=org.pikkoos.Contacts
+Terminal=false
+Categories=Office;ContactManagement;
+X-Pikko-Builtin=true
+Keywords=people;address book;phone numbers;email;vcf;vcard;
+MimeType=text/vcard;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Contacts
+DBusActivatable=false

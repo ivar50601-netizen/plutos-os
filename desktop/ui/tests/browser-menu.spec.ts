@@ -93,6 +93,53 @@ test("the menu answers the arrow keys", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "Find in page" })).toBeFocused();
 });
 
+test("a running download of known size has a progress bar, an unknown size has none", async ({ page }) => {
+  await mountApp(page, "browser/popover", {
+    replies: {
+      browser_ready: state({
+        popover: "downloads",
+        downloads: [
+          { id: 1, name: "photos.zip", state: "running", received: 250, total: 1000, note: null },
+          { id: 2, name: "live.mp4", state: "running", received: 5000, total: null, note: null },
+          { id: 3, name: "empty.bin", state: "running", received: 0, total: 0, note: null },
+          { id: 4, name: "report.pdf", state: "done", received: 2000, total: 2000, note: null },
+        ],
+      }),
+    },
+  });
+  const list = page.getByRole("region", { name: "Downloads" });
+  const bar = list.getByRole("progressbar", { name: "photos.zip" });
+  await expect(bar).toHaveCount(1);
+  await expect(bar).toHaveAttribute("aria-valuemin", "0");
+  await expect(bar).toHaveAttribute("aria-valuemax", "100");
+  await expect(bar).toHaveAttribute("aria-valuenow", "25");
+  // The bar says the percentage; the words beside it are not read out a second time.
+  await expect(list.getByText("Downloading, 25%")).toBeVisible();
+  await expect(list.getByText("Downloading, 25%")).toHaveAttribute("aria-hidden", "true");
+  // Without a bar the words are the only status, so they are read.
+  await expect(list.getByText("Downloading, 5 KB")).not.toHaveAttribute("aria-hidden", "true");
+  await expect(list.getByText("Done, 2 KB")).not.toHaveAttribute("aria-hidden", "true");
+  // High contrast draws the track as an ink outline and the fill in ink.
+  await page.evaluate(() => document.documentElement.setAttribute("data-hc", ""));
+  const track = await bar.evaluate((el) => {
+    const t = getComputedStyle(el);
+    const f = getComputedStyle(el.firstElementChild!);
+    return { trackBg: t.backgroundColor, trackEdge: t.boxShadow, fillBg: f.backgroundColor };
+  });
+  expect(track.trackBg).toBe("rgba(0, 0, 0, 0)");
+  expect(track.trackEdge).not.toBe("none");
+  expect(track.fillBg).not.toBe("rgba(0, 0, 0, 0)");
+  // Unknown size: no bar, so no made-up percentage.
+  await expect(list.getByRole("progressbar", { name: "live.mp4" })).toHaveCount(0);
+  await expect(list.getByRole("progressbar", { name: "empty.bin" })).toHaveCount(0);
+  await expect(list.getByText("Downloading, 4 KB")).toHaveCount(0);
+  await expect(list.getByText("Downloading, 5 KB")).toBeVisible();
+  // A finished download is not a bar.
+  await expect(list.getByRole("progressbar", { name: "report.pdf" })).toHaveCount(0);
+  await expect(list.getByRole("progressbar")).toHaveCount(1);
+  expect(await serious(page)).toEqual([]);
+});
+
 test("downloads show names only, and open on a click", async ({ page }) => {
   await mountApp(page, "browser/popover", {
     replies: {

@@ -14,6 +14,8 @@ fn every_variant() -> Vec<SourceError> {
         SourceError::Denied,
         SourceError::Busy,
         SourceError::SnapdReadyAppFailed,
+        SourceError::UpToDate,
+        SourceError::Changed,
         SourceError::Other("Something went wrong.".to_string()),
     ]
 }
@@ -100,4 +102,24 @@ fn the_trait_can_be_used_as_an_object_and_a_fake_works() {
     b.install(&app, &mut |p| seen += p.percent.unwrap_or(0) as u32)
         .unwrap();
     assert_eq!(seen, 50);
+}
+
+#[test]
+fn a_pin_is_three_exact_hashes() {
+    use pikko_appsrc::Pin;
+    let (a, b, c) = ("a".repeat(64), "0".repeat(64), "f".repeat(64));
+    let pin = Pin::parse(&format!("{a}-{b}-{c}")).unwrap();
+    assert_eq!((&pin.from, &pin.to, &pin.grants), (&a, &b, &c));
+    assert_eq!(Pin::parse(&pin.to_string()), Some(pin));
+    for bad in [
+        String::new(),
+        "latest".into(),
+        format!("{a}-{b}"),
+        format!("{a}-{b}-{c}-{c}"),
+        format!("{a}-{b}-{}", "F".repeat(64)),
+        format!("{a}-{b}-{}", "f".repeat(63)),
+        format!("--{b}-{c}"),
+    ] {
+        assert_eq!(Pin::parse(&bad), None, "{bad}");
+    }
 }

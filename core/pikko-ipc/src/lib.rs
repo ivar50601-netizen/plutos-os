@@ -18,7 +18,9 @@ use uuid::Uuid;
 /// 6: `approve_always` and the `pap_grant` event (the rights of apps, PAP),
 /// with the `pap_reading` event and `pap_stop_reading` (the looking dot),
 /// and `show_me` on `do` (do-it-yourself mode), and the `question_picture`
-/// event (approval cards that show the real button). Protocol 6 isn't in a release yet, so all of them are
+/// event (approval cards that show the real button), and the `connector_*`
+/// requests with the `connectors` reply (connectors, SPEC-0033; the
+/// `connectors` feature word). Protocol 6 isn't in a release yet, so all of them are
 /// in it.
 pub const PROTOCOL_VERSION: u32 = 6;
 
@@ -26,6 +28,12 @@ pub const PROTOCOL_VERSION: u32 = 6;
 /// checks for it first: an agentd from before it would read the line as an
 /// ordinary `do`, and act.
 pub const FEATURE_SHOW_ME: &str = "show_me";
+
+/// The `features` word of an agentd that counts repeated jobs and answers
+/// `Repeats`, `RepeatsSet`, `RepeatsClear` and `OfferAnswer`.
+pub const FEATURE_REPEAT_OFFERS: &str = "repeat_offers";
+/// The `features` word of an agentd that answers the `connector_*` requests.
+pub const FEATURE_CONNECTORS: &str = "connectors";
 
 pub mod app_rights;
 pub mod pap_rights;
@@ -59,6 +67,7 @@ pub const INVOCABLE: &[&str] = &[
     "docs.rewrite",
     "apps.install",
     "apps.uninstall",
+    "apps.update",
     "apps.remove_made",
 ];
 
@@ -123,6 +132,11 @@ pub struct MadeApp {
     pub version: u32,
     pub updated_unix: u64,
 }
+
+/// The most one request line to agentd may take, newline included. A longer
+/// line is refused with one error. agentd reads with it, and the browser
+/// helper cuts page text to fit under it, so the two can't drift.
+pub const MAX_REQUEST_LINE_BYTES: usize = 64 * 1024;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -297,6 +311,12 @@ pub enum Request {
     QuestionDetails {
         id: Uuid,
     },
+    /// The approvals the assistant itself is holding (a cleanup, an app
+    /// install, ...), as a `Pending` reply, oldest first; empty when none
+    /// waits. `Pending` leaves these out and keeps doing so: a paired phone
+    /// and the desktop read it, and what they see does not change. An older
+    /// agentd answers `Error` to this unknown type.
+    PendingApprovals,
     /// Run `request` on behalf of `from` (a phone's name), so History can say
     /// who asked. It changes nothing else: the request goes through the same
     /// tiers, approvals and limits. Wrapping a wrapper is refused. The name is
@@ -339,6 +359,168 @@ pub enum Request {
     /// on. Answered with `Response::AllStopped`. It undoes nothing. An older
     /// agentd answers `Error`.
     StopAll,
+    /// Suggestions for repeated jobs (feature `repeat_offers`): the answer to
+    /// an offer card. `Make` puts the job on the offered schedule, or asks to
+    /// make the offered app (`apps.make` still asks first). An older agentd
+    /// answers `Error` to these unknown types.
+    OfferAnswer {
+        id: Uuid,
+        answer: OfferChoice,
+    },
+    /// The switch, what was noticed and which jobs fill an app, as
+    /// `Response::Repeats`.
+    Repeats,
+    /// Turn suggestions on or off (off by default). Off counts nothing.
+    RepeatsSet {
+        on: bool,
+    },
+    /// Forget everything noticed, every "don't suggest" and every job that
+    /// fills an app. The switch stays as it is.
+    RepeatsClear,
+    /// Connectors (SPEC-0033): the remote MCP servers added, as
+    /// `Response::Connectors`. An older agentd answers `Error` to these.
+    ConnectorList,
+    /// Add a remote MCP server by its address (`https`, or `http` to this
+    /// computer). Its tools are listed and registered; nothing is called. A
+    /// token the service gave goes straight to the key store.
+    ConnectorAdd {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<SecretString>,
+    },
+    /// Remove a connector, its tools and its saved token.
+    ConnectorRemove {
+        id: String,
+    },
+    /// Let a connector's change tools be used (each still asks), or take
+    /// that back. A new connector may only read.
+    ConnectorAllowChanges {
+        id: String,
+        on: bool,
+    },
+    /// List a connector's tools again and accept what they say now (after
+    /// "changed what its tools do").
+    ConnectorRefresh {
+        id: String,
+    },
+}
+
+/// The person's answer to an offer card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferChoice {
+    Make,
+    /// Hide this offer; the same job is quiet for 4 weeks.
+    NotNow,
+    /// Never offer anything for this job again, until Clear.
+    Never,
+}
+
+/// What an offer is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferKind {
+    /// Run a job the person runs by hand on a schedule.
+    Schedule,
+    /// A small app that keeps a job's results on one page.
+    App,
+}
+
+/// An offer for a job the person repeats (`Response::Offer`). Its words are a
+/// fixed template and the job's own name; no model writes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferView {
+    pub id: Uuid,
+    /// The job it is about.
+    pub job: Uuid,
+    pub kind: OfferKind,
+    pub text: String,
+    /// The Make button's words ("Run it for me", "Make it").
+    pub make_label: String,
+}
+
+/// One job Plutos noticed, for Settings: its name and on how many days in
+/// the last 4 weeks it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticedJob {
+    pub job: Uuid,
+    pub name: String,
+    pub days: u32,
+}
+
+/// A job that fills a made app's data folder, with the person's yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobFeed {
+    pub job: Uuid,
+    pub name: String,
+    pub app: String,
+}
+
+/// The reply to `Repeats`, `RepeatsSet` and `RepeatsClear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatsView {
+    pub on: bool,
+    /// Why some offers can't come now, in plain words; empty when all can.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub noticed: Vec<NoticedJob>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feeds: Vec<JobFeed>,
+}
+
+/// What a connector's tool does, as Plutos reads it (never lower than its
+/// words say, whatever the server claims).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectorKind {
+    Read,
+    Change,
+    Send,
+    Delete,
+    Pay,
+}
+
+/// One tool of a connector, as listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorToolView {
+    /// The server's name for it (its own word, cleaned).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub kind: ConnectorKind,
+    /// The assistant may use it now (it still asks each time).
+    pub usable: bool,
+    /// Why not, or what to know, in plain words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// One connector, as listed. Never carries its token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorView {
+    pub id: String,
+    /// The name it gave itself, or its host.
+    pub name: String,
+    pub address: String,
+    pub has_token: bool,
+    pub changes_allowed: bool,
+    pub added_unix: u64,
+    /// A tool changed what it says it does; it is held until refreshed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub changed: bool,
+    pub tools: Vec<ConnectorToolView>,
+}
+
+/// The reply to every `Connector*` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectorsView {
+    pub connectors: Vec<ConnectorView>,
+    /// "This device only" is on, so no connector is used.
+    pub device_only: bool,
+    /// What just happened, in plain words, for the request that changed something.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// What the person chose for a change they edited after the run did.
@@ -693,8 +875,10 @@ pub struct PendingQuestion {
 pub const CHECK_ON_COMPUTER: &str = "Check the screen on your computer before you approve.";
 
 /// The last line of a question about a send, delete or spend on a web page
-/// (Task 44f): only this computer, which shows the real button, can say yes
-/// to it. pikko-link refuses a phone's yes to a question with this line.
+/// (Task 44f), and of every question about a spend, in an app as on a page
+/// (Task 45m, D6): only this computer, which shows the real button, can say
+/// yes to it. pikko-link refuses a phone's yes to a question with this
+/// line, and agentd refuses one sent on behalf of a phone whatever it says.
 pub const APPROVE_ON_COMPUTER: &str = "Approve this on your computer.";
 
 /// Where a screen session is.
@@ -942,6 +1126,8 @@ pub enum Response {
     /// The standing jobs (the reply to `JobList`, `JobCreate` and the other
     /// job requests, and an event whenever any of them changes).
     Jobs(Vec<JobView>),
+    /// The connectors (the reply to every `Connector*` request).
+    Connectors(ConnectorsView),
     /// A run's review (the reply to the `Review*` requests).
     ReviewState(ReviewView),
     /// The reply to `StopAll`: how many jobs were paused, how many running
@@ -1058,6 +1244,11 @@ pub enum Response {
     PapReading {
         apps: Vec<PapReadingApp>,
     },
+    /// Event, right after the `Result` of the run that made the repeat: an
+    /// offer for a job the person repeats (feature `repeat_offers`).
+    Offer(OfferView),
+    /// The reply to `Repeats`, `RepeatsSet` and `RepeatsClear`.
+    Repeats(RepeatsView),
 }
 
 /// One app a screen session reads (`Response::PapReading`): its id (as the

@@ -11,8 +11,12 @@ and is reused in stages 2 to 7.
 | `run_bench.sh` | Runs every task on each path, each run its own `pikko do` session |
 | `sample_helper.py` | Samples the helper from `/proc` at 10 Hz |
 | `report.py` | Prints the markdown table; `--per-task` prints one line per task and path; `--self-test` checks its arithmetic |
+| `stages.py` | The rows of stages 3 and 6, which report.py prints; a later stage adds its rows here |
+| `stage3.sh` | Stage 3's own bench (Task 27): snapshot time, ring overflow and resync, invoke round trip |
+| `stage6.sh` | Stage 6's own bench (Task 37): what the damage-tile capture of a canvas costs the helper |
 | `../../cc-tests/scripts/bench-<task>-<path>.json` | The scripted model's answers, one file per task and path |
 | `../../cc-tests/t_pap_bench.sh` | The CI smoke: one scripted run of everything |
+| `../../cc-tests/t_pap_bench_stages.sh` | The CI smoke for stages 3 and 6: their quick benches, every row measured |
 
 ## The web bench (Task 44h)
 
@@ -98,6 +102,56 @@ stamps, and the harness never touches the person's own notes. On the
 reference laptop, stage 4 needs a test-hooks build of `pikko-app` and the
 rig's way of starting it; that run is still to do.
 
+### Stage 3: protocol overhead, snapshot time, ring overflow, invoke round trip (Task 27)
+
+```sh
+desktop/docker/rig-run.sh desktop/docker/rig/bench/run_bench.sh --stage 3 --runs 5 --model script
+```
+
+The agent tasks give the **protocol overhead**: a PAP step's read, build
+and action, without the model call and the settle. Then `stage3.sh` runs,
+in a rig of its own, and times providers from the consumer's side of their
+rings with `pap-conformance --bench` (`core/pap-conformance/src/bench.rs`):
+
+- **Snapshot time:** the provider is unobserved, then observed again, and
+  the time from the subscribe to the whole new snapshot is taken, 20 times
+  each, for the conformance target (pap-accesskit's small app,
+  `core/pap-accesskit/examples/conformance.rs`) with 40, 500 and 5,000 rows,
+  and for Calculator and Notes with 50 notes (when the UI build is there).
+  The 5,000-row target stands in for the plan's 5,000-row spreadsheet.
+- **Invoke round trip:** presses of the target's counter, from the invoke
+  to its answer in the ring: 200 with 40 rows, 50 with 5,000. The report
+  applies Task 27's rule: the 2 s timeout stays while 4 times the p99 is
+  under it.
+- **Ring overflow and resync:** 4 MiB of row renames, three times, with the
+  ring at 128, 256 and 512 KiB (`PLUTOS_PAP_RING_BYTES`) and the flood light,
+  medium and heavy (1, 4 and 16 rounds of every row a turn of the app's
+  loop, `PAP_CONF_FLOOD_PER_TURN`), the ring read as usual. The report names
+  the smallest ring with no resync in the medium flood.
+
+The checker reads the ring in place of the helper, so these are the
+protocol's and the providers' times, not the helper's.
+
+### Stage 6: the damage-tile capture (Task 37)
+
+```sh
+desktop/docker/rig-run.sh desktop/docker/rig/bench/run_bench.sh --stage 6 --tasks none --model script
+```
+
+`--tasks none` runs no agent task, only the stages' own benches (stage 3's
+and stage 6's here). `stage6.sh` makes the screen 1920x1080 and puts one
+plain 1920x1080 window on it (`probe pap-anim`: no tree, so with the pixels
+right it is one canvas). The helper, started as agentd starts it, is asked
+for the canvas's picture back to back for 20 s (`drive`'s
+`pap-canvas-loop`), and sampled at 10 Hz meanwhile, in four cases: the
+canvas still, half of it moving every frame, all of it moving, and all of
+it moving with nobody asking. The report gives the helper's CPU, wakeups,
+pictures a second and tiles a copy for each, and says whether the helper
+stays under Task 37's 10% of one core at the cap.
+
+`PAP_BENCH_QUICK=1` makes both benches short (the CI smoke,
+`t_pap_bench_stages.sh`).
+
 ### With the real model, on the 8 GB reference laptop (Task 8)
 
 This run spends real money, so the founder approves the spend first. It never
@@ -175,6 +229,47 @@ RIG_MODEL_KEY_FILE=/path/to/openrouter.key PIKKO_DOCKER_MEMORY=8g RIG_CPUS=4 \
 
 The built-in app task (Notes) runs here too, as in the scripted run.
 
+### With a small model on this computer (issue 99)
+
+`--model local` lets a small open-weight model drive the text loop, with
+"This device only" on: the on-device route of Task 38. It needs no key and
+spends nothing. It runs in the rig only, on the PAP path only (the
+on-device model is never shown a picture), and agentd runs with its fake
+cloud, so no call can leave the computer.
+
+The models are pinned in `models/models.json`: one file each, at a fixed
+commit of its maker's own repository, with its SHA-256 and licence. The
+server is llama.cpp's `llama-server`, as pinned in `../offline/model.lock`.
+Fetch them first, with the network; they are about 2 GB each, and git
+ignores `models/cache/`:
+
+```sh
+desktop/docker/rig/bench/models/fetch.sh desktop/docker/rig/bench/models/cache all
+PIKKO_DOCKER_MEMORY=8g RIG_CPUS=4 desktop/docker/rig-run.sh \
+  desktop/docker/rig/bench/run_bench.sh --model local --local-model qwen3-4b-q4_k_m --stage 4 --runs 3
+python3 desktop/docker/rig/bench/models/summary.py desktop/docker/rig/bench/out/<time>-local
+```
+
+- `fetch.sh --cache DIR` keeps the downloads in a folder outside the
+  repository and links them in, so a computer that runs the bench again
+  downloads nothing. It stops before a download that would leave under
+  `--min-free-gb` gigabytes free (default 60).
+- The server listens on the loopback only, with thinking off, a 12,288-token
+  context (`PAP_BENCH_LOCAL_CTX`) and one thread per core the rig may use
+  (at most 8). `offline/record_proxy.py` sits in front of it at agentd's
+  on-device address and writes each call down: `OUT/calls/<task>-<run>.jsonl`
+  holds what the model was shown and what it answered (practice-app text
+  only).
+- A run may take up to 900 s by default (`PAP_BENCH_RUN_TIMEOUT`); the
+  December 2026 measurement set 600 s.
+- `models/smoke.py DIR OUT` asks each fetched model three short PAP-shaped
+  questions on its own, before a bench: whether it answers with a tool
+  call, how fast it reads and writes, and the server's memory.
+- `models/summary.py OUT...` prints one table for one or more such runs:
+  finished runs, how runs ended, steps a run, seconds a step and its model
+  call, prompt tokens a step, and what the answers were (a tool call, words
+  only, or a server error).
+
 ### Options
 
 | Option | Default | What it does |
@@ -182,7 +277,7 @@ The built-in app task (Notes) runs here too, as in the scripted run.
 | `--runs N` | 5 | Runs of each task on each path |
 | `--paths screenshot,pap` | both | Which loops to run |
 | `--model script\|cloud` | `script` | The pretend model, or the real one |
-| `--tasks id,id` | every task up to `--stage` | Run only these tasks |
+| `--tasks id,id` | every task up to `--stage` | Run only these tasks; `none` runs only the stages' own benches |
 | `--stage N` | 1 | Run the tasks of stages 1 to N, and print stage N's rows |
 | `--out DIR` | `bench/out/<time>-<model>` | Where everything goes; it must be new |
 | `--idle-s S` | 60 | Seconds of the idle sample after each path; 0 skips it |
@@ -347,6 +442,11 @@ the last picture it was shown: practice-app text only, for debugging a script.
 | Laptop cost (working) | CPU as % of one core (ticks over time), mean and peak RSS, and wakeups per second, while sessions ran |
 | Laptop cost (idle) | The same, with no session. A helper seen and then gone is "not running"; one never found is no data |
 | Wait-for latency (stage 4) | The PAP path's settles in three groups: an app's stamped idle frame came during the wait (idle to awake, `idle_wake_ms`; idle to stable, `idle_stable_ms`; the settle), or after the action but before the wait (idle to awake and the settle), or not at all, where the helper looked again (the settle). Medians and 95th percentiles by nearest rank; under 20 values the largest in place of the 95th. The groups may be different apps, so no ratio is drawn. Report only |
+| Protocol overhead (stage 3) | A PAP step's read + build + action (no model, no settle), over the PAP steps after the calibration call: p50 and p95 (or the largest), with the medians of the three parts, and again without the picture steps. Pass when the median is under 10 ms |
+| Snapshot time (stage 3) | stage3.sh's snapshot lines, by app and size: p50 and p95 (or the largest), the nodes, and how many were lost. Report only |
+| Ring overflow and resync (stage 3) | stage3.sh's floods: resyncs by ring size and pace, summed over the tries, and the floods' rate at 256 KiB. The result names the smallest ring with no resync in the medium flood |
+| Invoke round trip (stage 3) | stage3.sh's presses: p50, p95 and p99 by size. "keep 2 s" while 4 times the largest p99 is under 2 s, else miss |
+| Damage-tile capture (stage 6) | stage6.sh's cases: the helper's CPU (% of one core) and wakeups from its samples while it was asked, pictures a second and tiles a copy. Over or under 10% of one core at the cap (the moving cases that were asked) |
 
 **Targets**
 
@@ -363,13 +463,12 @@ Bytes and working cost are report only. A row with nothing to go on says
 run (`--model script`) measures no model, so its speed, success and token
 rows say "scripted: not a measurement" in place of pass or miss.
 
-`--stage 2` prints the fallback row. `--stage 3` prints the laptop cost rows,
-plus the stage 3 rows (protocol overhead, snapshot time, ring overflow and
-resync, invoke round trip) that this harness doesn't measure yet. Those are
-**placeholders**: every cell says `placeholder` and the result says
-`placeholder: not measured yet (Task 27)`, so nobody reads them as results.
-The same goes for stages 6 and 7 (Tasks 37 and 39). `--stage 4` prints the
-wait-for latency row.
+`--stage 2` prints the fallback row. `--stage 3` prints the laptop cost rows
+and the stage 3 rows: protocol overhead, snapshot time, ring overflow and
+resync, and invoke round trip. `--stage 4` prints the wait-for latency row,
+and `--stage 6` the damage-tile capture. A row with nothing to go on says
+"no data". Stage 7's offline task (Task 39) is still a **placeholder**:
+every cell says `placeholder`, so nobody reads it as a result.
 
 ## Known limits (stage 1)
 

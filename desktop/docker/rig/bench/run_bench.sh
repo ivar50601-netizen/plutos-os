@@ -3,10 +3,11 @@
 # its own `pikko do` session, with the input helper sampled at 10 Hz; then
 # report.py prints the table.
 #
-#   run_bench.sh [--runs 5] [--paths screenshot,pap] [--model cloud|script]
+#   run_bench.sh [--runs 5] [--paths screenshot,pap] [--model cloud|script|local]
 #                [--tasks id,id] [--stage N] [--out DIR] [--idle-s 60]
 #                [--max-sessions N] [--dry-run]
 #                [--allow-rig-cloud --max-sessions N [--vision-model ID]]
+#                [--local-model ID [--local-dir DIR]]
 #
 #   --model script  (the default) the rig and agentd's scripted pretend model
 #                   (cc-tests/scripts/bench-<task>-<path>.json): no tokens, no
@@ -26,16 +27,30 @@
 #                   printed, logged or written to OUT. It spends real money.
 #   --vision-model  with --allow-rig-cloud: the model that reads the screen
 #                   (cloud_vision_model; default agentd's default cloud model)
+#   --model local   a small model on this computer drives the text loop, with
+#                   "This device only" on (the on-device route, Task 38): the
+#                   PAP path only, no picture, no cloud, no key, no money.
+#                   Inside the rig only. --local-model ID names one of
+#                   models/models.json; its file and llama.cpp's server are
+#                   in --local-dir (default models/cache), put there with
+#                   network by models/fetch.sh. The server listens on the
+#                   loopback only, and each call to it is written down in
+#                   OUT/calls/.
 #   --max-sessions N  stop after N sessions (each run is one `pikko do`
 #                   session). The number of sessions is printed before the
 #                   first one starts.
 #   --dry-run       set everything up, print the plan, and stop before the
 #                   first session (no model call)
 #   --paths         screenshot (today's loop), pap (the text-first loop), or both
-#   --tasks         only these task ids (default: every task up to --stage)
+#   --tasks         only these task ids (default: every task up to --stage);
+#                   `none` runs no agent task, only the stages' own benches
 #   --stage N       run the tasks of stages 1 to N, and print stage N's rows
 #                   (stage 4: wait-for latency, from the Notes task; in the
-#                   rig it needs the test UI build, `npm run build:test`)
+#                   rig it needs the test UI build, `npm run build:test`).
+#                   From 3, in the rig, stage3.sh runs too (snapshot time,
+#                   ring overflow, invoke round trip); from 6, stage6.sh (the
+#                   damage-tile capture's cost). Each writes its own lines
+#                   into OUT; see their headers.
 #   --out DIR       where everything goes (default bench/out/<time>-<model>)
 #   --idle-s S      seconds of the idle sample after each path (0: none)
 #
@@ -66,11 +81,11 @@ usage() {
 }
 
 runs=5 paths=screenshot,pap model=script tasks="" stage=1 out="" idle_s=60
-rig_cloud=0 max_sessions="" vision_model="" dry_run=0
+rig_cloud=0 max_sessions="" vision_model="" dry_run=0 local_model="" local_dir="" paths_given=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --runs) runs="${2:-}"; shift 2 ;;
-    --paths) paths="${2:-}"; shift 2 ;;
+    --paths) paths="${2:-}"; paths_given=1; shift 2 ;;
     --model) model="${2:-}"; shift 2 ;;
     --tasks) tasks="${2:-}"; shift 2 ;;
     --stage) stage="${2:-}"; shift 2 ;;
@@ -79,12 +94,16 @@ while [ "$#" -gt 0 ]; do
     --allow-rig-cloud) rig_cloud=1; shift ;;
     --max-sessions) max_sessions="${2:-}"; shift 2 ;;
     --vision-model) vision_model="${2:-}"; shift 2 ;;
+    --local-model) local_model="${2:-}"; shift 2 ;;
+    --local-dir) local_dir="${2:-}"; shift 2 ;;
     --dry-run) dry_run=1; shift ;;
     -h | --help) usage ;;
     *) echo "run_bench: unknown option $1" >&2; usage ;;
   esac
 done
 num() { [[ "$1" =~ ^[0-9]+$ ]]; }
+# The on-device model reads no pictures: its bench is the PAP path only.
+[ "$model" != local ] || [ "$paths_given" = 1 ] || paths=pap
 num "$runs" && [ "$runs" -ge 1 ] || { echo "run_bench: --runs takes a number from 1" >&2; exit 2; }
 num "$stage" && [ "$stage" -ge 1 ] || { echo "run_bench: --stage takes a stage number" >&2; exit 2; }
 num "$idle_s" || { echo "run_bench: --idle-s takes seconds" >&2; exit 2; }
@@ -97,7 +116,37 @@ for p in "${PATHS[@]}"; do
 done
 
 in_container() { [ -e /.dockerenv ] || [ -e /run/.containerenv ]; }
+if [ "$model" != local ] && { [ -n "$local_model" ] || [ -n "$local_dir" ]; }; then
+  echo "run_bench: --local-model and --local-dir go with --model local" >&2
+  exit 2
+fi
 case "$model" in
+  local)
+    [ "$rig_cloud" = 0 ] || { echo "run_bench: --allow-rig-cloud goes with --model cloud" >&2; exit 2; }
+    [ -z "$vision_model" ] || { echo "run_bench: --vision-model goes with --allow-rig-cloud" >&2; exit 2; }
+    [ "$paths" = pap ] || { echo "run_bench: --model local runs the PAP path only (the on-device model reads no pictures)" >&2; exit 2; }
+    in_container || { echo "run_bench: --model local runs only inside the rig (desktop/docker/rig-run.sh)" >&2; exit 2; }
+    [ -n "$local_model" ] || { echo "run_bench: --model local needs --local-model ID (one of models/models.json)" >&2; exit 2; }
+    # LOCAL_FILE<TAB>LOCAL_SHA256 of the model models.json pins.
+    LOCAL_PIN="$(python3 -I - "$HERE/models/models.json" "$local_model" <<'PY'
+import json, sys
+models = json.load(open(sys.argv[1]))["models"]
+m = next((m for m in models if m["id"] == sys.argv[2]), None)
+if m is None:
+    sys.exit(f"run_bench: no on-device model called {sys.argv[2]} (there are: {', '.join(x['id'] for x in models)})")
+print(f"{m['file']}\t{m['sha256']}")
+PY
+)" || exit 2
+    : "${local_dir:=$HERE/models/cache}"
+    # shellcheck source=../offline/model.lock
+    LLAMA_DIR="$(. "$REPO/desktop/docker/rig/offline/model.lock" && echo "$LLAMA_DIR")"
+    LOCAL_FILE="$local_dir/${LOCAL_PIN%%$'\t'*}"
+    LLAMA_SERVER="$local_dir/$LLAMA_DIR/llama-server"
+    [ -f "$LOCAL_FILE" ] && [ -x "$LLAMA_SERVER" ] || {
+      echo "run_bench: $local_model isn't in $local_dir: fetch it first with desktop/docker/rig/bench/models/fetch.sh $local_dir $local_model" >&2
+      exit 2
+    }
+    ;;
   script)
     [ "$rig_cloud" = 0 ] || { echo "run_bench: --allow-rig-cloud goes with --model cloud" >&2; exit 2; }
     [ -z "$vision_model" ] || { echo "run_bench: --vision-model goes with --allow-rig-cloud" >&2; exit 2; }
@@ -134,10 +183,11 @@ case "$model" in
       fi
     fi
     ;;
-  *) echo "run_bench: --model is cloud or script" >&2; exit 2 ;;
+  *) echo "run_bench: --model is cloud, script or local" >&2; exit 2 ;;
 esac
-# The rig's own setup: the scripted model, or the real one in the rig.
-in_rig_mode() { [ "$model" = script ] || [ "$rig_cloud" = 1 ]; }
+# The rig's own setup: the scripted model, the real one in the rig, or the
+# on-device one.
+in_rig_mode() { [ "$model" = script ] || [ "$rig_cloud" = 1 ] || [ "$model" = local ]; }
 
 # The tasks to run, as id<TAB>page<TAB>goal<TAB>paths lines (paths: the
 # paths it runs on, comma-separated).
@@ -166,8 +216,22 @@ for t in tasks:
     print(f"{t['id']}\t{t['page']}\t{t['goal']}\t{','.join(paths)}")
 PY
 }
-TASK_LINES="$(task_lines)"
-[ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+# The stages' own benches (stage3.sh, stage6.sh), up to --stage, in the rig
+# only: they need the test-hook labwc. A new stage's bench goes here.
+EXTRAS=()
+if [ "$model" = script ]; then
+  [ "$stage" -ge 3 ] && EXTRAS+=(stage3)
+  [ "$stage" -ge 6 ] && EXTRAS+=(stage6)
+fi
+no_tasks=0
+if [ "$tasks" = none ]; then
+  no_tasks=1
+  [ "${#EXTRAS[@]}" -gt 0 ] || { echo "run_bench: --tasks none runs only the stages' own benches: give --stage 3 or more, with --model script" >&2; exit 2; }
+  TASK_LINES=""
+else
+  TASK_LINES="$(task_lines)"
+  [ -n "$TASK_LINES" ] || { echo "run_bench: no tasks to run" >&2; exit 2; }
+fi
 # The built-in apps the tasks run in (app:<name> pages).
 APPS="$(printf '%s\n' "$TASK_LINES" | cut -f2 | sed -n 's/^app://p' | sort -u | paste -sd' ' -)"
 for a in $APPS; do
@@ -184,14 +248,17 @@ fi
 
 # The sessions this bench will start: one per run of each task on each path.
 planned=0
+[ "$no_tasks" = 0 ] || PATHS=()
 for p in "${PATHS[@]}"; do
   n="$(printf '%s\n' "$TASK_LINES" | awk -F '\t' -v p="$p" 'index("," $4 ",", "," p ",") > 0' | wc -l)"
   planned=$((planned + n * runs))
 done
-[ "$planned" -gt 0 ] || { echo "run_bench: no tasks run on --paths $paths" >&2; exit 2; }
+[ "$planned" -gt 0 ] || [ "$no_tasks" = 1 ] || { echo "run_bench: no tasks run on --paths $paths" >&2; exit 2; }
 will="$planned"
 if [ -n "$max_sessions" ] && [ "$max_sessions" -lt "$will" ]; then will="$max_sessions"; fi
-if [ "$model" = cloud ]; then
+if [ "$model" = local ]; then
+  echo "run_bench: this bench makes $will sessions ($planned planned${max_sessions:+, --max-sessions $max_sessions}) on the on-device model $local_model; no network, no cost" >&2
+elif [ "$model" = cloud ]; then
   echo "run_bench: this bench makes $will real model sessions ($planned planned${max_sessions:+, --max-sessions $max_sessions}); each session is several paid model calls" >&2
 else
   echo "run_bench: this bench makes $will sessions ($planned planned${max_sessions:+, --max-sessions $max_sessions}) with the scripted model" >&2
@@ -210,6 +277,8 @@ mkdir -p "$OUT/helper"
 chmod 700 "$OUT"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/pap-bench.XXXXXX")"
 RUN_TIMEOUT="${PAP_BENCH_RUN_TIMEOUT:-240}"
+# A small model on a few cores takes seconds a step.
+[ "$model" != local ] || RUN_TIMEOUT="${PAP_BENCH_RUN_TIMEOUT:-900}"
 END_PHASES="Done HandedOver GaveUp Stopped LimitReached"
 SCRIPTS="$REPO/desktop/docker/cc-tests/scripts"
 PRACTICE="$REPO/desktop/docker/rig/practice/practice_app.py"
@@ -218,7 +287,7 @@ PRACTICE="$REPO/desktop/docker/rig/practice/practice_app.py"
 . "$REPO/desktop/docker/cc-tests/lib.sh"
 
 PAGE_PID="" SAMPLER_PID="" AGENTD_PID="" CONFIG="" CONFIG_BACKUP=""
-CC_WATCH_PID="" APP_PID=""
+CC_WATCH_PID="" APP_PID="" SERVER_PID="" PROXY_PID=""
 stop_pid() { [ -z "$1" ] || { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; }; }
 cleanup() {
   stop_pid "$SAMPLER_PID"
@@ -227,6 +296,8 @@ cleanup() {
   stop_pid "$APP_PID"
   if in_rig_mode; then
     stop_pid "$AGENTD_PID"
+    stop_pid "$PROXY_PID"
+    stop_pid "$SERVER_PID"
     rig_down 2>/dev/null || true
     [ "$rig_cloud" = 0 ] || key_sweep
   elif [ -n "$CONFIG_BACKUP" ]; then
@@ -270,7 +341,10 @@ trap 'exit 143' TERM
 
 # ---------------------------------------------------------------- setup
 
-if in_rig_mode; then
+if [ "$no_tasks" = 1 ]; then
+  # Only the stages' own benches: each sets up its own rig.
+  CONFIG=/nonexistent
+elif in_rig_mode; then
   : "${RIG_LABWC:=/src/os/pikko-labwc/out/test/usr/bin/labwc}"
   export RIG_LABWC RIG_TRUSTED=1
   [ -x "$RIG_LABWC" ] || {
@@ -327,6 +401,17 @@ if in_rig_mode; then
     # The model that reads the screen, in this run's own models.toml.
     "$PIKKO" models set cloud_vision_model "$vision_model" >/dev/null
   fi
+  if [ "$model" = local ]; then
+    # The cores the rig may use (RIG_CPUS: cgroup cpu.max), at most 8.
+    LOCAL_THREADS="$(awk '$1 != "max" { n = int($1 / $2) } END { print (n >= 1 ? n : 0) }' /sys/fs/cgroup/cpu.max 2>/dev/null || echo 0)"
+    [ "$LOCAL_THREADS" -ge 1 ] || LOCAL_THREADS="$(nproc)"
+    [ "$LOCAL_THREADS" -le 8 ] || LOCAL_THREADS=8
+    LOCAL_CTX="${PAP_BENCH_LOCAL_CTX:-12288}"
+    mkdir -p "$OUT/calls"
+    python3 -I "$REPO/desktop/docker/rig/offline/record_proxy.py" 11434 11435 "$TMP/calls.jsonl" >>"$OUT/llama-server.log" 2>&1 &
+    PROXY_PID=$!
+    "$PIKKO" models set local_agent_model "$local_model" >/dev/null
+  fi
 else
   PIKKO="${PIKKO:-$(command -v pikko || true)}"
   [ -n "$PIKKO" ] || { echo "run_bench: no pikko on PATH (set PIKKO=/path/to/pikko)" >&2; exit 1; }
@@ -350,9 +435,11 @@ export PIKKO
 
 # meta.json: how this bench ran (no names, no keys).
 python3 - "$OUT/meta.json" "$model" "$runs" "$paths" "$stage" "$idle_s" "$CONFIG" "$(printf '%s\n' "$TASK_LINES" | cut -f1 | paste -sd, -)" \
-  "$rig_cloud" "$vision_model" "$max_sessions" <<'PY'
+  "$rig_cloud" "$vision_model" "$max_sessions" "${CARGO_PROFILE_DEV_OPT_LEVEL:-0}" "${EXTRAS[*]:-}" \
+  "$local_model" "${LOCAL_PIN:-}" "${LOCAL_THREADS:-}" "${LOCAL_CTX:-}" <<'PY'
 import datetime, json, re, sys
-out, model, runs, paths, stage, idle, config, tasks, rig_cloud, vision, max_sessions = sys.argv[1:]
+(out, model, runs, paths, stage, idle, config, tasks, rig_cloud, vision, max_sessions, opt, extras,
+ local, local_pin, local_threads, local_ctx) = sys.argv[1:]
 cpu = mem = None
 try:
     for line in open("/proc/cpuinfo"):
@@ -379,7 +466,8 @@ except OSError:
     pass
 machine = ", ".join(x for x in (cpu, f"{mem} GB RAM" if mem else None) if x)
 meta = {"model": model, "runs": int(runs), "paths": paths.split(","), "stage": int(stage),
-        "idle_s": int(idle), "tasks": tasks.split(","), "pap_tuning": kept,
+        "idle_s": int(idle), "tasks": [t for t in tasks.split(",") if t], "pap_tuning": kept,
+        "build": f"cargo dev profile, opt-level {opt}", "extras": extras.split(),
         "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "machine": machine}
 if rig_cloud == "1":
@@ -387,6 +475,12 @@ if rig_cloud == "1":
     meta["vision_model"] = vision
 if max_sessions:
     meta["max_sessions"] = int(max_sessions)
+if model == "local":
+    meta["where"] = "rig"
+    meta["local_model"] = local
+    meta["local_file"], meta["local_sha256"] = local_pin.split("\t")
+    meta["local_threads"] = int(local_threads)
+    meta["local_ctx"] = int(local_ctx)
 json.dump(meta, open(out, "w"), indent=1)
 PY
 
@@ -548,6 +642,61 @@ if not st.get("cloud_configured") or st.get("device_only"):
 PY
 }
 
+# start_local_server: the model's server on this computer's loopback, behind
+# record_proxy.py (also loopback) at agentd's on-device address, which writes
+# each call down. Thinking is off: a step's answer is one tool call. The
+# server's own cache of past prompts in memory is off (--cache-ram 0, where
+# this build has it): it grows with every step and doesn't fit the rig.
+start_local_server() {
+  local extra=()
+  if LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER")" "$LLAMA_SERVER" --help 2>&1 | grep -q -- '--cache-ram'; then
+    extra=(--cache-ram 0)
+  fi
+  LD_LIBRARY_PATH="$(dirname "$LLAMA_SERVER")" "$LLAMA_SERVER" -m "$LOCAL_FILE" --alias "$local_model" \
+    --host 127.0.0.1 --port 11435 --jinja --reasoning off -c "$LOCAL_CTX" -np 1 \
+    -t "$LOCAL_THREADS" --no-ui --offline ${extra[@]+"${extra[@]}"} >>"$OUT/llama-server.log" 2>&1 &
+  SERVER_PID=$!
+  rig_wait 'python3 -I -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:11434/health\", timeout=2).status == 200 else 1)" 2>/dev/null' 300 || {
+    tail -n 20 "$OUT/llama-server.log" >&2
+    echo "run_bench: the on-device model's server did not come up" >&2
+    exit 1
+  }
+}
+
+# server_memory TASK RUN: the server's peak memory so far (VmHWM) and the
+# rig's (cgroup memory.peak), in MB, one line in OUT/memory.jsonl.
+server_memory() {
+  python3 -I - "$SERVER_PID" "$1" "$2" >>"$OUT/memory.jsonl" <<'PY'
+import json, sys
+pid, task, run = sys.argv[1:]
+def kb(path, key):
+    try:
+        for line in open(path):
+            if line.startswith(key):
+                return int(line.split()[1])
+    except OSError:
+        return None
+hwm = kb(f"/proc/{pid}/status", "VmHWM:")
+try:
+    peak = int(open("/sys/fs/cgroup/memory.peak").read()) // (1 << 20)
+except (OSError, ValueError):
+    peak = None
+print(json.dumps({"task": task, "run": int(run), "server_peak_mb": hwm // 1024 if hwm else None, "rig_peak_mb": peak}))
+PY
+}
+
+start_agentd_local() { # a fresh agentd on the on-device model, "This device only" on
+  stop_pid "$AGENTD_PID"
+  rm -f "$XDG_RUNTIME_DIR/pikko/agentd.sock"
+  # The fake system (no real commands, a pretend home) and the fake cloud:
+  # a call to the cloud fails, so none can be made.
+  PIKKO_CC_IDLE_CLOSE_MS="$(((idle_s + 60) * 1000))" "$AGENTD_BIN" --fake-system --fake-cloud >>"$OUT/agentd.log" 2>&1 &
+  AGENTD_PID=$!
+  rig_wait '[ -S "$XDG_RUNTIME_DIR/pikko/agentd.sock" ]' 15 || { echo "run_bench: agentd did not start" >&2; exit 1; }
+  rig_wait '[ "$(shell_json "s[\"indicator\"]")" != "Assistant off" ]' 20 || true
+  "$PIKKO" device-only on >/dev/null
+}
+
 secs_now() { python3 -c 'import time; print(time.monotonic())'; }
 
 # The practice app's first-use question (Task 24), as `pikko pending` shows
@@ -600,6 +749,9 @@ run_one() { # TASK PAGE GOAL PATH RUN
     start_agentd "$SCRIPTS/bench-$task-$path.json" "$OUT/dump/$path-$task-$run"
   elif [ "$rig_cloud" = 1 ]; then
     start_agentd_cloud
+  elif [ "$model" = local ]; then
+    start_agentd_local
+    : >"$TMP/calls.jsonl"
   fi
   cc_watch "$events"
   t0="$(secs_now)"
@@ -645,10 +797,26 @@ run_one() { # TASK PAGE GOAL PATH RUN
     echo "run_bench: pikko do didn't ask to start (exit $rc)" >&2
     phase=NotStarted
   fi
+  if [ "$model" = local ]; then
+    if kill -0 "$SERVER_PID" 2>/dev/null; then
+      server_memory "$task" "$run"
+    else
+      # The run measured a missing server, not the model: it says so, and
+      # the next run gets a fresh server.
+      echo "run_bench: $path $task run $run: the on-device model's server stopped (llama-server.log); started again" >&2
+      phase=ServerStopped
+      wait "$SERVER_PID" 2>/dev/null || true
+      start_local_server
+    fi
+  fi
   # The practice app's lines (labels only, never values), for each run.
   mkdir -p "$OUT/practice"
   cp "$TMP/practice.log" "$OUT/practice/$path-$task-$run.log"
   record "$task" "$path" "$run" "$phase" "$(python3 -c "import time; print(time.monotonic() - $t0)")" "$asked"
+  if [ "$model" = local ]; then
+    # The on-device model's calls in this run: what it was shown and answered.
+    cp "$TMP/calls.jsonl" "$OUT/calls/$task-$run.jsonl"
+  fi
   stop_pid "$CC_WATCH_PID"
   CC_WATCH_PID=""
   stop_pid "$PAGE_PID"
@@ -665,11 +833,17 @@ idle_sample() { # PATH: the helper with no session, for --idle-s seconds
 
 # ---------------------------------------------------------------- the runs
 
+[ "$model" != local ] || start_local_server
+
 if [ "$dry_run" = 1 ]; then
   if [ "$rig_cloud" = 1 ]; then
     # The whole setup, the key included, and no session: no model call.
     start_agentd_cloud
     echo "run_bench: dry run: agentd has the key and the cloud vision model $vision_model" >&2
+  fi
+  if [ "$model" = local ]; then
+    start_agentd_local
+    echo "run_bench: dry run: the on-device model $local_model answers on the loopback ($LOCAL_THREADS threads)" >&2
   fi
   echo "run_bench: dry run: $will sessions would start; none did" >&2
   exit 0
@@ -691,6 +865,18 @@ for path in "${PATHS[@]}"; do
 done
 if [ "$sessions" -lt "$planned" ]; then
   echo "run_bench: stopped at $sessions of $planned sessions (--max-sessions $max_sessions)" >&2
+fi
+
+# The stages' own benches, each with a rig of its own: the tasks' rig goes
+# first. A bench that fails says so; the report says what is missing.
+if [ "${#EXTRAS[@]}" -gt 0 ]; then
+  stop_pid "$AGENTD_PID"
+  AGENTD_PID=""
+  rig_down 2>/dev/null || true
+  for x in "${EXTRAS[@]}"; do
+    echo "run_bench: $x" >&2
+    "$HERE/$x.sh" --out "$OUT" ${PAP_BENCH_QUICK:+--quick} || echo "run_bench: $x.sh failed (exit $?)" >&2
+  done
 fi
 
 python3 "$HERE/report.py" "$OUT" --stage "$stage" | tee "$OUT/report.md"

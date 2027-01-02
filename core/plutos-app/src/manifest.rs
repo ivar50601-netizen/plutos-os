@@ -36,7 +36,8 @@ pub struct Manifest {
     pub framed_pages: bool,
     #[serde(default)]
     pub top_tabs: bool,
-    /// The launch flags it takes; its backend reads them.
+    /// The launch flags it takes, each with one value: `"--alarm <id>"`.
+    /// Its backend's `parse_launch` reads them.
     #[serde(default)]
     pub flags: Vec<String>,
     /// The launcher's one-line description.
@@ -187,6 +188,25 @@ impl Manifest {
                 format!("must be at most {MAX_COMMENT} characters"),
             );
         }
+        let mut words: Vec<&str> = Vec::new();
+        for flag in &self.flags {
+            match flag_word(flag) {
+                None => say(
+                    "flags",
+                    format!(
+                        "{flag:?} must be --word <value>: a-z, 0-9 and - in each, starting with a letter"
+                    ),
+                ),
+                Some(word) if HOST_FLAGS.contains(&word) => say(
+                    "flags",
+                    format!("{word} is the app host's own; pick another word"),
+                ),
+                Some(word) if words.contains(&word) => {
+                    say("flags", format!("{word} is named twice"))
+                }
+                Some(word) => words.push(word),
+            }
+        }
         for k in &self.keywords {
             let n = k.chars().count();
             if !(1..=MAX_KEYWORD).contains(&n) || k.contains(';') {
@@ -198,6 +218,22 @@ impl Manifest {
         }
         errors
     }
+}
+
+/// The flags `pikko-app` reads itself, for the apps on its old path.
+const HOST_FLAGS: [&str; 3] = ["--place", "--page", "--detail"];
+
+/// `--word <value>`, each `[a-z][a-z0-9-]*`: the flag's word.
+fn flag_word(flag: &str) -> Option<&str> {
+    let (word, value) = flag.split_once(' ')?;
+    let name = word.strip_prefix("--")?;
+    let value = value.strip_prefix('<')?.strip_suffix('>')?;
+    let ok = |w: &str| {
+        let mut chars = w.chars();
+        chars.next().is_some_and(|c| c.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    (ok(name) && ok(value)).then_some(word)
 }
 
 /// `[A-Za-z][A-Za-z0-9]*`, three or more joined by dots.

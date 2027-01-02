@@ -124,6 +124,14 @@ pub struct Service {
     /// Alarms and timers, where there is a ringer. The `clock.*` tools use
     /// the same one.
     pub clock: Option<Arc<Clock>>,
+    /// Suggestions for repeated jobs (see [`crate::repeats`]); off until the
+    /// person turns them on.
+    pub repeats: Arc<crate::repeats::Repeats>,
+    /// The remote MCP servers the person added (SPEC-0033). Their tools are
+    /// in the executor's registry.
+    pub connectors: Option<Arc<crate::connectors::Connectors>>,
+    /// Setting Plutos up for a business (see [`crate::business`]).
+    pub business: Option<Arc<crate::business::BusinessSetup>>,
 }
 
 const NO_LOCAL_MODEL: &str = "I can't sort windows without the on-device model.";
@@ -165,11 +173,17 @@ fn only_looks(req: &Request) -> bool {
             | Request::Spend
             | Request::GroupWindows { .. }
             | Request::QuestionDetails { .. }
+            | Request::PendingApprovals
             | Request::PapDump { .. }
             | Request::JobList
             | Request::ReviewOpen { .. }
+            | Request::Repeats
+            | Request::ConnectorList
     )
 }
+
+const NOT_WAITING_TO_DECLINE: &str =
+    "That request isn't waiting any more, so there's nothing to decline.";
 
 fn locked_refusal() -> Response {
     Response::Refused {
@@ -382,6 +396,130 @@ impl Service {
             jobs: crate::standing::JobManager::in_memory(),
             journal: None,
             clock: None,
+            repeats: crate::repeats::Repeats::in_memory(Arc::new(crate::standing::SystemClock)),
+            connectors: None,
+            business: None,
+        }
+    }
+
+    /// Keeps the suggestions' counter in `repeats` (the one with a file).
+    pub fn with_repeats(mut self, repeats: Arc<crate::repeats::Repeats>) -> Service {
+        self.repeats = repeats;
+        self
+    }
+
+    /// True when a small app could be made now: there is a made-app store
+    /// and "This device only" is off (making an app needs the cloud).
+    pub(crate) fn apps_possible(&self) -> bool {
+        self.made_apps.is_some() && !self.chooser.is_device_only()
+    }
+
+    fn repeats_view(&self) -> Response {
+        let note = if self.apps_possible() {
+            ""
+        } else {
+            crate::repeats::DEVICE_ONLY_NOTE
+        };
+        Response::Repeats(self.repeats.view(&|id| self.jobs.name_of(id), note))
+    }
+
+    /// The answer to an offer card. Make puts the job on the offered
+    /// schedule, or asks `apps.make` for the offered app (which asks first);
+    /// the other answers are kept by the counter.
+    async fn offer_answer(&self, id: uuid::Uuid, answer: crate::ipc::OfferChoice) -> Response {
+        let open = match self.repeats.answer(id, answer) {
+            Ok(o) => o,
+            Err(message) => {
+                return Response::Refused {
+                    message: message.into(),
+                    place: None,
+                };
+            }
+        };
+        let done = |message: String| Response::Done {
+            message,
+            place: None,
+            change_id: None,
+            result: None,
+        };
+        match (answer, open.kind, open.schedule) {
+            (crate::ipc::OfferChoice::NotNow, ..) => {
+                done("OK. I won't suggest anything for that job for 4 weeks.".into())
+            }
+            (crate::ipc::OfferChoice::Never, ..) => done(
+                "OK. I won't suggest anything for that job again. You can change this in Settings."
+                    .into(),
+            ),
+            (_, crate::ipc::OfferKind::Schedule, Some(schedule)) => {
+                let words = crate::repeats::schedule_words(&schedule);
+                match self.jobs.set_schedule(open.job, schedule) {
+                    Response::Jobs(list) => {
+                        self.events.publish(Response::Jobs(list));
+                        done(format!(
+                            "\u{201c}{}\u{201d} now runs {words}. You can pause or delete it in your jobs.",
+                            open.name
+                        ))
+                    }
+                    other => other,
+                }
+            }
+            (_, crate::ipc::OfferKind::Schedule, None) => Response::Refused {
+                message: "That suggestion isn't open any more.".into(),
+                place: None,
+            },
+            (_, crate::ipc::OfferKind::App, _) => {
+                let (name, description) = crate::repeats::app_request(&open.name);
+                let call = ToolCall {
+                    tool: "apps.make".into(),
+                    args: serde_json::json!({ "name": name, "description": description }),
+                };
+                let submitted = self.executor.submit(call, false).await;
+                match &submitted {
+                    Submit::NeedsApproval { id, .. } => self.repeats.making(*id, open.job),
+                    Submit::Done { outcome, .. } => {
+                        if let Outcome::Done { result, .. } = outcome
+                            && let Some(app) = crate::repeats::made_app_id(result.as_ref())
+                        {
+                            self.repeats.link(open.job, &app);
+                        }
+                    }
+                    Submit::Refused(_) => {}
+                }
+                submit_response(submitted)
+            }
+        }
+    }
+
+    /// Answers the `Connector*` requests with `connectors`, whose tools are
+    /// already in the executor's registry. They follow this service's
+    /// "This device only" switch.
+    pub fn with_connectors(mut self, connectors: Arc<crate::connectors::Connectors>) -> Service {
+        let chooser = self.chooser.clone();
+        connectors.set_device_only(Arc::new(move || chooser.is_device_only()));
+        self.connectors = Some(connectors);
+        self
+    }
+
+    async fn connector_request(&self, req: Request) -> Response {
+        let Some(c) = &self.connectors else {
+            return Response::Error {
+                message: "Connectors aren't available here.".into(),
+            };
+        };
+        let answer = match req {
+            Request::ConnectorList => Ok(c.view(None)),
+            Request::ConnectorAdd { address, token } => c.add(&address, token).await,
+            Request::ConnectorRemove { id } => c.remove(&id).await,
+            Request::ConnectorAllowChanges { id, on } => c.allow_changes(&id, on).await,
+            Request::ConnectorRefresh { id } => c.refresh(&id).await,
+            _ => unreachable!("only connector requests come here"),
+        };
+        match answer {
+            Ok(view) => Response::Connectors(view),
+            Err(message) => Response::Refused {
+                message,
+                place: None,
+            },
         }
     }
 
@@ -564,6 +702,7 @@ impl Service {
             "phone_events",
             ACCEPT_FILE_RESULTS,
             "standing_jobs",
+            crate::ipc::FEATURE_REPEAT_OFFERS,
         ]
         .map(String::from)
         .into();
@@ -578,6 +717,9 @@ impl Service {
         }
         if self.computer.is_some() {
             f.push(crate::ipc::FEATURE_SHOW_ME.into());
+        }
+        if self.connectors.is_some() {
+            f.push(crate::ipc::FEATURE_CONNECTORS.into());
         }
         f
     }
@@ -708,6 +850,9 @@ impl Service {
             }
             Request::SuggestCommand { text } => self.suggest(&text).await,
             Request::Approve { id } => {
+                if let Some(answer) = self.business_approve(id).await {
+                    return answer;
+                }
                 let how = self
                     .executor
                     .pending_call(id)
@@ -741,6 +886,14 @@ impl Service {
                 {
                     return answer;
                 }
+                if self.business_decline(id) {
+                    return Response::Done {
+                        message: "Okay, I won't read it.".into(),
+                        place: None,
+                        change_id: None,
+                        result: None,
+                    };
+                }
                 if self.executor.decline_undo(id) {
                     return Response::Done {
                         message: "Okay, I left the files as they are.".into(),
@@ -749,7 +902,14 @@ impl Service {
                         result: None,
                     };
                 }
-                self.executor.decline(id).await;
+                // A request that isn't waiting (never was, or was already
+                // answered) can't be declined; "Okay" would be untrue, and so
+                // would "nothing was changed" after an approval.
+                if !self.executor.decline(id).await {
+                    return Response::Error {
+                        message: NOT_WAITING_TO_DECLINE.into(),
+                    };
+                }
                 Response::Done {
                     message: "Okay, I won't do that.".into(),
                     place: None,
@@ -817,7 +977,18 @@ impl Service {
                     .collect(),
             ),
             Request::SetTier { action, tier } => match self.executor.set_tier(&action, tier) {
-                Ok(toml) => self.save_settings(&toml, "Saved."),
+                Ok(toml) => {
+                    let said = if tier != crate::tier::Tier::JustDoesIt
+                        || !crate::tier::always_asks(&action)
+                    {
+                        "Saved."
+                    } else if action.ends_with('*') {
+                        "I saved it, but actions that change or remove things always ask first, so those stay on \"asks first\"."
+                    } else {
+                        "This action always asks first, so I left it on \"asks first\"."
+                    };
+                    self.save_settings(&toml, said)
+                }
                 Err(e) => Response::Refused {
                     message: e.to_string(),
                     place: None,
@@ -875,6 +1046,7 @@ impl Service {
                     .collect(),
             ),
             Request::OnBehalf { .. } => unreachable!("unwrapped above"),
+            Request::PendingApprovals => Response::Pending(self.executor.pending_questions()),
             Request::Pending => Response::Pending(
                 self.computer
                     .as_ref()
@@ -929,6 +1101,21 @@ impl Service {
             } => self.review_undo(run, line, confirm, choice).await,
             Request::ReviewAccept { run } => self.review_accept(run).await,
             Request::StopAll => self.stop_all(),
+            Request::OfferAnswer { id, answer } => self.offer_answer(id, answer).await,
+            Request::Repeats => self.repeats_view(),
+            Request::RepeatsSet { on } => {
+                self.repeats.set_on(on);
+                self.repeats_view()
+            }
+            Request::RepeatsClear => {
+                self.repeats.clear();
+                self.repeats_view()
+            }
+            req @ (Request::ConnectorList
+            | Request::ConnectorAdd { .. }
+            | Request::ConnectorRemove { .. }
+            | Request::ConnectorAllowChanges { .. }
+            | Request::ConnectorRefresh { .. }) => self.connector_request(req).await,
         }
     }
 
@@ -1477,14 +1664,16 @@ impl Service {
         let Ok(find_args) = crate::tools::files::FindArgs::from_json(&args) else {
             return text;
         };
-        let Ok(hits) =
-            tokio::task::spawn_blocking(move || crate::tools::files::find(&home, &find_args)).await
+        let Ok(result) =
+            tokio::task::spawn_blocking(move || crate::tools::files::search(&home, &find_args))
+                .await
         else {
             return text;
         };
-        let files: Vec<FileHit> = hits;
+        let message = format!("{prefix}{}", crate::tools::files::result_message(&result));
+        let files: Vec<FileHit> = result.hits;
         Response::FileResults {
-            message: format!("{prefix}{}", crate::tools::files::hits_message(&files)),
+            message,
             files,
             place: Some(at),
         }
@@ -1513,6 +1702,11 @@ impl Service {
     ) -> Response {
         let in_scope = |tool: &str| scope.is_none_or(|s| s.iter().any(|p| tool.starts_with(p)));
         progress(Response::Working { place: None });
+        if scope.is_none()
+            && let Some(answer) = self.business_ask(text).await
+        {
+            return answer;
+        }
         let route = self.route_for(text, false);
         if let Route::Direct(call) = route {
             if !in_scope(&call.tool) {

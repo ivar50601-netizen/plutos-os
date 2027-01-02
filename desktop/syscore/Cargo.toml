@@ -21,3 +21,5 @@ ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }
 
 [dev-dependencies]
 tempfile = "~3.27"
+# Only to check that the date order matches Sheets' (tests/formats.rs).
+pikko-calc = { path = "../../core/pikko-calc" }

@@ -448,3 +448,36 @@ pub fn same_workbook(a: &Workbook, b: &Workbook) -> bool {
         norm(x) == norm(y)
     })
 }
+
+/// Is the file as saved (`got`, read back) the workbook `new` that was meant? Like
+/// [`same_workbook`], except that a typed number may come back as the number it is worth (5% as
+/// 0.05) and a typed apostrophe may be gone (the file holds the text without it).
+pub(crate) fn same_after_save(got: &Workbook, new: &Workbook) -> bool {
+    if got.sheets.len() != new.sheets.len() {
+        return false;
+    }
+    got.sheets.iter().zip(&new.sheets).all(|(g, n)| {
+        let trim = |w: &[u16]| {
+            let mut w = w.to_vec();
+            while w.last() == Some(&0) {
+                w.pop();
+            }
+            w
+        };
+        if g.name != n.name || trim(&g.col_widths) != trim(&n.col_widths) {
+            return false;
+        }
+        let (gc, nc) = (cells_of(g), cells_of(n));
+        gc.len() == nc.len()
+            && gc.iter().all(|(k, a)| {
+                nc.get(k).is_some_and(|b| {
+                    a.fmt == b.fmt
+                        && a.bold == b.bold
+                        && (a.input == b.input
+                            || b.input.strip_prefix('\'') == Some(a.input.as_str())
+                            || crate::xlsx::typed_number(&b.input)
+                                .is_some_and(|x| a.input.parse::<f64>().is_ok_and(|y| x == y)))
+                })
+            })
+    })
+}

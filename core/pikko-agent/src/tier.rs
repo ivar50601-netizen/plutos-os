@@ -12,6 +12,22 @@ pub enum PolicyError {
     UserOnly(String),
     #[error("I couldn't read the permissions file: {0}")]
     Parse(String),
+    #[error("{}", unknown_words(.name, .suggestion.as_deref()))]
+    Unknown {
+        name: String,
+        suggestion: Option<String>,
+    },
+}
+
+fn unknown_words(name: &str, suggestion: Option<&str>) -> String {
+    match suggestion {
+        Some(s) => format!(
+            "I don't know an action called \"{name}\", so I didn't save it. Did you mean \"{s}\"?"
+        ),
+        None => format!(
+            "I don't know an action called \"{name}\", so I didn't save it. \"pikko tiers\" lists the names I know."
+        ),
+    }
 }
 
 /// Built-in defaults. Matching is by exact name, then the longest `prefix.*`.
@@ -50,6 +66,7 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("storage.delete", Tier::AsksFirst),
     ("storage.purge", Tier::AsksFirst),
     ("apps.install", Tier::AsksFirst),
+    ("apps.update", Tier::AsksFirst),
     ("apps.remove", Tier::AsksFirst),
     ("apps.uninstall", Tier::AsksFirst),
     ("apps.make", Tier::AsksFirst),
@@ -60,6 +77,10 @@ const DEFAULTS: &[(&str, Tier)] = &[
     ("screen.send", Tier::AsksFirst),
     ("screen.delete", Tier::AsksFirst),
     ("screen.spend", Tier::AsksFirst),
+    // Connectors (SPEC-0033): every call to another service asks, whatever
+    // the server says about its tools. `connector.<id>.read`, `.change`,
+    // `.send`, `.delete`; paying is `payment.connector.<id>` (User only).
+    ("connector.*", Tier::AsksFirst),
 ];
 
 /// The stricter of two tiers: `UserOnly`, then `Off`, then `AsksFirst`, then `JustDoesIt`.
@@ -91,12 +112,143 @@ fn matches(pattern: &str, action: &str) -> bool {
     }
 }
 
+/// The most specific of `entries` that covers `action`, with its specificity.
+fn most_specific<'a>(
+    entries: impl Iterator<Item = (&'a str, Tier)>,
+    action: &str,
+) -> Option<(usize, Tier)> {
+    entries
+        .filter(|(p, _)| matches(p, action))
+        .max_by_key(|(p, _)| specificity(p))
+        .map(|(p, t)| (specificity(p), t))
+}
+
 fn default_tier(action: &str) -> Option<Tier> {
     DEFAULTS
         .iter()
         .filter(|(p, _)| matches(p, action))
         .max_by_key(|(p, _)| specificity(p))
         .map(|(_, t)| *t)
+}
+
+/// Edit distance, counting a swap of two neighbouring letters as one slip.
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// How far a typed name may be from a known one and still count as a slip.
+fn close_enough(name: &str, dist: usize) -> bool {
+    dist <= 2 || (dist == 3 && name.chars().count() >= 12)
+}
+
+/// The names `Policy::set` accepts: every built-in entry, every action
+/// `extra` lists (the registered tools), a `family.*` wildcard when some known
+/// name is in that family, and any name a built-in wildcard covers, unless it
+/// is a near miss of a known exact name.
+fn check_name(action: &str, extra: &[&str]) -> Result<(), PolicyError> {
+    let known: Vec<&str> = DEFAULTS
+        .iter()
+        .map(|(p, _)| *p)
+        .chain(extra.iter().copied())
+        .collect();
+    let exact = |n: &str| known.contains(&n);
+    let family_known = |prefix: &str| {
+        !prefix.is_empty()
+            && !prefix.contains('*')
+            && known
+                .iter()
+                .any(|k| k.starts_with(prefix) && k[prefix.len()..].starts_with('.'))
+    };
+    let valid = |n: &str| -> bool {
+        if n.is_empty() || n.chars().any(char::is_whitespace) {
+            return false;
+        }
+        if exact(n) {
+            return true;
+        }
+        match n.strip_suffix(".*") {
+            Some(prefix) => family_known(prefix),
+            None => {
+                !n.contains('*')
+                    && n.split('.').all(|part| !part.is_empty())
+                    && DEFAULTS
+                        .iter()
+                        .any(|(p, _)| p.ends_with(".*") && matches(p, n))
+            }
+        }
+    };
+    // The closest known name, for "did you mean".
+    let suggest = || -> Option<String> {
+        // No action name is this long, and comparing costs time.
+        if action.chars().count() > 64 {
+            return None;
+        }
+        let mut candidates: Vec<String> = known.iter().map(|k| k.to_string()).collect();
+        // A slip in the family part: try each known family with the rest kept.
+        if let Some((family, rest)) = action.split_once('.') {
+            let mut families: Vec<&str> = known
+                .iter()
+                .filter_map(|k| k.split_once('.').map(|(f, _)| f))
+                .collect();
+            families.sort_unstable();
+            families.dedup();
+            for f in families {
+                if f != family {
+                    candidates.push(format!("{f}.{rest}"));
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|c| c != action && valid(c))
+            .map(|c| (distance(action, &c), c))
+            .filter(|(d, _)| close_enough(action, *d))
+            .min()
+            .map(|(_, c)| c)
+    };
+    let refuse = || PolicyError::Unknown {
+        name: action.to_string(),
+        suggestion: suggest(),
+    };
+    if exact(action) {
+        return Ok(());
+    }
+    if !valid(action) {
+        return Err(refuse());
+    }
+    // Covered by a family wildcard, but one slip away from a real action:
+    // almost certainly a typo for it.
+    if !action.ends_with(".*") && action.chars().count() <= 64 {
+        let near = known
+            .iter()
+            .filter(|k| !k.ends_with(".*"))
+            .any(|k| distance(action, k) <= 2);
+        if near {
+            return Err(refuse());
+        }
+    }
+    Ok(())
 }
 
 /// Actions that change or remove things must never run without asking.
@@ -106,10 +258,34 @@ fn must_ask(action: &str) -> bool {
         .iter()
         .any(|p| action.starts_with(p))
         && action != "apps.revert")
-        || action == "network.disconnect"
-        || action == "files.delete"
-        // Sending, deleting and spending on screen can't be taken back.
-        || matches!(action, "screen.send" | "screen.delete" | "screen.spend")
+        || ALWAYS_ASK.contains(&action)
+        // What reaches another service can't be taken back here.
+        || action.starts_with("connector.")
+}
+
+/// Single actions held to "asks first" (the families above are held whole).
+/// A file that runs by itself at sign-in, and sending, deleting and spending
+/// on screen, can't be taken back.
+const ALWAYS_ASK: [&str; 6] = [
+    "network.disconnect",
+    "files.delete",
+    crate::tools::files_write::SIGN_IN_ACTION,
+    "screen.send",
+    "screen.delete",
+    "screen.spend",
+];
+
+/// True for an action (or a `family.*` name) that is held to "asks first"
+/// whatever is chosen, so a request to let it "just do it" can be answered
+/// honestly.
+pub fn always_asks(action: &str) -> bool {
+    if must_ask(action) {
+        return true;
+    }
+    // `screen.*` covers screen.send, which is held, whatever else it covers.
+    action
+        .strip_suffix('*')
+        .is_some_and(|family| ALWAYS_ASK.iter().any(|a| a.starts_with(family)))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -141,21 +317,20 @@ impl Policy {
         if default_tier(action) == Some(Tier::UserOnly) {
             return Tier::UserOnly;
         }
-        // The most specific entry wins; at equal specificity the user's choice wins.
-        let from_defaults = DEFAULTS
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 0u8), *t));
-        let from_user = self
-            .overrides
-            .iter()
-            .filter(|(p, _)| matches(p, action))
-            .map(|(p, t)| ((specificity(p), 1u8), *t));
-        let tier = from_defaults
-            .chain(from_user)
-            .max_by_key(|(rank, _)| *rank)
-            .map(|(_, t)| t)
-            .unwrap_or(Tier::AsksFirst);
+        let built_in = most_specific(DEFAULTS.iter().map(|(p, t)| (*p, *t)), action);
+        let chosen = most_specific(self.overrides.iter().map(|(p, t)| (p.as_str(), *t)), action);
+        let tier = match (built_in, chosen) {
+            (None, None) => Tier::AsksFirst,
+            (Some((_, b)), None) => b,
+            (None, Some((_, u))) => u,
+            // The user's choice wins over a built-in entry that is no more
+            // specific than it.
+            (Some((bs, _)), Some((us, u))) if us >= bs => u,
+            // A choice for a whole family covers every action in it: it may
+            // hold a more specific built-in entry back (turn it off, or make it
+            // ask), never let it do more.
+            (Some((_, b)), Some((_, u))) => stricter(b, u),
+        };
         if tier == Tier::JustDoesIt && (self.safe_mode || must_ask(action)) {
             Tier::AsksFirst
         } else {
@@ -163,7 +338,33 @@ impl Policy {
         }
     }
 
+    /// Sets one action's tier. A name that isn't a built-in action, a
+    /// wildcard over known actions, or already in the user's settings is
+    /// refused, with the closest known name when there is one.
     pub fn set(&mut self, action: &str, tier: Tier) -> Result<(), PolicyError> {
+        self.set_known(action, tier, &[])
+    }
+
+    /// Like [`set`](Self::set), also knowing the `actions` of the registered tools.
+    pub fn set_known(
+        &mut self,
+        action: &str,
+        tier: Tier,
+        actions: &[&str],
+    ) -> Result<(), PolicyError> {
+        if tier == Tier::UserOnly || default_tier(action) == Some(Tier::UserOnly) {
+            return Err(PolicyError::UserOnly(action.to_string()));
+        }
+        // A name already saved stays changeable, even one from an older file.
+        if !self.overrides.contains_key(action) {
+            check_name(action, actions)?;
+        }
+        self.insert(action, tier)
+    }
+
+    /// Stores a tier without checking the name: settings files saved before
+    /// names were checked must keep loading.
+    fn insert(&mut self, action: &str, tier: Tier) -> Result<(), PolicyError> {
         if tier == Tier::UserOnly || default_tier(action) == Some(Tier::UserOnly) {
             return Err(PolicyError::UserOnly(action.to_string()));
         }
@@ -206,7 +407,7 @@ impl Policy {
             });
             match tier {
                 Some(t) => {
-                    if policy.set(action, t).is_err() {
+                    if policy.insert(action, t).is_err() {
                         eprintln!("Skipping the permission for {action}: it can't be changed.");
                     }
                 }

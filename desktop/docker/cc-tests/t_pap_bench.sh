@@ -4,6 +4,8 @@
 #   cloud_never_runs_here
 #   rig_cloud_only_when_asked (the real model in the rig: refusals, and a
 #     dry run that hands agentd a pretend key and starts no session)
+#   local_model_only_when_named (--model local: refusals, and the pinned
+#     model list)
 #   report_self_test
 #   scripted_bench_prints_every_stage1_row
 #   both_paths_logged_every_task
@@ -78,6 +80,45 @@ if printf '%s' "$said" | grep -qF -f "$KEY"; then
 fi
 rig_assert_eq "$([ -s "$TMP/dry/runs.jsonl" ] && echo some || echo none)" none "no session started"
 echo "ok: rig_cloud_only_when_asked"
+
+# ---- local_model_only_when_named
+# --model local (issue 99): a small model on this computer, asked for by name.
+# Each refusal exits 2, says why, and writes nothing.
+says() { # WHY WANT OUT ARGS...
+  local why="$1" want="$2" out="$3" rc=0 said
+  shift 3
+  said="$("$@" --out "$out" 2>&1)" || rc=$?
+  rig_assert_eq "$rc" 2 "$why ($said)"
+  case "$said" in *"$want"*) ;; *) rig_assert_eq "$said" "$want" "$why: it says why" ;; esac
+  rig_assert_eq "$([ -e "$out" ] && echo made || echo none)" none "$why: nothing was written"
+}
+says "--local-model goes with --model local" "go with --model local" "$TMP/rl1" \
+  "$BENCH/run_bench.sh" --local-model qwen3-4b-q4_k_m
+says "no --local-model, no run" "needs --local-model" "$TMP/rl2" "$BENCH/run_bench.sh" --model local
+says "only a pinned model" "no on-device model called nope" "$TMP/rl3" \
+  "$BENCH/run_bench.sh" --model local --local-model nope
+says "the device reads no pictures" "PAP path only" "$TMP/rl4" \
+  "$BENCH/run_bench.sh" --model local --local-model qwen3-4b-q4_k_m --paths screenshot,pap
+says "a model not fetched" "fetch it first with" "$TMP/rl5" \
+  "$BENCH/run_bench.sh" --model local --local-model qwen3-4b-q4_k_m --local-dir "$TMP/no-models"
+# Every pinned model: one file at a fixed commit of its repository, with its
+# sum, size and an Apache-2.0 licence.
+python3 -I - "$BENCH/models/models.json" <<'PY'
+import json, re, sys
+models = json.load(open(sys.argv[1]))["models"]
+assert len(models) >= 3, len(models)
+ids = [m["id"] for m in models]
+assert len(set(ids)) == len(ids), ids
+for m in models:
+    assert re.fullmatch(r"[a-z0-9._-]{1,64}", m["id"]), m["id"]
+    assert re.fullmatch(r"[0-9a-f]{64}", m["sha256"]), m["id"]
+    assert re.fullmatch(r"[0-9a-f]{40}", m["commit"]), m["id"]
+    assert m["url"] == f"https://huggingface.co/{m['repo']}/resolve/{m['commit']}/{m['file']}", m["id"]
+    assert m["bytes"] > 100_000_000, m["id"]
+    assert m["licence"] == "Apache-2.0", m["id"]
+    assert m["quant"] and m["params"], m["id"]
+PY
+echo "ok: local_model_only_when_named"
 
 # ---- report_self_test
 python3 "$BENCH/report.py" --self-test

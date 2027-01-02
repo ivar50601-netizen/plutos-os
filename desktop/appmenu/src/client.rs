@@ -14,6 +14,7 @@ type Callback = Box<dyn Fn(String) + Send + Sync>;
 #[derive(Default)]
 struct Shared {
     on_activate: Mutex<Option<Callback>>,
+    on_refused: Mutex<Option<Callback>>,
     /// What was published last, sent again when the shell restarts.
     groups: Mutex<Option<Vec<MenuGroup>>>,
     closed: Mutex<bool>,
@@ -28,6 +29,36 @@ impl Shared {
                 .flat_map(|g| &g.items)
                 .any(|i| i.id == id && i.enabled && !i.separator)
         })
+    }
+
+    /// What came of a `Publish`. No shell on the bus, or one that left before
+    /// it answered, is not a refusal: it gets the menu when it comes. Any
+    /// other error is told, with the shell's words.
+    fn published(&self, app_id: &str, result: zbus::Result<()>) {
+        use zbus::DBusError;
+        // zbus 6 reports the bus's own errors as `Error::FDO`, and the
+        // shell's refusal as a `MethodError`.
+        let gone = |name: &str| {
+            matches!(
+                name,
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                    | "org.freedesktop.DBus.Error.NoReply"
+            )
+        };
+        let why = match result {
+            Ok(()) => return,
+            Err(zbus::Error::FDO(e)) if gone(e.name().as_str()) => return,
+            Err(zbus::Error::MethodError(name, _, _)) if gone(name.as_str()) => return,
+            Err(zbus::Error::MethodError(name, text, _)) => {
+                text.unwrap_or_else(|| name.to_string())
+            }
+            Err(e) => e.to_string(),
+        };
+        match lock(&self.on_refused).as_ref() {
+            Some(cb) => cb(why),
+            None => eprintln!("pikko-appmenu: {app_id}: the shell didn't take the menu: {why}"),
+        }
     }
 }
 
@@ -153,6 +184,12 @@ impl AppMenuClient {
         *lock(&self.shared.on_activate) = Some(Box::new(cb));
     }
 
+    /// `cb` gets the shell's words each time it refuses the menu (from
+    /// another thread). Without one, the refusal goes to stderr.
+    pub fn on_refused(&self, cb: impl Fn(String) + Send + Sync + 'static) {
+        *lock(&self.shared.on_refused) = Some(Box::new(cb));
+    }
+
     /// Publishes the menu. Checked here first; the shell checks again. The
     /// call itself is made off the caller's thread, and a shell that isn't
     /// there yet gets the menu when it appears.
@@ -172,9 +209,11 @@ impl AppMenuClient {
         };
         let conn = self.conn.clone();
         let app_id = self.app_id.clone();
+        let shared = self.shared.clone();
         std::thread::spawn(move || {
             // No shell yet (or it is restarting): `watch_shell` sends it again.
-            let _ = zbus::block_on(call(&conn, "Publish", &[app_id.as_str(), json.as_str()]));
+            let result = zbus::block_on(call(&conn, "Publish", &[app_id.as_str(), json.as_str()]));
+            shared.published(&app_id, result);
         });
     }
 
@@ -205,7 +244,9 @@ impl AppMenuClient {
                             continue;
                         };
                         if let Ok(json) = serde_json::to_string(&groups) {
-                            let _ = call(&conn, "Publish", &[app_id.as_str(), json.as_str()]).await;
+                            let result =
+                                call(&conn, "Publish", &[app_id.as_str(), json.as_str()]).await;
+                            shared.published(&app_id, result);
                         }
                     }
                 });

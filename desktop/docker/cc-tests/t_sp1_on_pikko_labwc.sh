@@ -37,7 +37,7 @@ if [ "${#slice[@]}" -gt 0 ] && ! printf '%s\n' "${slice[@]}" | grep -qx memory; 
   echo "t_memory and the compositor check run in another shard"
   exit 0
 fi
-rig_assert_eq "$(grep -c '^PASS memory$' "$OUT/suite.out")" 1 "t_memory ran and passed (not skipped)"
+rig_assert_eq "$(grep -Ec '^PASS memory \([0-9]+ s\)$' "$OUT/suite.out")" 1 "t_memory ran and passed (not skipped)"
 
 # Keep what CI uploads.
 mkdir -p "${RIG_OUT:-/tmp/rig-out}"

@@ -1,8 +1,10 @@
 //! rig-pointer STEP…: a person's hand on the mouse, through the compositor's
 //! virtual pointer (zwlr_virtual_pointer_v1). One run is one pointer, so a
 //! button can stay down while it moves. For session tests only; never
-//! packaged. The screen is 1440×900, as the rig's. The steps:
+//! packaged. The layout is 1440×900, as the rig's one screen, unless a
+//! `layout` step says otherwise. The steps:
 //!
+//!   layout W H    the layout is W×H (several screens), from here on
 //!   to X Y        go there
 //!   glide X Y     go there as a hand does, over a fifth of a second
 //!   down | up     press or let go of the left button
@@ -62,6 +64,8 @@ struct Hand {
     queue: EventQueue<State>,
     state: State,
     at: (u32, u32),
+    /// The layout's size, for absolute moves.
+    layout: (u32, u32),
     /// Every event has a later time (ms) than the one before.
     time: u32,
 }
@@ -83,6 +87,7 @@ impl Hand {
             queue,
             state,
             at: (0, 0),
+            layout: SCREEN,
             time: 0,
         })
     }
@@ -102,7 +107,7 @@ impl Hand {
 
     fn to(&mut self, x: u32, y: u32, pause: Duration) -> Result<(), Failed> {
         self.pointer
-            .motion_absolute(self.time, x, y, SCREEN.0, SCREEN.1);
+            .motion_absolute(self.time, x, y, self.layout.0, self.layout.1);
         self.at = (x, y);
         self.done(pause)
     }
@@ -146,6 +151,7 @@ fn main() -> Result<(), Failed> {
             Ok(word.parse()?)
         };
         match step.as_str() {
+            "layout" => hand.layout = (number()?, number()?),
             "to" => hand.to(number()?, number()?, PAUSE)?,
             "glide" => hand.glide(number()?, number()?)?,
             "down" => hand.button(LEFT, true)?,

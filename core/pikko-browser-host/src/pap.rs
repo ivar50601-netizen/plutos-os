@@ -302,6 +302,11 @@ fn wait_for(watch: &mut Watch, browser: &mut Fd, socket: &Path) -> io::Result<Wa
         // The watch first, then the look: nothing made in between is missed.
         watch.watch(&nearest_dir(socket))?;
         if is_socket(socket) {
+            // What the watch saw until now (the socket being made, its
+            // folder's mode set) is in this look: left queued, it would cut
+            // short the wait after a connection that comes to nothing, and
+            // the host would knock again at once.
+            watch.drain();
             return Ok(Waited::Ready);
         }
         let ready = wait_readable(&[watch.fd.as_raw_fd(), browser.raw()], -1)?;
@@ -509,5 +514,70 @@ pub fn serve(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+
+    /// A pipe standing in for the browser's: open, silent.
+    fn quiet_pipe() -> [RawFd; 2] {
+        let mut fds = [0; 2];
+        // SAFETY: a two-fd buffer.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        fds
+    }
+
+    /// A change the host saw before it looked at the socket (here, the
+    /// socket being made) is in what it saw: it must not cut short the wait
+    /// after the connection that followed came to nothing. A change during
+    /// the wait (a helper starting again) still does.
+    #[test]
+    fn only_a_change_during_the_wait_cuts_it_short() {
+        let dir = std::env::temp_dir().join(format!("pap-host-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("browser.sock");
+        let fds = quiet_pipe();
+        let mut browser = Fd::new(fds[0]);
+        let mut watch = Watch::new().unwrap();
+        watch.watch(&dir).unwrap();
+        // Made after the watch and before the look: its event is queued.
+        let _listener = UnixListener::bind(&socket).unwrap();
+        assert_eq!(
+            wait_for(&mut watch, &mut browser, &socket).unwrap(),
+            Waited::Ready
+        );
+        let began = Instant::now();
+        let d = Duration::from_millis(500);
+        assert_eq!(pause(&mut watch, &mut browser, &socket, d).unwrap(), None);
+        assert!(began.elapsed() >= d, "cut short: {:?}", began.elapsed());
+
+        let other = dir.join("other");
+        let maker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            std::fs::write(other, b"").unwrap();
+        });
+        let began = Instant::now();
+        let long = Duration::from_secs(5);
+        assert_eq!(
+            pause(&mut watch, &mut browser, &socket, long).unwrap(),
+            None
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        maker.join().unwrap();
+
+        // SAFETY: the pipe's own fds, closed once (Fd never closes).
+        unsafe {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

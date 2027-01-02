@@ -772,6 +772,51 @@ void   plutos__pap__v1__invoke__free_unpacked
   assert(message->base.descriptor == &plutos__pap__v1__invoke__descriptor);
   protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
 }
+void   plutos__pap__v1__invoke_expect__init
+                     (Plutos__Pap__V1__InvokeExpect         *message)
+{
+  static const Plutos__Pap__V1__InvokeExpect init_value = PLUTOS__PAP__V1__INVOKE_EXPECT__INIT;
+  *message = init_value;
+}
+size_t plutos__pap__v1__invoke_expect__get_packed_size
+                     (const Plutos__Pap__V1__InvokeExpect *message)
+{
+  assert(message->base.descriptor == &plutos__pap__v1__invoke_expect__descriptor);
+  return protobuf_c_message_get_packed_size ((const ProtobufCMessage*)(message));
+}
+size_t plutos__pap__v1__invoke_expect__pack
+                     (const Plutos__Pap__V1__InvokeExpect *message,
+                      uint8_t       *out)
+{
+  assert(message->base.descriptor == &plutos__pap__v1__invoke_expect__descriptor);
+  return protobuf_c_message_pack ((const ProtobufCMessage*)message, out);
+}
+size_t plutos__pap__v1__invoke_expect__pack_to_buffer
+                     (const Plutos__Pap__V1__InvokeExpect *message,
+                      ProtobufCBuffer *buffer)
+{
+  assert(message->base.descriptor == &plutos__pap__v1__invoke_expect__descriptor);
+  return protobuf_c_message_pack_to_buffer ((const ProtobufCMessage*)message, buffer);
+}
+Plutos__Pap__V1__InvokeExpect *
+       plutos__pap__v1__invoke_expect__unpack
+                     (ProtobufCAllocator  *allocator,
+                      size_t               len,
+                      const uint8_t       *data)
+{
+  return (Plutos__Pap__V1__InvokeExpect *)
+     protobuf_c_message_unpack (&plutos__pap__v1__invoke_expect__descriptor,
+                                allocator, len, data);
+}
+void   plutos__pap__v1__invoke_expect__free_unpacked
+                     (Plutos__Pap__V1__InvokeExpect *message,
+                      ProtobufCAllocator *allocator)
+{
+  if(!message)
+    return;
+  assert(message->base.descriptor == &plutos__pap__v1__invoke_expect__descriptor);
+  protobuf_c_message_free_unpacked ((ProtobufCMessage*)message, allocator);
+}
 void   plutos__pap__v1__param_value__init
                      (Plutos__Pap__V1__ParamValue         *message)
 {
@@ -2068,7 +2113,7 @@ const ProtobufCMessageDescriptor plutos__pap__v1__param_spec__descriptor =
   (ProtobufCMessageInit) plutos__pap__v1__param_spec__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
-static const ProtobufCFieldDescriptor plutos__pap__v1__invoke__field_descriptors[6] =
+static const ProtobufCFieldDescriptor plutos__pap__v1__invoke__field_descriptors[8] =
 {
   {
     "request_id",
@@ -2142,11 +2187,37 @@ static const ProtobufCFieldDescriptor plutos__pap__v1__invoke__field_descriptors
     0,             /* flags */
     0,NULL,NULL    /* reserved1,reserved2, etc */
   },
+  {
+    "approved_risk",
+    8,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_ENUM,
+    offsetof(Plutos__Pap__V1__Invoke, has_approved_risk),
+    offsetof(Plutos__Pap__V1__Invoke, approved_risk),
+    &plutos__pap__v1__risk__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "expect",
+    9,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_MESSAGE,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__Invoke, expect),
+    &plutos__pap__v1__invoke_expect__descriptor,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
 };
 static const unsigned plutos__pap__v1__invoke__field_indices_by_name[] = {
   2,   /* field[2] = action */
+  6,   /* field[6] = approved_risk */
   4,   /* field[4] = change_id */
   5,   /* field[5] = deadline_unix_ms */
+  7,   /* field[7] = expect */
   1,   /* field[1] = node */
   3,   /* field[3] = params */
   0,   /* field[0] = request_id */
@@ -2155,7 +2226,7 @@ static const ProtobufCIntRange plutos__pap__v1__invoke__number_ranges[2 + 1] =
 {
   { 1, 0 },
   { 7, 5 },
-  { 0, 6 }
+  { 0, 8 }
 };
 const ProtobufCMessageDescriptor plutos__pap__v1__invoke__descriptor =
 {
@@ -2165,11 +2236,101 @@ const ProtobufCMessageDescriptor plutos__pap__v1__invoke__descriptor =
   "Plutos__Pap__V1__Invoke",
   "plutos.pap.v1",
   sizeof(Plutos__Pap__V1__Invoke),
-  6,
+  8,
   plutos__pap__v1__invoke__field_descriptors,
   plutos__pap__v1__invoke__field_indices_by_name,
   2,  plutos__pap__v1__invoke__number_ranges,
   (ProtobufCMessageInit) plutos__pap__v1__invoke__init,
+  NULL,NULL,NULL    /* reserved[123] */
+};
+static const ProtobufCFieldDescriptor plutos__pap__v1__invoke_expect__field_descriptors[5] =
+{
+  {
+    "name",
+    1,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__InvokeExpect, name),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "shown",
+    2,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__InvokeExpect, shown),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "address",
+    3,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__InvokeExpect, address),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "method",
+    4,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__InvokeExpect, method),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+  {
+    "target",
+    5,
+    PROTOBUF_C_LABEL_OPTIONAL,
+    PROTOBUF_C_TYPE_STRING,
+    0,   /* quantifier_offset */
+    offsetof(Plutos__Pap__V1__InvokeExpect, target),
+    NULL,
+    NULL,
+    0,             /* flags */
+    0,NULL,NULL    /* reserved1,reserved2, etc */
+  },
+};
+static const unsigned plutos__pap__v1__invoke_expect__field_indices_by_name[] = {
+  2,   /* field[2] = address */
+  3,   /* field[3] = method */
+  0,   /* field[0] = name */
+  1,   /* field[1] = shown */
+  4,   /* field[4] = target */
+};
+static const ProtobufCIntRange plutos__pap__v1__invoke_expect__number_ranges[1 + 1] =
+{
+  { 1, 0 },
+  { 0, 5 }
+};
+const ProtobufCMessageDescriptor plutos__pap__v1__invoke_expect__descriptor =
+{
+  PROTOBUF_C__MESSAGE_DESCRIPTOR_MAGIC,
+  "plutos.pap.v1.InvokeExpect",
+  "InvokeExpect",
+  "Plutos__Pap__V1__InvokeExpect",
+  "plutos.pap.v1",
+  sizeof(Plutos__Pap__V1__InvokeExpect),
+  5,
+  plutos__pap__v1__invoke_expect__field_descriptors,
+  plutos__pap__v1__invoke_expect__field_indices_by_name,
+  1,  plutos__pap__v1__invoke_expect__number_ranges,
+  (ProtobufCMessageInit) plutos__pap__v1__invoke_expect__init,
   NULL,NULL,NULL    /* reserved[123] */
 };
 static const ProtobufCFieldDescriptor plutos__pap__v1__param_value__field_descriptors[5] =

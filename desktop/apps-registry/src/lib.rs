@@ -7,8 +7,13 @@ use plutos_app::registry::Entry;
 /// Every framework app.
 #[rustfmt::skip]
 pub static APPS: &[Entry] = &[
-    Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())) },
-    Entry { id: "org.pikkoos.Weather", name: "Weather", command: "weather", aliases: &[], width: 840, height: 704, targets: false, owns: &["weather"], pap: true, make: Some(|| plutos_app::erase(pikko_weather::new())) },
+    Entry { id: "org.pikkoos.Clock", name: "Clock", command: "clock", aliases: &[], width: 560, height: 704, targets: false, owns: &["clock"], pap: true, make: Some(|| plutos_app::erase(pikko_clock::new())), flags: &["--alarm <id>"], launch: Some(pikko_clock::parse_launch), top_icon: Some(include_bytes!("../../apps/clock/icon.svg") as &[u8]) },
+    Entry { id: "org.pikkoos.Mail", name: "Mail", command: "mail", aliases: &[], width: 960, height: 640, targets: false, owns: &["mail"], pap: true, make: Some(|| plutos_app::erase(pikko_mail::new())), flags: &[], launch: None, top_icon: None },
+    Entry { id: "org.pikkoos.Messages", name: "Messages", command: "messages", aliases: &[], width: 900, height: 620, targets: false, owns: &["messages"], pap: true, make: Some(|| plutos_app::erase(pikko_messages::new())), flags: &[], launch: None, top_icon: None },
+    Entry { id: "org.pikkoos.Monitor", name: "System monitor", command: "monitor", aliases: &[], width: 720, height: 600, targets: false, owns: &["monitor"], pap: true, make: Some(|| plutos_app::erase(pikko_monitor::new())), flags: &[], launch: None, top_icon: None },
+    Entry { id: "org.pikkoos.Podcasts", name: "Podcasts", command: "podcasts", aliases: &[], width: 960, height: 680, targets: false, owns: &["podcasts"], pap: true, make: Some(|| plutos_app::erase(pikko_podcasts::new())), flags: &[], launch: None, top_icon: None },
+    Entry { id: "org.pikkoos.Recorder", name: "Voice recorder", command: "recorder", aliases: &[], width: 480, height: 640, targets: false, owns: &["recorder"], pap: true, make: Some(|| plutos_app::erase(pikko_recorder::new())), flags: &[], launch: None, top_icon: None },
+    Entry { id: "org.pikkoos.Weather", name: "Weather", command: "weather", aliases: &[], width: 840, height: 704, targets: false, owns: &["weather"], pap: true, make: Some(|| plutos_app::erase(pikko_weather::new())), flags: &[], launch: None, top_icon: None },
 ];
 
 /// The app that runs as `pikko-app <command>`, by its command or an alias.

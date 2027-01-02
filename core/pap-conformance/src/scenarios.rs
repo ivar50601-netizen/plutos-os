@@ -384,6 +384,8 @@ fn call(
         params,
         change_id: String::new(),
         deadline_unix_ms: deadline,
+        approved_risk: None,
+        expect: None,
     });
     let answered = wait(d, ANSWER_WITHIN, |s| s.results.contains_key(&request_id));
     let refused = d.take_refusals();
@@ -953,6 +955,8 @@ fn overflow(d: &mut dyn Driver) -> Verdict {
         ],
         change_id: String::new(),
         deadline_unix_ms: deadline,
+        approved_risk: None,
+        expect: None,
     });
     let mut full = false;
     for _ in 0..FLOOD_FILLS_WITHIN / 20 {
@@ -1000,4 +1004,385 @@ fn overflow(d: &mut dyn Driver) -> Verdict {
         ));
     }
     Ok(())
+}
+
+/// The scenarios against a provider that lives in memory, so a change to
+/// them can be checked without a compositor (`tests::Fake` plays a small
+/// well-behaved target; each test that breaks a rule says which).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pap_schema::{Body, StringTable, encode_frame, encode_parts, states};
+    use pap_tree::{Action, Mirror, NodeValue, Risk, States, UndoKind, diff};
+
+    const WINDOW: u64 = 1;
+    const COUNTER: u64 = 2;
+    const COUNT: u64 = 3;
+    const SECRET_FIELD: u64 = 4;
+    const TEXT_FIELD: u64 = 5;
+    const RENAME_VERB: u32 = FIRST_APP_VERB;
+    const TYPE_VERB: u32 = FIRST_APP_VERB + 1;
+
+    /// What the fake provider gets wrong, one rule at a time.
+    #[derive(Default, Clone, Copy)]
+    struct Broken {
+        /// A press answers done with `result_seq` 0.
+        no_result_seq: bool,
+        /// A verb it never described is done, not refused.
+        runs_unknown_verbs: bool,
+        /// The password field is a plain text field.
+        secret_not_secure: bool,
+        /// Typing sends the field's whole new value, not a text delta.
+        typing_resends_value: bool,
+    }
+
+    /// A counter, a label, a text field, a secure field and two app verbs,
+    /// answering like a provider that follows the rules.
+    struct Fake {
+        broken: Broken,
+        stream: Stream,
+        /// The provider's own tree, and the string table its frames use.
+        tree: Mirror,
+        strings: StringTable,
+        count: u64,
+        /// The text field's value: astral and other non-ASCII characters.
+        text: String,
+        seq: u64,
+        now: u64,
+        /// Frames written and not yet read by the checker.
+        outbox: Vec<Vec<u8>>,
+    }
+
+    impl Fake {
+        fn new(broken: Broken) -> Fake {
+            let mut fake = Fake {
+                broken,
+                stream: Stream::new(),
+                tree: Mirror::new(),
+                strings: StringTable::default(),
+                count: 0,
+                text: "café 😀".to_string(),
+                seq: 0,
+                now: 1_000_000,
+                outbox: Vec::new(),
+            };
+            fake.tree = fake.make_tree();
+            fake
+        }
+
+        fn make_tree(&self) -> Mirror {
+            let nodes = vec![
+                Node {
+                    children: vec![COUNTER, COUNT, SECRET_FIELD, TEXT_FIELD],
+                    ..Node::new(WINDOW, Role::Window)
+                },
+                Node {
+                    name: "Count".into(),
+                    key: Some(keys::COUNTER.into()),
+                    states: States::ENABLED,
+                    actions: vec![PRESS_VERB],
+                    ..Node::new(COUNTER, Role::Button)
+                },
+                Node {
+                    name: format!("count {}", self.count),
+                    key: Some(keys::COUNT.into()),
+                    ..Node::new(COUNT, Role::Label)
+                },
+                Node {
+                    key: Some(keys::TEXT.into()),
+                    states: States::ENABLED,
+                    value: Some(NodeValue::Text(self.text.clone())),
+                    ..Node::new(TEXT_FIELD, Role::TextInput)
+                },
+                Node {
+                    key: Some(keys::SECRET.into()),
+                    states: if self.broken.secret_not_secure {
+                        States::ENABLED
+                    } else {
+                        States::ENABLED | States::SECURE
+                    },
+                    ..Node::new(SECRET_FIELD, Role::TextInput)
+                },
+            ];
+            let mut tree = Mirror::from_tree(0, WINDOW, nodes, None);
+            let verb = |index, id: &str, label: &str| Action {
+                index,
+                id: id.into(),
+                label: label.into(),
+                params: Vec::new(),
+                risk: Risk::Change,
+                undo: UndoKind::None,
+                shortcut: None,
+            };
+            tree.set_actions(vec![
+                verb(RENAME_VERB, verbs::RENAME, "Rename"),
+                verb(TYPE_VERB, verbs::TYPE, "Type"),
+            ]);
+            tree
+        }
+
+        /// Writes the tree as it is now as a diff on the last frame; its seq.
+        fn publish(&mut self) -> u64 {
+            let new = self.make_tree();
+            let d = diff(&self.tree, &new, &mut self.strings);
+            self.outbox
+                .push(encode_frame(self.seq + 1, self.seq, &Body::Diff(d)));
+            self.seq += 1;
+            self.tree = new;
+            self.seq
+        }
+
+        fn answer(
+            &mut self,
+            request_id: u64,
+            status: pb::InvokeStatus,
+            seq: u64,
+            why: Option<&str>,
+        ) {
+            self.outbox.push(encode_frame(
+                0,
+                0,
+                &Body::InvokeResult(pb::InvokeResult {
+                    request_id,
+                    status: status as i32,
+                    result_seq: seq,
+                    undo_token: None,
+                    message: why.map(str::to_string),
+                }),
+            ));
+        }
+    }
+
+    impl Driver for Fake {
+        fn pump(&mut self, ms: u64) {
+            self.now += ms;
+            self.stream.set_now(self.now);
+            for frame in std::mem::take(&mut self.outbox) {
+                self.stream.ingest(&frame);
+            }
+        }
+        fn stream(&mut self) -> &mut Stream {
+            &mut self.stream
+        }
+        fn subscribe(&mut self, on: bool) {
+            if on {
+                let parts = self.tree.to_snapshot(&mut self.strings);
+                let frames = encode_parts(self.seq + 1, &parts);
+                self.seq += frames.len() as u64;
+                self.outbox.extend(frames);
+            }
+        }
+        fn invoke(&mut self, inv: &pb::Invoke) {
+            use pb::InvokeStatus::{Done, Refused};
+            if inv.deadline_unix_ms < self.now {
+                return self.answer(inv.request_id, Refused, 0, Some("late"));
+            }
+            if inv.node == Some(COUNTER) && inv.action == PRESS_VERB {
+                self.count += 1;
+                let seq = self.publish();
+                let seq = if self.broken.no_result_seq { 0 } else { seq };
+                return self.answer(inv.request_id, Done, seq, None);
+            }
+            if inv.node.is_none() && inv.action == TYPE_VERB {
+                let param = |name: &str| {
+                    inv.params
+                        .iter()
+                        .find(|p| p.name == name)
+                        .and_then(|p| p.value.clone())
+                };
+                let (
+                    Some(pb::param_value::Value::Text(typed)),
+                    Some(pb::param_value::Value::Number(at)),
+                ) = (param("text"), param("at"))
+                else {
+                    return self.answer(inv.request_id, Refused, 0, Some("bad request"));
+                };
+                let at = at as usize;
+                let seq = if self.broken.typing_resends_value {
+                    self.text = insert_at(&self.text, at, &typed);
+                    self.publish()
+                } else {
+                    let delta = pb::TextDelta {
+                        node: TEXT_FIELD,
+                        start: at as u32,
+                        delete_len: 0,
+                        insert: typed.clone(),
+                    };
+                    self.text = insert_at(&self.text, at, &typed);
+                    self.tree = self.make_tree();
+                    self.outbox.push(encode_frame(
+                        self.seq + 1,
+                        self.seq,
+                        &Body::TextDelta(delta),
+                    ));
+                    self.seq += 1;
+                    self.seq
+                };
+                return self.answer(inv.request_id, Done, seq, None);
+            }
+            let status = if self.broken.runs_unknown_verbs {
+                Done
+            } else {
+                Refused
+            };
+            self.answer(inv.request_id, status, 0, None);
+        }
+        fn take_refusals(&mut self) -> Vec<u32> {
+            Vec::new()
+        }
+        fn committed(&self) -> Option<u64> {
+            Some(self.seq)
+        }
+        fn pause(&mut self, _: bool) {}
+        fn ring_dropped(&self) -> bool {
+            false
+        }
+        fn ring_size(&self) -> u32 {
+            4096
+        }
+        fn hello(&mut self) -> Result<String, String> {
+            Ok("text_delta,snapshot_parts".to_string())
+        }
+        fn now_ms(&self) -> u64 {
+            self.now
+        }
+    }
+
+    /// What `run` says about each scenario against a provider with `broken`.
+    fn report(broken: Broken) -> HashMap<&'static str, Outcome> {
+        let mut fake = Fake::new(broken);
+        run(&mut fake).into_iter().map(|o| (o.name, o)).collect()
+    }
+
+    const MINE: [&str; 7] = [HELLO, APPLY, PRESS, LATE, UNKNOWN_VERB, SECURE, TEXT];
+
+    #[test]
+    fn a_provider_that_follows_the_rules_passes_the_scenarios_it_plays() {
+        let out = report(Broken::default());
+        for name in MINE {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn a_press_without_result_seq_fails_only_the_press_scenario() {
+        let out = report(Broken {
+            no_result_seq: true,
+            ..Broken::default()
+        });
+        assert!(!out[PRESS].pass);
+        assert!(
+            out[PRESS].detail.contains("result_seq 0"),
+            "{}",
+            out[PRESS].detail
+        );
+        for name in MINE.into_iter().filter(|&n| n != PRESS) {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn a_verb_it_never_described_that_runs_fails_unknown_verb() {
+        let out = report(Broken {
+            runs_unknown_verbs: true,
+            ..Broken::default()
+        });
+        assert!(!out[UNKNOWN_VERB].pass);
+        assert!(
+            out[UNKNOWN_VERB].detail.contains("answered done"),
+            "{}",
+            out[UNKNOWN_VERB].detail
+        );
+        for name in MINE.into_iter().filter(|&n| n != UNKNOWN_VERB) {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn typing_that_resends_the_whole_value_fails_text_delta_matches_value() {
+        let out = report(Broken {
+            typing_resends_value: true,
+            ..Broken::default()
+        });
+        assert!(!out[TEXT].pass);
+        assert!(
+            out[TEXT].detail.contains("no text delta"),
+            "{}",
+            out[TEXT].detail
+        );
+        for name in MINE.into_iter().filter(|&n| n != TEXT) {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn a_secure_field_that_is_not_secure_fails_secure_nodes_have_no_value() {
+        let out = report(Broken {
+            secret_not_secure: true,
+            ..Broken::default()
+        });
+        assert!(!out[SECURE].pass);
+        assert!(
+            out[SECURE].detail.contains("neither marked secure"),
+            "{}",
+            out[SECURE].detail
+        );
+        for name in MINE.into_iter().filter(|&n| n != SECURE) {
+            assert!(out[name].pass, "{name}: {}", out[name].detail);
+        }
+    }
+
+    #[test]
+    fn a_frame_carrying_the_secrets_text_fails_the_secure_scenario() {
+        // The secure scenario also fails on the secret's text in any frame
+        // (Stream::ingest): a frame that carries it is caught.
+        let mut fake = Fake::new(Broken::default());
+        fake.stream.observed();
+        fake.subscribe(true);
+        fake.pump(20);
+        fake.outbox.push(encode_frame(
+            fake.seq + 1,
+            fake.seq,
+            &Body::Diff(pb::Diff {
+                upserts: vec![pb::Node {
+                    id: SECRET_FIELD,
+                    states: Some(states::SECURE),
+                    value: Some(pb::Value {
+                        kind: Some(pb::value::Kind::Text(SECRET.into())),
+                    }),
+                    ..pb::Node::default()
+                }],
+                ..pb::Diff::default()
+            }),
+        ));
+        fake.pump(20);
+        assert!(fake.stream.fault(SECURE).is_err());
+    }
+
+    #[test]
+    fn insert_at_counts_code_points_not_bytes() {
+        assert_eq!(insert_at("ab", 0, "X"), "Xab");
+        assert_eq!(insert_at("ab", 1, "X"), "aXb");
+        assert_eq!(insert_at("ab", 2, "X"), "abX");
+        // Past the end goes at the end.
+        assert_eq!(insert_at("ab", 9, "X"), "abX");
+        // One astral character (4 bytes, 2 UTF-16 units) and one two-byte one.
+        assert_eq!(insert_at("a😀b", 2, "X"), "a😀Xb");
+        assert_eq!(insert_at("a😀b", 1, "X"), "aX😀b");
+        assert_eq!(insert_at("ünï", 1, "X"), "üXnï");
+        assert_eq!(insert_at("", 0, "X"), "X");
+    }
+
+    #[test]
+    fn count_of_reads_the_last_word_as_a_number() {
+        assert_eq!(count_of("count 3"), Some(3));
+        assert_eq!(count_of("count 0"), Some(0));
+        assert_eq!(count_of("count 1200"), Some(1200));
+        assert_eq!(count_of("7"), Some(7));
+        assert_eq!(count_of("count"), None);
+        assert_eq!(count_of("count x"), None);
+        assert_eq!(count_of("count -1"), None);
+        assert_eq!(count_of("count 3 "), None);
+        assert_eq!(count_of(""), None);
+    }
 }

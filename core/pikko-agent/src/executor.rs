@@ -200,6 +200,8 @@ struct Pending {
     /// The stricter action this call raised itself to, if any.
     raised: Option<&'static str>,
     plan: ActionPlan,
+    /// What exactly the yes is for, when the plan's words can't name it.
+    pin: Option<String>,
     created: Instant,
     /// The run this call was proposed for, so the change lands in its review
     /// whenever the person answers.
@@ -232,9 +234,9 @@ pub struct Executor {
     /// question's id, the change it puts back, and when it was asked.
     undo_questions: Mutex<HashMap<Uuid, (Uuid, Instant)>>,
     /// Restore points that can never be used again.
-    unrecoverable: Mutex<HashSet<String>>,
+    unrecoverable: Arc<Mutex<HashSet<String>>>,
     /// Restore points being restored right now, so two undos can't pick the same one.
-    restoring: Mutex<HashSet<String>>,
+    restoring: Arc<Mutex<HashSet<String>>>,
     ttl: Duration,
     /// The time source for expiry; tests replace it.
     clock: Arc<dyn Fn() -> Instant + Send + Sync>,
@@ -242,9 +244,110 @@ pub struct Executor {
     events: Arc<EventHub>,
     /// Where the undo store reaches apps' own undo (Task 17a), if it can.
     app_undo: Option<Arc<crate::undo::AppUndoSlot>>,
+    /// Where changes to settings are kept so they survive a restart, and a
+    /// lock so two saves never run at once.
+    settings_log: Option<(crate::settings_log::SettingsLog, Mutex<()>)>,
+}
+
+/// How many changes History keeps in memory before it starts letting go of
+/// the ones that no longer matter. agentd runs for weeks and every volume or
+/// brightness step is a change.
+pub const MAX_HISTORY: usize = 500;
+/// The most changes History ever holds, even when they all can still be put
+/// back (a restore point on disk can outlive this; it is only unlisted).
+pub const HARD_MAX_HISTORY: usize = 5000;
+
+/// The state that says which history entries still matter.
+#[derive(Clone)]
+struct Keep {
+    undone: Arc<Mutex<HashSet<String>>>,
+    unrecoverable: Arc<Mutex<HashSet<String>>>,
+    restoring: Arc<Mutex<HashSet<String>>>,
+    tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
+}
+
+impl Keep {
+    /// Adds `entry` and, past [`MAX_HISTORY`], drops the oldest entries that
+    /// can be let go: ones already put back, ones that can never be put back,
+    /// ones with no restore point, and plain setting steps (volume,
+    /// brightness). Files that were set aside stay listed, and so does
+    /// anything being put back right now. Past [`HARD_MAX_HISTORY`] the
+    /// oldest go whatever they are, still never one being put back.
+    /// Undo only looks at changes newer than the one it puts back, so
+    /// dropping old ones never weakens those checks.
+    /// Call with the history lock held, and take the locks here in the same
+    /// order as everywhere else: history, undone, unrecoverable, restoring.
+    fn push(&self, history: &mut Vec<HistoryEntry>, entry: HistoryEntry) {
+        history.push(entry);
+        self.trim(history);
+    }
+
+    fn trim(&self, history: &mut Vec<HistoryEntry>) {
+        if history.len() <= MAX_HISTORY {
+            return;
+        }
+        let undone = self.undone.lock().unwrap();
+        let unusable = self.unrecoverable.lock().unwrap();
+        let restoring = self.restoring.lock().unwrap();
+        let ids = |h: &HistoryEntry| -> Vec<String> {
+            [&h.snapshot, &h.fallback]
+                .into_iter()
+                .flatten()
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        let busy = |h: &HistoryEntry| ids(h).iter().any(|id| restoring.contains(id));
+        let dead = |h: &HistoryEntry| match &h.snapshot {
+            None => true,
+            Some(s) => {
+                undone.contains(&s.id)
+                    || unusable.contains(&s.id)
+                    || matches!(s.kind, SnapshotKind::Setting { .. })
+            }
+        };
+        let before = history.len();
+        let mut i = 0;
+        while history.len() > MAX_HISTORY && i < history.len() {
+            if dead(&history[i]) && !busy(&history[i]) {
+                history.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while history.len() > HARD_MAX_HISTORY && i < history.len() {
+            if busy(&history[i]) {
+                i += 1;
+            } else {
+                history.remove(i);
+            }
+        }
+        if history.len() == before {
+            return;
+        }
+        // Forget the ids of entries that are gone, so these sets don't grow
+        // for as long as agentd runs. A task's file copy keeps its id.
+        drop((undone, unusable, restoring));
+        let mut live: HashSet<String> = history.iter().flat_map(ids).collect();
+        live.extend(self.tasks.lock().unwrap().keys().cloned());
+        self.undone.lock().unwrap().retain(|id| live.contains(id));
+        self.unrecoverable
+            .lock()
+            .unwrap()
+            .retain(|id| live.contains(id));
+    }
 }
 
 impl Executor {
+    fn keep(&self) -> Keep {
+        Keep {
+            undone: self.undone.clone(),
+            unrecoverable: self.unrecoverable.clone(),
+            restoring: self.restoring.clone(),
+            tasks: self.tasks.clone(),
+        }
+    }
+
     /// The tiers, as `set_tier` keeps them, for the computer service.
     pub fn policy_handle(&self) -> Arc<Mutex<Policy>> {
         self.policy.clone()
@@ -260,12 +363,13 @@ impl Executor {
             tasks: Arc::new(Mutex::new(HashMap::new())),
             undone: Arc::new(Mutex::new(HashSet::new())),
             undo_questions: Mutex::new(HashMap::new()),
-            unrecoverable: Mutex::new(HashSet::new()),
-            restoring: Mutex::new(HashSet::new()),
+            unrecoverable: Arc::new(Mutex::new(HashSet::new())),
+            restoring: Arc::new(Mutex::new(HashSet::new())),
             ttl: Duration::from_secs(10 * 60),
             clock: Arc::new(Instant::now),
             events: Arc::new(EventHub::new()),
             app_undo: None,
+            settings_log: None,
         }
     }
 
@@ -274,6 +378,51 @@ impl Executor {
     pub fn with_app_undo(mut self, slot: Arc<crate::undo::AppUndoSlot>) -> Self {
         self.app_undo = Some(slot);
         self
+    }
+
+    /// Keeps changes to settings (volume, brightness, text size) in `log`, so
+    /// History and Undo for them still work after agentd restarts.
+    pub fn with_settings_log(mut self, log: crate::settings_log::SettingsLog) -> Self {
+        self.settings_log = Some((log, Mutex::new(())));
+        self
+    }
+
+    /// Brings back the saved setting changes. Returns what to tell the person
+    /// when the saved list was damaged (it is kept aside and a new one starts).
+    pub fn load_settings_history(&self) -> Option<String> {
+        let (log, _) = self.settings_log.as_ref()?;
+        let (entries, notice) = log.load();
+        self.load_history(entries);
+        notice
+    }
+
+    /// Writes the setting changes that can still be put back (newest 200).
+    /// A failure never stops the change itself; it is logged in plain words.
+    fn persist_settings(&self) {
+        let Some((log, lock)) = &self.settings_log else {
+            return;
+        };
+        let _one_at_a_time = lock.lock().unwrap();
+        let entries: Vec<(String, SystemTime, Snapshot)> = {
+            let history = self.history.lock().unwrap();
+            let undone = self.undone.lock().unwrap();
+            let unusable = self.unrecoverable.lock().unwrap();
+            history
+                .iter()
+                .filter_map(|h| {
+                    let s = h.snapshot.as_ref()?;
+                    (matches!(s.kind, SnapshotKind::Setting { .. })
+                        && !undone.contains(&s.id)
+                        && !unusable.contains(&s.id))
+                    .then(|| (h.summary.clone(), h.at, s.clone()))
+                })
+                .collect()
+        };
+        if log.save(&entries).is_err() {
+            eprintln!(
+                "I couldn't save the list of setting changes, so Undo for them won't survive a restart."
+            );
+        }
     }
 
     pub fn app_undo_slot(&self) -> Option<Arc<crate::undo::AppUndoSlot>> {
@@ -349,6 +498,7 @@ impl Executor {
         loaded.append(&mut history);
         loaded.sort_by_key(|h| h.at);
         *history = loaded;
+        self.keep().trim(&mut history);
     }
 
     /// After something was permanently removed, restore points whose files are
@@ -418,6 +568,23 @@ impl Executor {
             .map(|p| p.call.clone())
     }
 
+    /// Every approval waiting, oldest first, as the person is asked them.
+    pub fn pending_questions(&self) -> Vec<crate::ipc::PendingQuestion> {
+        self.purge_expired();
+        let pending = self.pending.lock().unwrap();
+        let mut all: Vec<_> = pending.iter().collect();
+        all.sort_by_key(|(_, p)| p.created);
+        all.into_iter()
+            .map(|(id, p)| crate::ipc::PendingQuestion {
+                id: *id,
+                summary: p.plan.summary.clone(),
+                details: p.plan.details.clone(),
+                approve_label: p.plan.approve_label.clone(),
+                place: None,
+            })
+            .collect()
+    }
+
     /// The question waiting under this id, as the person is asked it.
     pub fn pending_question(&self, id: Uuid) -> Option<crate::ipc::PendingQuestion> {
         self.purge_expired();
@@ -455,8 +622,10 @@ impl Executor {
     }
 
     pub fn set_tier(&self, action: &str, tier: Tier) -> Result<String, PolicyError> {
+        let names = self.registry.actions();
+        let actions: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut p = self.policy.lock().unwrap();
-        p.set(action, tier)?;
+        p.set_known(action, tier, &actions)?;
         Ok(p.to_toml())
     }
 
@@ -497,7 +666,9 @@ impl Executor {
                 None => crate::grant::Place::Outside,
             };
             let facts = crate::grant::CallFacts {
-                action: tool.action(),
+                // A call that raised itself (to `files.startup`, `online.send`)
+                // is judged as the stricter action, inside a grant too.
+                action: raised_action,
                 tier: policy_tier,
                 read_only: tool.read_only(),
                 irreversible: tool.irreversible(),
@@ -527,13 +698,13 @@ impl Executor {
             _ => {}
         }
         let run = current_run();
-        let plan = match tool.plan(&call.args).await {
+        let (plan, pin) = match tool.plan_pinned(&call.args).await {
             Ok(p) => p,
             Err(e) => return Submit::Refused(e.to_string()),
         };
         // A read-only tool changes nothing: no yes, no snapshot, no change record.
         if tool.read_only() {
-            return match in_run(&run, tool.apply(&plan, &call.args)).await {
+            return match in_run(&run, tool.apply_pinned(&plan, &call.args, pin.as_deref())).await {
                 Ok(outcome) => Submit::Done {
                     outcome,
                     change_id: None,
@@ -549,6 +720,7 @@ impl Executor {
                 call,
                 raised,
                 plan,
+                pin,
                 created: self.now(),
                 run,
                 asked_by: crate::asker::current(),
@@ -576,9 +748,13 @@ impl Executor {
             } else {
                 None
             };
-            return match in_run(&run, tool.apply(&plan, &call.args)).await {
+            return match in_run(&run, tool.apply_pinned(&plan, &call.args, pin.as_deref())).await {
                 Ok(Outcome::Refused { message }) => Submit::Done {
                     outcome: Outcome::Refused { message },
+                    change_id: None,
+                },
+                Ok(outcome) if tool.changes_nothing(&plan) => Submit::Done {
+                    outcome,
                     change_id: None,
                 },
                 Ok(outcome) => {
@@ -602,6 +778,7 @@ impl Executor {
                 call,
                 raised,
                 plan: plan.clone(),
+                pin,
                 created: self.now(),
                 run,
                 asked_by: crate::asker::current(),
@@ -678,9 +855,16 @@ impl Executor {
         if tool.irreversible() || tool.own_undo() {
             // No undo exists for this one; its summary already said so. Or it
             // has one of its own.
-            let outcome = in_run(&pending.run, tool.apply(&pending.plan, &pending.call.args))
-                .await
-                .map_err(|e| ExecError::Tool(e.to_string()))?;
+            let outcome = in_run(
+                &pending.run,
+                tool.apply_pinned(&pending.plan, &pending.call.args, pending.pin.as_deref()),
+            )
+            .await
+            .map_err(|e| ExecError::Tool(e.to_string()))?;
+            // Nothing was changed, so there is no change to list.
+            if matches!(outcome, Outcome::Refused { .. }) {
+                return Ok((outcome, None));
+            }
             let change_id = self.record(&pending.plan, None, &pending.run);
             self.mark_gone_snapshots();
             return Ok((outcome, change_id));
@@ -689,7 +873,12 @@ impl Executor {
             crate::undo::UndoError::PartiallyChanged(m) => ExecError::Tool(m),
             other => ExecError::UndoUnavailable(other.to_string()),
         })?;
-        match in_run(&pending.run, tool.apply(&pending.plan, &pending.call.args)).await {
+        match in_run(
+            &pending.run,
+            tool.apply_pinned(&pending.plan, &pending.call.args, pending.pin.as_deref()),
+        )
+        .await
+        {
             Ok(Outcome::Refused { message }) if matches!(snapshot.kind, SnapshotKind::System) => {
                 // A system snapshot rolls back everything since it was taken, so it
                 // is never applied on its own. Keep it for the user to decide.
@@ -712,6 +901,7 @@ impl Executor {
                     ))),
                 }
             }
+            Ok(outcome) if tool.changes_nothing(&pending.plan) => Ok((outcome, None)),
             Ok(outcome) => {
                 let snapshot = self
                     .snapshot_after(&pending.plan, &outcome, Some(snapshot))
@@ -764,7 +954,9 @@ impl Executor {
         ids.len()
     }
 
-    pub async fn decline(&self, id: Uuid) {
+    /// Says no to a waiting request. False when nothing was waiting under
+    /// `id` (never was, or already answered).
+    pub async fn decline(&self, id: Uuid) -> bool {
         let was_waiting = self.pending.lock().unwrap().remove(&id).is_some();
         if was_waiting {
             self.settled(
@@ -775,6 +967,7 @@ impl Executor {
                 None,
             );
         }
+        was_waiting
     }
 
     pub async fn undo_last(&self) -> Result<String, ExecError> {
@@ -1073,6 +1266,9 @@ impl Executor {
                         }
                     }
                 }
+                if matches!(snapshot.kind, SnapshotKind::Setting { .. }) {
+                    self.persist_settings();
+                }
                 for (change_id, summary) in put_back {
                     self.events.publish(Response::Changed {
                         change_id: Some(change_id),
@@ -1105,6 +1301,7 @@ impl Executor {
             history: self.history.clone(),
             tasks: self.tasks.clone(),
             undone: self.undone.clone(),
+            keep: self.keep(),
             events: self.events.clone(),
         })
     }
@@ -1158,6 +1355,11 @@ impl Executor {
         snapshot: Option<Snapshot>,
         run: &Option<RunCtx>,
     ) -> Option<Uuid> {
+        // A text size step that found the text already at its limit changed
+        // nothing; keeping it would make the next Undo "put back" nothing.
+        if plan.action == crate::tools::display::TEXT_ACTION && plan.details.is_empty() {
+            return None;
+        }
         let from_snapshot = match &snapshot {
             Some(Snapshot {
                 kind: SnapshotKind::Journal { run, .. },
@@ -1179,7 +1381,14 @@ impl Executor {
         };
         let undo_id = entry.undo_id();
         let summary = entry.summary.clone();
-        self.history.lock().unwrap().push(entry);
+        let is_setting = matches!(
+            entry.snapshot.as_ref().map(|s| &s.kind),
+            Some(SnapshotKind::Setting { .. })
+        );
+        self.keep().push(&mut self.history.lock().unwrap(), entry);
+        if is_setting {
+            self.persist_settings();
+        }
         // The summary is the plan's short fixed sentence, never its details
         // (which can hold file names).
         self.events.publish(Response::Changed {
@@ -1196,6 +1405,7 @@ struct ExecutorScreen {
     history: Arc<Mutex<Vec<HistoryEntry>>>,
     tasks: Arc<Mutex<HashMap<String, Snapshot>>>,
     undone: Arc<Mutex<HashSet<String>>>,
+    keep: Keep,
     events: Arc<EventHub>,
 }
 
@@ -1323,7 +1533,7 @@ impl ScreenChanges for ExecutorScreen {
             what: Some(ChangeWhat::Screen),
         };
         let undo_id = entry.undo_id();
-        self.history.lock().unwrap().push(entry);
+        self.keep.push(&mut self.history.lock().unwrap(), entry);
         // Events never carry file names: the app's words alone.
         self.events.publish(Response::Changed {
             change_id: undo_id,

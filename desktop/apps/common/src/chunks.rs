@@ -188,3 +188,221 @@ impl Assembler {
         self.uploads.remove(&id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CAP: usize = 1000;
+
+    #[test]
+    fn a_whole_upload_in_order_comes_back_whole() {
+        let mut a = Assembler::new();
+        let id = a.begin(11, CAP).unwrap();
+        a.put(id, 0, "hello ").unwrap();
+        a.put(id, 1, "world").unwrap();
+        assert_eq!(a.finish(id).unwrap(), "hello world");
+        assert_eq!(a.open_count(), 0);
+    }
+
+    #[test]
+    fn a_big_upload_arrives_in_chunks_of_the_largest_size() {
+        let mut a = Assembler::new();
+        let chunk = "x".repeat(MAX_CHUNK_BYTES);
+        let id = a.begin(MAX_CHUNK_BYTES * 2, DOCUMENT_CAP).unwrap();
+        a.put(id, 0, &chunk).unwrap();
+        a.put(id, 1, &chunk).unwrap();
+        assert_eq!(a.finish(id).unwrap().len(), MAX_CHUNK_BYTES * 2);
+    }
+
+    #[test]
+    fn ids_differ_between_uploads() {
+        let mut a = Assembler::new();
+        let one = a.begin(1, CAP).unwrap();
+        let two = a.begin(1, CAP).unwrap();
+        assert_ne!(one, two);
+    }
+
+    #[test]
+    fn begin_refuses_zero_and_over_the_cap_and_opens_nothing() {
+        let mut a = Assembler::new();
+        assert_eq!(a.begin(0, CAP), Err(ChunkError::OverCap));
+        assert_eq!(a.begin(CAP + 1, CAP), Err(ChunkError::OverCap));
+        assert_eq!(a.open_count(), 0);
+        assert!(a.begin(CAP, CAP).is_ok());
+    }
+
+    #[test]
+    fn a_fifth_upload_is_refused_until_one_closes() {
+        let mut a = Assembler::new();
+        let ids: Vec<_> = (0..MAX_OPEN).map(|_| a.begin(1, CAP).unwrap()).collect();
+        assert_eq!(a.begin(1, CAP), Err(ChunkError::TooManyUploads));
+        assert_eq!(a.open_count(), MAX_OPEN);
+        a.abort(ids[0]);
+        assert!(a.begin(1, CAP).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_upload_is_refused_everywhere() {
+        let mut a = Assembler::new();
+        let ghost = UploadId(99);
+        assert_eq!(a.put(ghost, 0, "x"), Err(ChunkError::Unknown));
+        assert_eq!(a.finish(ghost), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn a_finished_upload_is_gone() {
+        let mut a = Assembler::new();
+        let id = a.begin(1, CAP).unwrap();
+        a.put(id, 0, "x").unwrap();
+        a.finish(id).unwrap();
+        assert_eq!(a.finish(id), Err(ChunkError::Unknown));
+        assert_eq!(a.put(id, 1, "y"), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn a_chunk_out_of_order_is_refused_and_the_upload_dropped() {
+        let mut a = Assembler::new();
+        let id = a.begin(4, CAP).unwrap();
+        a.put(id, 0, "ab").unwrap();
+        assert_eq!(a.put(id, 2, "cd"), Err(ChunkError::OutOfOrder));
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.put(id, 1, "cd"), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn a_repeated_chunk_number_is_out_of_order() {
+        let mut a = Assembler::new();
+        let id = a.begin(4, CAP).unwrap();
+        a.put(id, 0, "ab").unwrap();
+        assert_eq!(a.put(id, 0, "ab"), Err(ChunkError::OutOfOrder));
+    }
+
+    #[test]
+    fn a_chunk_over_the_limit_is_refused_and_the_upload_dropped() {
+        let mut a = Assembler::new();
+        let id = a.begin(DOCUMENT_CAP, DOCUMENT_CAP).unwrap();
+        let big = "x".repeat(MAX_CHUNK_BYTES + 1);
+        assert_eq!(a.put(id, 0, &big), Err(ChunkError::ChunkTooLarge));
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.finish(id), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn more_text_than_promised_is_refused_and_the_upload_dropped() {
+        let mut a = Assembler::new();
+        let id = a.begin(5, CAP).unwrap();
+        a.put(id, 0, "abc").unwrap();
+        assert_eq!(a.put(id, 1, "def"), Err(ChunkError::OverTotal));
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.finish(id), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn finishing_early_is_incomplete_and_the_upload_is_dropped() {
+        let mut a = Assembler::new();
+        let id = a.begin(5, CAP).unwrap();
+        a.put(id, 0, "abc").unwrap();
+        assert_eq!(a.finish(id), Err(ChunkError::Incomplete));
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.finish(id), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn abort_drops_an_upload() {
+        let mut a = Assembler::new();
+        let id = a.begin(1, CAP).unwrap();
+        a.abort(id);
+        assert_eq!(a.put(id, 0, "x"), Err(ChunkError::Unknown));
+        a.abort(id);
+    }
+
+    /// Pretends `id` last got a chunk `ago` ago, without waiting. False when
+    /// the machine hasn't been up that long, so the clock can't go back.
+    fn age(a: &mut Assembler, id: UploadId, ago: Duration) -> bool {
+        match Instant::now().checked_sub(ago) {
+            Some(t) => {
+                a.uploads.get_mut(&id).unwrap().last = t;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Lets `by` pass for the assembler, without waiting.
+    fn pass(a: &mut Assembler, by: Duration) {
+        a.expire(Instant::now() + by);
+    }
+
+    #[test]
+    fn an_idle_upload_is_forgotten() {
+        let mut a = Assembler::new();
+        let id = a.begin(2, CAP).unwrap();
+        a.put(id, 0, "a").unwrap();
+        pass(&mut a, IDLE + Duration::from_secs(1));
+        assert_eq!(a.uploads.len(), 0);
+        assert_eq!(a.put(id, 1, "b"), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn with_idle_sets_how_long_an_upload_may_sit() {
+        let mut a = Assembler::with_idle(Duration::ZERO);
+        let id = a.begin(1, CAP).unwrap();
+        assert_eq!(a.open_count(), 0);
+        assert_eq!(a.put(id, 0, "x"), Err(ChunkError::Unknown));
+    }
+
+    #[test]
+    fn an_idle_upload_does_not_hold_a_place() {
+        let mut a = Assembler::new();
+        for _ in 0..MAX_OPEN {
+            a.begin(1, CAP).unwrap();
+        }
+        assert_eq!(a.begin(1, CAP), Err(ChunkError::TooManyUploads));
+        pass(&mut a, IDLE + Duration::from_secs(1));
+        assert!(a.begin(1, CAP).is_ok());
+    }
+
+    #[test]
+    fn a_chunk_restarts_the_idle_clock() {
+        let mut a = Assembler::new();
+        let id = a.begin(2, CAP).unwrap();
+        a.put(id, 0, "a").unwrap();
+        // Nearly idle for too long ...
+        if !age(&mut a, id, IDLE - Duration::from_secs(1)) {
+            return;
+        }
+        // ... but this chunk restarts the clock, so a little more time is fine.
+        a.put(id, 1, "b").unwrap();
+        pass(&mut a, Duration::from_secs(2));
+        assert_eq!(a.finish(id).unwrap(), "ab");
+    }
+
+    #[test]
+    fn begin_and_put_drop_idle_uploads_themselves() {
+        let mut a = Assembler::with_idle(Duration::ZERO);
+        let id = a.begin(1, CAP).unwrap();
+        // `put` forgets the idle upload before it looks for it.
+        assert_eq!(a.put(id, 0, "x"), Err(ChunkError::Unknown));
+        // `begin` forgets idle ones before it counts the open ones.
+        for _ in 0..=MAX_OPEN {
+            a.begin(1, CAP).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_error_has_words() {
+        for e in [
+            ChunkError::OverCap,
+            ChunkError::TooManyUploads,
+            ChunkError::Unknown,
+            ChunkError::OutOfOrder,
+            ChunkError::ChunkTooLarge,
+            ChunkError::OverTotal,
+            ChunkError::Incomplete,
+        ] {
+            assert!(!e.words().is_empty());
+            assert_eq!(e.to_string(), e.words());
+        }
+    }
+}

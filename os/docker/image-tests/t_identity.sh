@@ -24,10 +24,13 @@ os_release_has_pikko_identity() {
   chroot "$IMG_ROOT" dpkg-divert --list /usr/lib/os-release | grep -q 'by pikko-os-image' || { bad $t "no diversion by pikko-os-image"; return; }
   [ "$(osr "$f" ID)" = pikko ] || { bad $t "ID is $(osr "$f" ID)"; return; }
   [ "$(osr "$f" ID_LIKE)" = ubuntu ] || { bad $t "ID_LIKE is $(osr "$f" ID_LIKE)"; return; }
-  [ "$(osr "$f" NAME)" = "Pikko OS" ] || { bad $t "NAME is $(osr "$f" NAME)"; return; }
+  [ "$(osr "$f" NAME)" = "Plutos OS" ] || { bad $t "NAME is $(osr "$f" NAME)"; return; }
+  case "$(osr "$f" PRETTY_NAME)" in "Plutos OS "*) ;; *) bad $t "PRETTY_NAME is $(osr "$f" PRETTY_NAME)"; return ;; esac
+  # What people see says Plutos OS; ID and LOGO are names in code (pikko) and stay.
+  grep -qi '^[A-Z_]*NAME=.*pikko' "$f" && { bad $t "a NAME line still says Pikko: $(grep -i '^[A-Z_]*NAME=.*pikko' "$f")"; return; }
   [ -n "$(osr "$u" UBUNTU_CODENAME)" ] && [ "$(osr "$f" UBUNTU_CODENAME)" = "$(osr "$u" UBUNTU_CODENAME)" ] ||
     { bad $t "UBUNTU_CODENAME $(osr "$f" UBUNTU_CODENAME) is not Ubuntu's $(osr "$u" UBUNTU_CODENAME)"; return; }
-  grep -q '^ID=pikko$' "$f" && grep -q '^ID_LIKE=ubuntu$' "$f" && grep -q '^NAME="Pikko OS"$' "$f" || { bad $t "exact lines missing"; return; }
+  grep -q '^ID=pikko$' "$f" && grep -q '^ID_LIKE=ubuntu$' "$f" && grep -q '^NAME="Plutos OS"$' "$f" || { bad $t "exact lines missing"; return; }
   # os-release(5): VERSION_ID only has 0-9, a-z, ".", "_" and "-".
   echo "$(osr "$f" VERSION_ID)" | grep -Eq '^[0-9a-z._-]+$' || { bad $t "VERSION_ID '$(osr "$f" VERSION_ID)' has characters os-release(5) does not allow"; return; }
   local logo

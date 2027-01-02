@@ -1,5 +1,5 @@
 [Unit]
-Description=Pikko recovery
+Description=Plutos recovery
 Documentation=file:///usr/share/doc/pikko-system/README
 Requires=basic.target
 After=basic.target

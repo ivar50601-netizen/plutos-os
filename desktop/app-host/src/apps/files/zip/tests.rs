@@ -22,8 +22,14 @@ use crate::apps::files::{LINK_OUTSIDE, NOT_A_FOLDER_HERE, OUTSIDE, launch_view};
 use crate::backend::AppBackend;
 use crate::window::Launch;
 
-/// A Bin that is a folder.
-struct Bin(PathBuf);
+/// A Bin that is a folder, and the places that have none (as some drives).
+struct Bin(PathBuf, RefCell<Vec<PathBuf>>);
+
+impl Bin {
+    fn covers(&self, p: &Path) -> bool {
+        !self.1.borrow().iter().any(|none| p.starts_with(none))
+    }
+}
 
 #[async_trait(?Send)]
 impl TrashStore for Bin {
@@ -31,11 +37,18 @@ impl TrashStore for Bin {
         paths
             .iter()
             .map(|p| {
+                if !self.covers(p) {
+                    return Err(TrashError::Unsupported);
+                }
                 fs::rename(p, self.0.join(p.file_name().unwrap()))
                     .map(|()| None)
                     .map_err(|e| TrashError::Failed(e.to_string()))
             })
             .collect()
+    }
+
+    async fn has_bin(&self, p: &Path) -> bool {
+        self.covers(p)
     }
 
     async fn list(&self) -> Result<Vec<TrashEntry>, String> {
@@ -80,13 +93,15 @@ impl DriveSource for Sticks {
     }
 }
 
-/// Files with a home folder of its own, and a window that has no page.
-struct Desk {
-    root: PathBuf,
-    home: PathBuf,
+/// Files with a home folder of its own, and a window that has no page. The
+/// tests of copy and move use it too.
+pub(crate) struct Desk {
+    pub(crate) root: PathBuf,
+    pub(crate) home: PathBuf,
     sticks: Rc<Sticks>,
+    bin: Rc<Bin>,
     files: Files,
-    ctx: AppCtx,
+    pub(crate) ctx: AppCtx,
     /// How often a page would have heard that its jobs changed.
     told: Rc<Cell<u32>>,
     /// The notifications.
@@ -96,7 +111,7 @@ struct Desk {
 }
 
 impl Desk {
-    fn new() -> Desk {
+    pub(crate) fn new() -> Desk {
         Desk::after(|_| {})
     }
 
@@ -119,12 +134,13 @@ impl Desk {
             ..Jobs::new(undo.clone(), root.join("state/files-jobs.json"))
         };
         let home = root.join("home");
+        let bin = Rc::new(Bin(root.join("bin"), RefCell::default()));
         Desk {
             files: Files {
                 undo,
                 jobs: Rc::new(jobs),
                 ..Files::with_parts(
-                    Rc::new(Bin(root.join("bin"))),
+                    bin.clone(),
                     sticks.clone(),
                     MediaDirs(vec![root.join("media")]),
                 )
@@ -133,6 +149,7 @@ impl Desk {
             root,
             home,
             sticks,
+            bin,
             told,
             said,
             main: glib::MainContext::new(),
@@ -141,14 +158,14 @@ impl Desk {
     }
 
     /// What the page gets for `call`.
-    fn call<T: DeserializeOwned>(&mut self, call: AppCall) -> Result<T, String> {
+    pub(crate) fn call<T: DeserializeOwned>(&mut self, call: AppCall) -> Result<T, String> {
         let drives = self.ctx.shared.drives.borrow().clone();
         self.ctx.roots = self.ctx.roots.with_drives(drives);
         let reply = self.main.block_on(self.files.handle(call, &self.ctx))?;
         Ok(serde_json::from_value(reply).unwrap())
     }
 
-    fn token(&self, at: &Path) -> String {
+    pub(crate) fn token(&self, at: &Path) -> String {
         let target = TokenTarget::Path(at.to_path_buf());
         self.ctx.tokens.borrow_mut().issue(target)
     }
@@ -180,7 +197,7 @@ impl Desk {
     }
 
     /// Everything under `folder`, as paths in it.
-    fn tree(&self, folder: &str) -> Vec<String> {
+    pub(crate) fn tree(&self, folder: &str) -> Vec<String> {
         fn add(top: &Path, at: &Path, all: &mut Vec<String>) {
             for entry in fs::read_dir(at).unwrap() {
                 let entry = entry.unwrap();
@@ -409,13 +426,24 @@ impl Desk {
     }
 
     /// Plugs a stick in, or pulls them all out.
-    fn stick(&mut self, at: Option<&Path>) {
+    pub(crate) fn stick(&mut self, at: Option<&Path>) {
         *self.sticks.0.borrow_mut() = at.into_iter().map(Path::to_path_buf).collect();
         self.call::<Value>(AppCall::FilesDrives).unwrap();
     }
 
+    /// Plugs in a stick at each of `at`.
+    pub(crate) fn sticks(&mut self, at: &[&Path]) {
+        *self.sticks.0.borrow_mut() = at.iter().map(|p| p.to_path_buf()).collect();
+        self.call::<Value>(AppCall::FilesDrives).unwrap();
+    }
+
+    /// `at` is on a drive that has no Bin.
+    pub(crate) fn no_bin(&self, at: &Path) {
+        self.bin.1.borrow_mut().push(at.to_path_buf());
+    }
+
     /// What Undo says, and how much it took back.
-    fn undo(&mut self, call: AppCall) -> (String, u32) {
+    pub(crate) fn undo(&mut self, call: AppCall) -> (String, u32) {
         let undone: FilesDone = self.call(call).unwrap();
         (undone.message, undone.count)
     }

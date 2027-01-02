@@ -1,16 +1,18 @@
-// "Edit in OnlyOffice": the hand-off button Docs, Sheets and Slides share.
+// "Edit in OnlyOffice": the hand-off Docs, Sheets and Slides share, an item
+// under More and the question it asks under the bar.
 //
 // The page names a step (check, open, install) and nothing else; the host
-// module picks the file, the programs and their arguments. The button is not
-// shown at all where OnlyOffice isn't offered (not an x86_64 computer). A
+// module picks the file, the programs and their arguments. The item is not
+// there at all where OnlyOffice isn't offered (not an x86_64 computer). A
 // click first says what will happen ("This opens a copy"); only then is the
 // document saved and a copy opened. If OnlyOffice isn't installed, the host
 // says so and the page asks; Install only opens the App store on OnlyOffice's
 // page, where the normal install and its dock approval run. Everything the
 // host says is shown as text.
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { HandoffStep } from "../../gen/apps/HandoffStep";
-import "./onlyoffice.css";
+import { type BarItem, focusBar, focusOnce } from "./EditorBar";
 
 export const OPENS_A_COPY =
   "This opens a copy in OnlyOffice. Changes you make there are not saved back to your document.";
@@ -21,8 +23,6 @@ interface Props {
   run(step: HandoffStep): Promise<unknown>;
   /** Saves first when needed; false means the person cancelled or it failed. */
   beforeOpen(): Promise<boolean>;
-  /** Class of the button, so it looks like its neighbours. */
-  buttonClass: string;
   disabled?: boolean;
   /** Says something in the app's own notice line. */
   onNotice(text: string, bad: boolean): void;
@@ -32,7 +32,33 @@ interface Props {
 
 type Stage = "idle" | "confirm" | "install";
 
-export function OnlyOfficeButton(p: Props) {
+/** The question in the row under the bar; the keyboard is on its first answer. */
+function Question(p: { label: string; text: string; yes: string; no: string; onYes(): void; onNo(): void }) {
+  return (
+    <div
+      class="edstrip"
+      role="group"
+      aria-label={p.label}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          p.onNo();
+        }
+      }}
+    >
+      <span class="edstrip-text">{p.text}</span>
+      <button type="button" ref={focusOnce} onClick={p.onYes}>
+        {p.yes}
+      </button>
+      <button type="button" onClick={p.onNo}>
+        {p.no}
+      </button>
+    </div>
+  );
+}
+
+/** The item for More (none where OnlyOffice isn't offered), and the question when there is one. */
+export function useOnlyOffice(p: Props): { items: BarItem[]; question: ComponentChildren } {
   const [available, setAvailable] = useState(false);
   const [stage, setStage] = useState<Stage>("idle");
   const [question, setQuestion] = useState(INSTALL_QUESTION);
@@ -50,8 +76,6 @@ export function OnlyOfficeButton(p: Props) {
       live = false;
     };
   }, []);
-
-  if (!available) return null;
 
   const open = async () => {
     setStage("idle");
@@ -79,40 +103,17 @@ export function OnlyOfficeButton(p: Props) {
     }
   };
 
-  return (
-    <span class="onlyoffice">
-      <button
-        type="button"
-        class={p.buttonClass}
-        aria-disabled={p.disabled ? "true" : undefined}
-        onClick={() => {
-          if (!p.disabled) setStage("confirm");
-        }}
-      >
-        Edit in OnlyOffice
-      </button>
-      {stage === "confirm" && (
-        <span class="onlyoffice-panel" role="group" aria-label="Edit in OnlyOffice">
-          <span class="onlyoffice-text">{OPENS_A_COPY}</span>
-          <button type="button" class={p.buttonClass} onClick={() => void open()}>
-            Open a copy
-          </button>
-          <button type="button" class={p.buttonClass} onClick={() => setStage("idle")}>
-            Cancel
-          </button>
-        </span>
-      )}
-      {stage === "install" && (
-        <span class="onlyoffice-panel" role="group" aria-label="Install OnlyOffice">
-          <span class="onlyoffice-text">{question}</span>
-          <button type="button" class={p.buttonClass} onClick={() => void install()}>
-            Install
-          </button>
-          <button type="button" class={p.buttonClass} onClick={() => setStage("idle")}>
-            Not now
-          </button>
-        </span>
-      )}
-    </span>
-  );
+  const no = () => {
+    setStage("idle");
+    focusBar();
+  };
+  return {
+    items: available && !p.disabled ? [{ label: "Edit in OnlyOffice", run: () => setStage("confirm") }] : [],
+    question:
+      stage === "confirm" ? (
+        <Question key="copy" label="Edit in OnlyOffice" text={OPENS_A_COPY} yes="Open a copy" no="Cancel" onYes={() => void open()} onNo={no} />
+      ) : stage === "install" ? (
+        <Question key="install" label="Install OnlyOffice" text={question} yes="Install" no="Not now" onYes={() => void install()} onNo={no} />
+      ) : null,
+  };
 }

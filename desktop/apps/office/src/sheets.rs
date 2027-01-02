@@ -33,10 +33,11 @@ use pikko_apps_common::invoker::{
 };
 use pikko_apps_common::tokens::{existing_file, save_target};
 use pikko_apps_core::drafts::{DraftStore, MAX_DRAFT_BYTES, pid_alive, scan_orphans};
-use pikko_calc::{CalcError, Changed, Engine, Value as CalcValue};
+use pikko_calc::{CalcError, Changed, DateOrder, Engine, Value as CalcValue};
 use pikko_doc::{
     Body, CellEntry, Chart, ChartKind, Container, FORMAT_VERSION, Kind, MAX_BODY_BYTES,
-    MAX_UNPACKED_BYTES, NumFmt, Series, Sheet, Workbook, load, save, validate, validate_cell_input,
+    MAX_UNPACKED_BYTES, NumFmt, Series, Sheet, Workbook, free_chart_spot, load, save,
+    settle_charts, validate, validate_cell_input,
 };
 use pikko_ipc::Request;
 use pikko_ooxml::XlsxFile;
@@ -44,11 +45,12 @@ use pikko_shell_core::agent::AgentClient;
 use serde_json::{Value, json};
 
 use crate::docs::{
-    CHOOSE_FIRST, CLOSED, GENERIC, SAVE_FIRST, file_name, lock, next_session, now_unix, plain_or,
-    save_words, stem, text_of, where_of, write_atomic,
+    CHOOSE_FIRST, CLOSED, GENERIC, Offered, SAVE_FIRST, drop_offered, file_name, lock,
+    next_session, now_unix, plain_or, save_words, stem, text_of, where_of, write_atomic,
 };
 use crate::onlyoffice::Handoff;
 use crate::watch::{self, Editors, Watching};
+pub use pikko_doc::ChartSpot;
 use pikko_doc::editing::Outside;
 
 /// The extension of Pikko's own workbook files.
@@ -68,6 +70,10 @@ const MAX_ROWS: u32 = 1_048_576;
 const MAX_COLS: u32 = 16_384;
 /// The most cells one chart reads from a range.
 const MAX_CHART_CELLS: u64 = 10_000;
+/// The most charts on a sheet (the format's limit).
+const MAX_CHARTS: usize = 50;
+/// The most charts taken off that are kept: more than the page can undo.
+const MAX_REMOVED: usize = 200;
 /// The longest suggested cell text kept, in characters.
 const MAX_INPUT_CHARS: usize = 32_767;
 const MAX_EXPORT_NAMES: u32 = 99;
@@ -79,6 +85,7 @@ const NO_SUCH_CELL: &str = "That cell doesn't exist.";
 /// Said (and matched by the page) when edits name a workbook the window no longer holds.
 const ANOTHER_BOOK: &str = "Another workbook is open in this window now, so I left it as it is.";
 const NO_SUCH_SHEET: &str = "That sheet doesn't exist.";
+const NO_SUCH_CHART: &str = "That chart isn't there any more.";
 const TOO_BIG_TO_SAVE: &str =
     "This workbook is too big to save. Remove some of it or split it into two workbooks.";
 const HANDOFF: &str =
@@ -134,7 +141,17 @@ struct SheetData {
     name: String,
     col_widths: Vec<u16>,
     cells: BTreeMap<(u32, u32), Cell>,
-    charts: Vec<Chart>,
+    /// Each with its number, which stays the same while the workbook is open.
+    charts: Vec<(u32, Chart)>,
+}
+
+/// A chart taken off its sheet, kept so that it can be put back.
+struct Removed {
+    sheet: u32,
+    /// Its place among the sheet's charts.
+    at: usize,
+    id: u32,
+    chart: Chart,
 }
 
 struct Session {
@@ -143,6 +160,9 @@ struct Session {
     title: String,
     sheets: Vec<SheetData>,
     engine: Engine,
+    /// The number the next chart gets.
+    next_chart: u32,
+    removed: Vec<Removed>,
     /// The file the workbook lives in; `None` until the first save.
     target: Option<PathBuf>,
     /// Where `SheetsSaveAs` chose; becomes `target` once a save succeeds.
@@ -164,13 +184,22 @@ struct Origin {
     baseline: Workbook,
 }
 
-fn today_days() -> i32 {
-    (now_unix().div_euclid(86_400)) as i32
+/// The day number of `unix` seconds on a clock `offset` seconds ahead of UTC.
+fn today_days_at(unix: i64, offset: i32) -> i32 {
+    ((unix + i64::from(offset)).div_euclid(86_400)) as i32
+}
+
+/// Today by the computer's own clock (its time zone), not UTC's.
+pub(crate) fn today_days() -> i32 {
+    use chrono::Offset;
+    let offset = chrono::Local::now().offset().fix().local_minus_utc();
+    today_days_at(now_unix(), offset)
 }
 
 impl Session {
     fn from_workbook(wb: &Workbook, title: &str) -> Session {
         let engine = Engine::new(wb, today_days());
+        let mut next_chart = 0;
         let sheets = wb
             .sheets
             .iter()
@@ -191,7 +220,17 @@ impl Session {
                         )
                     })
                     .collect(),
-                charts: s.charts.clone(),
+                charts: {
+                    let mut charts = s.charts.clone();
+                    settle_charts(&s.cells, &mut charts);
+                    charts
+                        .into_iter()
+                        .map(|c| {
+                            next_chart += 1;
+                            (next_chart, c)
+                        })
+                        .collect()
+                },
             })
             .collect();
         Session {
@@ -199,6 +238,8 @@ impl Session {
             title: title.to_owned(),
             sheets,
             engine,
+            next_chart: next_chart + 1,
+            removed: Vec::new(),
             target: None,
             pending: None,
             dirty: false,
@@ -236,7 +277,7 @@ impl Session {
                             bold: c.bold,
                         })
                         .collect(),
-                    charts: s.charts.clone(),
+                    charts: s.charts.iter().map(|(_, c)| c.clone()).collect(),
                 })
                 .collect(),
         }
@@ -289,6 +330,48 @@ impl Session {
         if cell.is_default() {
             s.cells.remove(&(row, col));
         }
+    }
+
+    /// Keeps `input` for a cell (the engine has it already) and gives the cell its format:
+    /// `fmt` when there is one (as Undo puts a cell back), else the Date format when a date
+    /// goes into a cell with no format of its own. Typed or put in with other cells, it is
+    /// the same.
+    fn store_with_format(
+        &mut self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+        input: &str,
+        fmt: Option<NumFmt>,
+    ) {
+        self.store(sheet, row, col, input);
+        let fmt = fmt.or_else(|| {
+            let value = self.engine.value(sheet as usize, row, col);
+            (self.fmt_at(sheet, row, col) == NumFmt::General && typed_a_date(input, &value))
+                .then_some(NumFmt::Date)
+        });
+        let (Some(fmt), Some(data)) = (fmt, self.sheets.get_mut(sheet as usize)) else {
+            return;
+        };
+        let cell = data.cells.entry((row, col)).or_insert(Cell {
+            input: String::new(),
+            fmt: NumFmt::General,
+            bold: false,
+        });
+        cell.fmt = fmt;
+        if cell.is_default() {
+            data.cells.remove(&(row, col));
+        }
+    }
+
+    /// What a cell holds now, as an edit that puts it back so: the page's Undo step.
+    fn was_json(&self, sheet: u32, row: u32, col: u32) -> Value {
+        json!({
+            "row": row,
+            "col": col,
+            "input": self.input_at(sheet, row, col),
+            "fmt": fmt_word(self.fmt_at(sheet, row, col)),
+        })
     }
 
     /// One cell as the page draws it.
@@ -358,6 +441,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 pub struct SheetsModule {
@@ -373,6 +459,8 @@ pub struct SheetsModule {
     handoff: Handoff,
     /// The editor lock and the outside-change checks (agent mode design 3.3).
     editors: Editors,
+    /// The order typed dates such as 5/1/2026 are read in (see [`SheetsModule::set_region`]).
+    date_order: Mutex<DateOrder>,
 }
 
 fn blank_workbook() -> Workbook {
@@ -411,12 +499,12 @@ fn calc_words(e: CalcError) -> Value {
 }
 
 /// A cell range of one sheet: sheet index and inclusive 0-based corners.
-struct Area {
-    sheet: usize,
-    r0: u32,
-    c0: u32,
-    r1: u32,
-    c1: u32,
+pub(crate) struct Area {
+    pub sheet: usize,
+    pub r0: u32,
+    pub c0: u32,
+    pub r1: u32,
+    pub c1: u32,
 }
 
 /// `A1` as (row, col), 0-based.
@@ -438,7 +526,7 @@ fn parse_ref(s: &str) -> Option<(u32, u32)> {
 }
 
 /// `A1:B9`, `B2` or `Sheet2!A1:A9` (a quoted sheet name too).
-fn parse_area(range: &str, names: &[&str], here: usize) -> Option<Area> {
+pub(crate) fn parse_area(range: &str, names: &[&str], here: usize) -> Option<Area> {
     let (sheet, area) = match range.rsplit_once('!') {
         Some((s, a)) => {
             let s = s.trim_matches('\'');
@@ -466,7 +554,7 @@ fn kind_of(k: SheetChartKind) -> ChartKind {
     }
 }
 
-fn kind_word(k: ChartKind) -> &'static str {
+pub(crate) fn kind_word(k: ChartKind) -> &'static str {
     match k {
         ChartKind::Bar => "bar",
         ChartKind::Line => "line",
@@ -519,7 +607,25 @@ impl SheetsModule {
             handoff: Handoff::new(export_program.clone()),
             export_program,
             editors: Editors::new(&pikko_state, pid, pid_start, agent_mode),
+            date_order: Mutex::new(DateOrder::default()),
         })
+    }
+
+    /// Typed dates are read in the date order of `locale` (a locale name such as `en_IN.UTF-8`,
+    /// see [`region_locale`]). Until this is called they are read month first.
+    pub fn set_region(&self, locale: &str) {
+        if let Ok(mut order) = self.date_order.lock() {
+            *order = pikko_calc::date_order_for_locale(locale);
+        }
+    }
+
+    /// `input` as a cell keeps it, when that is not what was typed: a date typed with the day
+    /// and the month (5/1/2026) becomes yyyy-mm-dd, read in the region's order. Kept that way,
+    /// it is the same day in a file opened in another region, and in the formula bar it reads
+    /// back as the same day.
+    fn kept_input(&self, input: &str) -> Option<String> {
+        let order = self.date_order.lock().map(|o| *o).unwrap_or_default();
+        pikko_calc::typed_date_as_iso(input, order)
     }
 
     /// Window `win` is gone for good: see [`DocsModule::forget`](crate::DocsModule::forget).
@@ -532,6 +638,7 @@ impl SheetsModule {
             return;
         };
         inner.gone.insert(win);
+        inner.offered.remove(&win);
         if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
             self.editors.close(win, &w);
         }
@@ -778,8 +885,9 @@ impl SheetsModule {
 
     // ------------------------------------------------------------- editing
 
-    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...] }` (the cell first, then
-    /// every cell whose value changed because of it), `{ unsupported, message }`
+    /// Sets one cell of the workbook `book` names. The reply is `{ cells: [...], was: [...] }`
+    /// (the cell first, then every cell whose value changed because of it; `was` is the cell
+    /// as it was, an edit for [`apply`](Self::apply) that puts it back), `{ unsupported, message }`
     /// for a function Sheets doesn't know, or an error in plain words. A
     /// refused input changes nothing.
     pub fn set_cell(
@@ -794,13 +902,16 @@ impl SheetsModule {
         if row >= MAX_ROWS || col >= MAX_COLS {
             return Err(NO_SUCH_CELL.to_owned());
         }
+        let kept = self.kept_input(input);
+        let input = kept.as_deref().unwrap_or(input);
         self.with_book(win, book, |s| {
             s.sheet(sheet)?;
+            let was = s.was_json(sheet, row, col);
             match s.engine.set(sheet as usize, row, col, input) {
                 Ok(changed) => {
-                    s.store(sheet, row, col, input);
+                    s.store_with_format(sheet, row, col, input, None);
                     s.changed();
-                    Ok(json!({ "cells": s.changed_json(&changed) }))
+                    Ok(json!({ "cells": s.changed_json(&changed), "was": [was] }))
                 }
                 Err(e) => match calc_words(e) {
                     Value::String(words) => Err(words),
@@ -873,7 +984,11 @@ impl SheetsModule {
 
     /// Applies a checked list of edits as one step: all of them or none.
     /// `old` values are put back when one of them is refused. They are for the
-    /// workbook `book` names (`info`'s), and never land in another one.
+    /// workbook `book` names (`info`'s), and never land in another one. An edit with a `fmt`
+    /// gives the cell that format; one without keeps the cell's own, and a date put into a
+    /// cell with none shows as a date, as when it is typed. The reply is
+    /// `{ cells: [...], was: [...] }`: `was` is what the cells held before, one edit for each
+    /// of `edits` (in the same order), which put back undo this step.
     pub fn apply(
         &self,
         win: u32,
@@ -884,30 +999,40 @@ impl SheetsModule {
         if edits.len() > MAX_EDITS {
             return Err("That is too many changes at once.".to_owned());
         }
+        let inputs: Vec<String> = edits
+            .iter()
+            .map(|e| self.kept_input(&e.input).unwrap_or_else(|| e.input.clone()))
+            .collect();
         self.with_book(win, book, |s| {
             s.sheet(sheet)?;
             let names: Vec<String> = s.sheets.iter().map(|d| d.name.clone()).collect();
             let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-            for e in edits {
+            for (e, input) in edits.iter().zip(&inputs) {
                 if e.row >= MAX_ROWS || e.col >= MAX_COLS {
                     return Err(NO_SUCH_CELL.to_owned());
                 }
-                validate_cell_input(&e.input, &name_refs).map_err(|e| e.to_string())?;
+                validate_cell_input(input, &name_refs).map_err(|e| e.to_string())?;
             }
-            let mut undo: Vec<(u32, u32, String)> = Vec::new();
+            // Before any of them: a cell edited twice is put back as it was before both.
+            let was: Vec<Value> = edits
+                .iter()
+                .map(|e| s.was_json(sheet, e.row, e.col))
+                .collect();
+            let mut undo: Vec<(u32, u32, String, NumFmt)> = Vec::new();
             let mut touched: Vec<Changed> = Vec::new();
-            for e in edits {
+            for (e, input) in edits.iter().zip(&inputs) {
                 let old = s.input_at(sheet, e.row, e.col);
-                match s.engine.set(sheet as usize, e.row, e.col, &e.input) {
+                let old_fmt = s.fmt_at(sheet, e.row, e.col);
+                match s.engine.set(sheet as usize, e.row, e.col, input) {
                     Ok(changed) => {
-                        s.store(sheet, e.row, e.col, &e.input);
-                        undo.push((e.row, e.col, old));
+                        s.store_with_format(sheet, e.row, e.col, input, e.fmt.map(fmt_of));
+                        undo.push((e.row, e.col, old, old_fmt));
                         touched.extend(changed);
                     }
                     Err(err) => {
-                        for (row, col, old) in undo.into_iter().rev() {
+                        for (row, col, old, fmt) in undo.into_iter().rev() {
                             if s.engine.set(sheet as usize, row, col, &old).is_ok() {
-                                s.store(sheet, row, col, &old);
+                                s.store_with_format(sheet, row, col, &old, Some(fmt));
                             }
                         }
                         return Err(match calc_words(err) {
@@ -923,7 +1048,7 @@ impl SheetsModule {
                 }
             }
             s.changed();
-            Ok(json!({ "cells": s.changed_json(&touched) }))
+            Ok(json!({ "cells": s.changed_json(&touched), "was": was }))
         })
     }
 
@@ -957,7 +1082,7 @@ impl SheetsModule {
             let charts: Vec<Value> = data
                 .charts
                 .iter()
-                .map(|ch| {
+                .map(|(id, ch)| {
                     let series: Vec<Value> = ch
                         .series
                         .iter()
@@ -981,13 +1106,16 @@ impl SheetsModule {
                                         .collect::<Vec<_>>()
                                 })
                                 .unwrap_or_default();
-                            json!({ "name": se.name, "values": values, "labels": labels })
+                            json!({ "name": se.name, "range": se.values, "values": values, "labels": labels })
                         })
                         .collect();
+                    let at = ch.spot();
                     json!({
+                        "id": id,
                         "kind": kind_word(ch.kind),
                         "title": ch.title,
-                        "anchor": [ch.anchor.0, ch.anchor.1],
+                        "anchor": [at.row, at.col],
+                        "size": [at.rows, at.cols],
                         "series": series,
                     })
                 })
@@ -1023,7 +1151,19 @@ impl SheetsModule {
                     return Err(bad.clone());
                 }
             }
-            let rows = data.cells.keys().map(|k| k.0 + 1).max().unwrap_or(0);
+            let cells: Vec<CellEntry> = data
+                .cells
+                .iter()
+                .map(|((row, col), c)| CellEntry {
+                    row: *row,
+                    col: *col,
+                    input: c.input.clone(),
+                    fmt: c.fmt,
+                    bold: c.bold,
+                })
+                .collect();
+            let taken: Vec<ChartSpot> = data.charts.iter().map(|(_, c)| c.spot()).collect();
+            let at = free_chart_spot(&cells, &taken);
             let chart = Chart {
                 kind: kind_of(kind),
                 title: if title.trim().is_empty() {
@@ -1042,7 +1182,8 @@ impl SheetsModule {
                         .map(|l| l.trim().to_owned())
                         .filter(|l| !l.is_empty()),
                 }],
-                anchor: ((rows + 1).min(MAX_ROWS - 1), 0),
+                anchor: (at.row, at.col),
+                size: Some((at.rows, at.cols)),
             };
             // The format's own check, on a small workbook with the same sheet names.
             let probe = Workbook {
@@ -1056,7 +1197,8 @@ impl SheetsModule {
                         col_widths: Vec::new(),
                         cells: Vec::new(),
                         charts: if d.name == data.name {
-                            let mut c = d.charts.clone();
+                            let mut c: Vec<Chart> =
+                                d.charts.iter().map(|(_, c)| c.clone()).collect();
                             c.push(chart.clone());
                             c
                         } else {
@@ -1071,11 +1213,98 @@ impl SheetsModule {
                 assets: BTreeMap::new(),
             })
             .map_err(|e| e.to_string())?;
-            s.sheets[sheet as usize].charts.push(chart);
+            let id = s.next_chart;
+            s.next_chart += 1;
+            s.sheets[sheet as usize].charts.push((id, chart));
+            s.changed();
+            Ok(id)
+        })
+        .and_then(|id| {
+            let mut r = self.charts(win, sheet)?;
+            r["added"] = json!(id);
+            Ok(r)
+        })
+    }
+
+    /// Moves or resizes a chart: it covers the cells `spot` names, or the nearest it may.
+    pub fn chart_place(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+        spot: ChartSpot,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            s.sheet(sheet)?;
+            let ch = s.sheets[sheet as usize]
+                .charts
+                .iter_mut()
+                .find(|(id, _)| *id == chart)
+                .map(|(_, c)| c)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let at = spot.fitted();
+            ch.anchor = (at.row, at.col);
+            ch.size = Some((at.rows, at.cols));
             s.changed();
             Ok(Value::Null)
         })
-        .and_then(|_| self.charts(win, sheet))
+    }
+
+    /// Takes a chart off its sheet. It is kept, for [`Self::chart_restore`], while the workbook
+    /// is open.
+    pub fn chart_remove(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            s.sheet(sheet)?;
+            let charts = &mut s.sheets[sheet as usize].charts;
+            let at = charts
+                .iter()
+                .position(|(id, _)| *id == chart)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let (id, chart) = charts.remove(at);
+            if s.removed.len() >= MAX_REMOVED {
+                s.removed.remove(0);
+            }
+            s.removed.push(Removed {
+                sheet,
+                at,
+                id,
+                chart,
+            });
+            s.changed();
+            Ok(Value::Null)
+        })
+    }
+
+    /// Puts back a chart that was taken off, as it was: in its place among the others too.
+    pub fn chart_restore(
+        &self,
+        win: u32,
+        book: u32,
+        sheet: u32,
+        chart: u32,
+    ) -> Result<Value, String> {
+        self.with_book(win, book, |s| {
+            if s.sheet(sheet)?.charts.len() >= MAX_CHARTS {
+                return Err("This sheet has as many charts as it can hold.".to_owned());
+            }
+            let i = s
+                .removed
+                .iter()
+                .position(|r| r.id == chart && r.sheet == sheet)
+                .ok_or_else(|| NO_SUCH_CHART.to_owned())?;
+            let r = s.removed.remove(i);
+            let charts = &mut s.sheets[sheet as usize].charts;
+            charts.insert(r.at.min(charts.len()), (r.id, r.chart));
+            s.changed();
+            Ok(Value::Null)
+        })
     }
 
     // ------------------------------------------------- the file changing outside
@@ -1295,9 +1524,14 @@ impl SheetsModule {
     }
 
     /// Whether a workbook was kept from an earlier run whose owner is gone.
-    pub fn recover_find(&self) -> Value {
+    pub fn recover_find(&self, win: u32) -> Value {
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_TEXT }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_TEXT })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -1311,9 +1545,32 @@ impl SheetsModule {
             return Err("There's no kept workbook to open.".to_owned());
         };
         let wb: Workbook = serde_json::from_str(&draft.text).map_err(|_| unreadable())?;
+        // The size and shape rules still apply. A formula Plutos cannot calculate, and a sheet
+        // name with a character the Plutos format does not allow, came from an Excel file and are
+        // kept: the kept copy is checked with those two things set aside.
+        let mut probe = wb.clone();
+        let names: Vec<String> = wb.sheets.iter().map(|s| s.name.clone()).collect();
+        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Formulas that name a sheet can't be checked once the sheets are renamed.
+        let renamed = |n: &str| n.chars().any(|c| "[]:*?/\\'!".contains(c));
+        let any_renamed = names.iter().any(|n| renamed(n));
+        for sheet in &mut probe.sheets {
+            for cell in &mut sheet.cells {
+                if validate_cell_input(&cell.input, &name_refs).is_err()
+                    || (any_renamed && cell.input.starts_with('='))
+                {
+                    cell.input.clear();
+                }
+            }
+        }
+        if any_renamed {
+            for (i, sheet) in probe.sheets.iter_mut().enumerate() {
+                sheet.name = format!("Sheet{}", i + 1);
+            }
+        }
         validate(&Container {
             kind: Kind::Sheet,
-            body: Body::Sheet(wb.clone()),
+            body: Body::Sheet(probe),
             assets: BTreeMap::new(),
         })
         .map_err(|_| unreadable())?;
@@ -1326,14 +1583,13 @@ impl SheetsModule {
         Ok(info)
     }
 
-    /// Throws away the kept workbooks (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "sheets")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept workbook window `win` was offered (the person said
+    /// so). Any other kept workbook stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "sheets", &self.drafts, offered);
         Value::Null
     }
 
@@ -1376,7 +1632,10 @@ impl SheetsModule {
         format: SheetExportFormat,
         roots: &Roots,
     ) -> Result<Value, String> {
-        let (target, dirty) = self.with_book(win, book, |s| Ok((s.target.clone(), s.dirty)))?;
+        let (target, dirty, charts) = self.with_book(win, book, |s| {
+            let charts = s.sheets.iter().any(|d| !d.charts.is_empty());
+            Ok((s.target.clone(), s.dirty, charts))
+        })?;
         let target = target.ok_or_else(|| SAVE_FIRST.to_owned())?;
         if dirty {
             return Err(
@@ -1429,7 +1688,9 @@ impl SheetsModule {
         if !status.success() {
             return Err("I couldn't make that copy. Your workbook wasn't changed.".to_owned());
         }
-        Ok(json!({ "name": name, "format": word }))
+        // The PDF has the cells only: the page says so when there are charts.
+        let left_out = charts && word == "pdf";
+        Ok(json!({ "name": name, "format": word, "charts_left_out": left_out }))
     }
 
     // --------------------------------------------------------------- the ask
@@ -1569,9 +1830,58 @@ impl SheetsModule {
     }
 }
 
+/// The locale Sheets reads typed dates by: the region chosen in Settings (`region`; empty
+/// or `None` when there is none), else the first of `LC_ALL`, `LC_TIME` and `LANG` that `env`
+/// has, else nothing (read month first).
+pub fn region_locale(region: Option<&str>, env: impl Fn(&str) -> Option<String>) -> String {
+    region
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            ["LC_ALL", "LC_TIME", "LANG"]
+                .iter()
+                .find_map(|k| env(k).filter(|v| !v.is_empty()))
+        })
+        .unwrap_or_default()
+}
+
+/// Is `input` a date a person typed (2026-12-25, 12/25/2026) or `=TODAY()`, which the engine reads
+/// as a day number (`value`)? Only then does the cell get the Date format.
+fn typed_a_date(input: &str, value: &CalcValue) -> bool {
+    if !matches!(value, CalcValue::Number(_)) {
+        return false;
+    }
+    let t = input.trim();
+    if t.eq_ignore_ascii_case("=TODAY()") {
+        return true;
+    }
+    ['-', '/'].iter().any(|sep| {
+        let parts: Vec<&str> = t.split(*sep).collect();
+        parts.len() == 3
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit()))
+            && parts.iter().any(|p| p.len() == 4)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_is_the_day_on_the_computers_clock() {
+        // 2026-12-25 20:30 UTC.
+        let at = 1798230600_i64;
+        let utc_day = (at / 86_400) as i32;
+        // India, 5.5 hours ahead: it is already 02:00 the next day.
+        assert_eq!(today_days_at(at, 5 * 3600 + 1800), utc_day + 1);
+        // New York, 5 hours behind: still the same day at 15:30,
+        assert_eq!(today_days_at(at, -5 * 3600), utc_day);
+        // and at 02:00 UTC the next morning it is still the evening before.
+        assert_eq!(today_days_at(at + 5 * 3600 + 1800, -5 * 3600), utc_day);
+        assert_eq!(today_days_at(at, 0), utc_day);
+    }
 
     /// A home with one saved workbook (A1 "1"), open in window 1.
     fn saved(dir: &Path) -> (Arc<SheetsModule>, Roots, PathBuf) {
@@ -1669,6 +1979,7 @@ mod tests {
             row: 0,
             col: 0,
             input: input.into(),
+            fmt: None,
         };
         let first = book(m.current(1).unwrap());
         m.apply(1, first, 0, &[edit("2")]).unwrap();

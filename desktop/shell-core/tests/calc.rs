@@ -27,6 +27,55 @@ fn arithmetic_follows_precedence() {
 }
 
 #[test]
+fn very_small_answers_are_never_zero() {
+    // Ten decimals would round these to 0, a wrong answer: they switch to
+    // scientific form, as very large ones do.
+    assert_eq!(calc("0.00001*0.000001").as_deref(), Some("1e-11"));
+    assert_eq!(calc("-0.00001*0.000001").as_deref(), Some("-1e-11"));
+    assert_eq!(calc("1/3000000000").as_deref(), Some("3.333333333e-10"));
+    // A unit answer that two decimals would round to 0 gets more of them.
+    assert_eq!(calc("1 m in km").as_deref(), Some("0.001 km"));
+    assert_eq!(calc("1 mm in km").as_deref(), Some("0.000001 km"));
+    assert_eq!(calc("0.1 mm in km").as_deref(), Some("1e-7 km"));
+    // Small numbers that fit stay as they were, and 0 is still 0.
+    assert_eq!(calc("0.001*0.001").as_deref(), Some("0.000001"));
+    assert_eq!(calc("5 - 5").as_deref(), Some("0"));
+}
+
+#[test]
+fn rounding_noise_near_zero_is_zero() {
+    // Binary fractions leave a trace of the order of 1e-17 where the sum is
+    // 0: that is noise, not a small answer.
+    assert_eq!(calc("0.1+0.2-0.3").as_deref(), Some("0"));
+    assert_eq!(calc("0.3-0.1-0.2").as_deref(), Some("0"));
+    assert_eq!(calc("1.1-1-0.1").as_deref(), Some("0"));
+    // Real small answers stay.
+    assert_eq!(calc("4 mm in km").as_deref(), Some("0.000004 km"));
+    assert_eq!(calc("0.0000001-0.00000005").as_deref(), Some("5e-8"));
+    assert_eq!(calc("1.000001-1").as_deref(), Some("0.000001"));
+}
+
+#[test]
+fn whole_and_long_sums_stay_exact() {
+    // Whole numbers an f64 holds exactly are added exactly.
+    assert_eq!(
+        calc("1000000000000000-1").as_deref(),
+        Some("999999999999999")
+    );
+    assert_eq!(
+        calc("1000000000000001-1000000000000000").as_deref(),
+        Some("1")
+    );
+    // The decimals that were typed are kept, past 15 digits of the larger one.
+    assert_eq!(
+        calc("1234567890.123456-1234567890").as_deref(),
+        Some("0.123456")
+    );
+    // And the noise still goes.
+    assert_eq!(calc("0.1+0.2-0.3").as_deref(), Some("0"));
+}
+
+#[test]
 fn percentages() {
     assert_eq!(calc("15% of 2400").as_deref(), Some("360"));
     assert_eq!(calc("12.5 % of 80").as_deref(), Some("10"));

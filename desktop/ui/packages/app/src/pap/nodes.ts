@@ -410,7 +410,7 @@ class Walk {
     const secure = isSecure(el);
     const role = nodeRole(info, ownText, secure);
     const focused = el === this.active;
-    const actions = actionsOf(el, role, secure, scrollable);
+    const actions = actionsOf(el, role, secure, scrollable, !this.sight && picksValue(el));
     const said = this.sight ? outsideLabels(el, role, isRoot, secure, actions, this.sight) : null;
     const name = said ? said.name : nameOf(el, role, isRoot, secure);
     // A framed page's root shows exactly when its frame does: that is how the
@@ -438,7 +438,7 @@ class Walk {
         node.value = { text: et.text };
         if (et.caret !== undefined) node.text = textInfo(et.caret, et.selectionStart, et.selectionEnd);
       } else {
-        node.value = valueOf(el, role);
+        node.value = !this.sight && picksValue(el) ? { text: textIn(el) } : valueOf(el, role);
         if (focused) node.text = fieldText(el);
       }
     }
@@ -472,7 +472,7 @@ export function liveNode(el: Element, sight?: Sight): { role: PapRole; actions: 
   const boxed = sight && (insideUnread(el) || isFrame(el) || closedShadow(el));
   return {
     role,
-    actions: boxed ? [] : actionsOf(el, role, secure, scrollBox(el) === "scroll"),
+    actions: boxed ? [] : actionsOf(el, role, secure, scrollBox(el) === "scroll", !sight && picksValue(el)),
     enabled: !isDisabled(el, inert),
     secure,
   };
@@ -914,7 +914,14 @@ function fieldText(el: Element): PapTextInfoJson | undefined {
   }
 }
 
-function actionsOf(el: Element, role: PapRole, secure: boolean, scrollable: boolean): number[] {
+/** A choice an app's page draws itself (role="combobox", not a <select>) and
+ * marks as taking set_value: its words are its value. Ours only; an outside
+ * page's mark says nothing. */
+export function picksValue(el: Element): boolean {
+  return el.getAttribute("role") === "combobox" && el.hasAttribute("data-pap-settable");
+}
+
+function actionsOf(el: Element, role: PapRole, secure: boolean, scrollable: boolean, picks: boolean): number[] {
   const a: number[] = [];
   if (PRESSABLE.has(role)) a.push(V.press);
   if (focusable(el)) a.push(V.focus);
@@ -925,6 +932,7 @@ function actionsOf(el: Element, role: PapRole, secure: boolean, scrollable: bool
   // root (an ARIA slider or spin button the app draws has no value to set).
   const native = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
   const settable =
+    picks ||
     isEditableRoot(el) ||
     (native && (TEXT_ENTRY.has(role) || ["Slider", "SpinButton", "ComboBox", "ColorWell"].includes(role)));
   if (!secure && !readOnly && settable) a.push(V.set_value);

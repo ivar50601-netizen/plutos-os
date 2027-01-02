@@ -30,7 +30,7 @@ use crate::pikko::config::RingLimits;
 /// What a ring's tasks ask of the connection's.
 #[derive(Debug)]
 pub enum Ask {
-    Invoke(u32, pb::Invoke),
+    Invoke(u32, Box<pb::Invoke>),
     Snapshot(u32),
     /// This ring isn't read any more.
     Stop(u32),

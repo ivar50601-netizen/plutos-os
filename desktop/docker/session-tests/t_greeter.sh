@@ -174,6 +174,14 @@ rig_assert_eq "$(gt_json 's["notice"]')" None "no notice"
 rig_assert_eq "$(gt_json 's["page_output"]')" "HEADLESS-1" "the page is on the first output"
 rig_assert_eq "$(gt_json 's["wallpaper_outputs"]')" "[]" "one output: no wallpaper windows"
 
+# --- the page is sent the state when it says it listens (surface_ready), not only when it has
+# loaded: what is sent before its listeners are there is lost.
+TOLD_BEFORE="$(gt_json 's["told_page"]')"
+export TOLD_BEFORE
+gt_call '{"call":"surface_ready"}' >/dev/null
+if rig_wait '[ "$(gt_json "s[\"told_page\"]")" -gt "$TOLD_BEFORE" ]' 5; then told=yes; else told=no; fi
+rig_assert_eq "$told" yes "the_page_is_told_its_state_once_it_listens"
+
 # --- empty_password_is_not_submitted
 rig_key Return
 sleep 1

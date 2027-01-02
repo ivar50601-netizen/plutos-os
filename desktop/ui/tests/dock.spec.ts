@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { CannedAsk } from "../src/gen/CannedAsk";
 import type { Event } from "../src/gen/Event";
 import type { IndicatorKind } from "../src/gen/IndicatorKind";
-import { calls, clearCalls, emit, mount } from "./harness";
+import { calls, clearCalls, emit, mount, stopClock } from "./harness";
 
 const ID = "6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d";
 const CHANGE = "0b7a3e21-5c4d-4e6f-9a8b-1c2d3e4f5a6b";
@@ -866,14 +866,17 @@ test("autohide: it slides up and fades in over 200 ms, and goes over 120 ms, by 
 test("autohide: it goes 500 ms after the pointer leaves, and coming back cancels that", async ({ page }) => {
   await openHiding(page);
   await reveal(page);
+  // The page's time moves only when told to, so a slow machine can't use up the 500 ms.
+  await stopClock(page);
   await page.mouse.move(300, 300);
-  await page.waitForTimeout(300);
+  await page.clock.runFor(300);
   await expect(nav(page)).toHaveAttribute("data-shown", "true");
   // Back on the dock before the time is up: it stays.
   await page.mouse.move(720, 850);
-  await page.waitForTimeout(900);
+  await page.clock.runFor(900);
   await expect(nav(page)).toHaveAttribute("data-shown", "true");
   // Away for good: gone, and only the strip takes the pointer again.
+  await page.clock.resume();
   await page.mouse.move(300, 300);
   await expect(nav(page)).toHaveAttribute("data-shown", "false");
   await expect.poll(() => lastRects(page)).toEqual([STRIP]);

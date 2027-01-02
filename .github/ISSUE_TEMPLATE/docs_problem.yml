@@ -1,0 +1,30 @@
+name: Something in the docs is wrong or unclear
+description: A page of the docs says something that isn't true, is hard to follow, or leaves out a step.
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us. A sentence that confused you counts as a bug, even if the software works.
+  - type: input
+    id: page
+    attributes:
+      label: Which page?
+      description: The link to the page, copied from your browser's address bar.
+      placeholder: "https://plutos-os.com/docs/..."
+    validations:
+      required: true
+  - type: textarea
+    id: where
+    attributes:
+      label: Which part?
+      description: Copy the sentence, or give the heading of the section.
+      placeholder: 'The third step under "Before you start".'
+  - type: textarea
+    id: problem
+    attributes:
+      label: What was wrong or confusing?
+      description: What you expected to read, or what happened when you followed it. If you know what it should say, write that too.
+      placeholder: It says to open Settings, but I couldn't find that part of Settings.
+    validations:
+      required: true

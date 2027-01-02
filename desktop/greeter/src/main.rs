@@ -102,6 +102,8 @@ pub struct Greeter {
     switch: bool,
     /// The input types the page has had (test hooks read them).
     dom_types: RefCell<Vec<String>>,
+    /// How many times the page was sent the whole state (test hooks read it).
+    told: Cell<u32>,
 }
 
 fn layout_name() -> Option<String> {
@@ -169,9 +171,19 @@ impl Greeter {
         }
     }
 
+    /// Everything the page shows, sent once it says it listens.
+    fn tell(&self) {
+        // First, so nothing it shows moves before it knows.
+        self.emit(&self.a11y());
+        self.emit(&Event::Greeter(self.state()));
+    }
+
     fn emit(&self, ev: &Event) {
         if let Some(p) = self.page.borrow().as_ref() {
             view::emit(&p.view, ev);
+            if matches!(ev, Event::Greeter(_)) {
+                self.told.set(self.told.get().saturating_add(1));
+            }
         }
     }
 
@@ -510,6 +522,11 @@ impl Greeter {
         self.dom_types.borrow().clone()
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn told(&self) -> u32 {
+        self.told.get()
+    }
+
     pub fn page_view(&self) -> Option<WebView> {
         self.page.borrow().as_ref().map(|p| p.view.clone())
     }
@@ -627,8 +644,6 @@ impl Greeter {
                 return;
             }
             let Some(g) = g.upgrade() else { return };
-            view::emit(v, &g.a11y());
-            view::emit(v, &Event::Greeter(g.state()));
             let g2 = g.clone();
             v.call_async_javascript_function(
                 "return JSON.stringify([...document.querySelectorAll('input')].map(i => i.type));",
@@ -682,8 +697,12 @@ fn make_handler(field: PasswordField, slots: NativeSlots, g: Weak<Greeter>) -> H
                 return Err("The sign-in screen is closing.".into());
             };
             match envelope.body {
-                Call::SurfaceReady
-                | Call::SurfaceSetInputRects { .. }
+                // Not when the page has loaded: what it is told before it listens is lost.
+                Call::SurfaceReady => {
+                    greeter.tell();
+                    Ok(json!(true))
+                }
+                Call::SurfaceSetInputRects { .. }
                 | Call::SurfaceRequestHeight { .. }
                 | Call::SurfaceReleaseKeyboard => Ok(json!(true)),
                 Call::SurfaceSetNativeSlot {
@@ -835,6 +854,7 @@ fn start(app: &gtk4::Application, exit: Rc<Cell<u8>>) -> Option<Rc<Greeter>> {
         exit,
         switch: switch::requested(std::env::args()),
         dom_types: RefCell::default(),
+        told: Cell::new(0),
     });
 
     {

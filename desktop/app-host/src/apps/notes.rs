@@ -433,6 +433,10 @@ fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, String> {
 
 #[async_trait(?Send)]
 impl AppBackend for Notes {
+    fn keeps_unsaved_work(&self) -> bool {
+        true
+    }
+
     async fn handle(&self, call: AppCall, ctx: &AppCtx) -> Result<Value, String> {
         let core = &self.core;
         match call {

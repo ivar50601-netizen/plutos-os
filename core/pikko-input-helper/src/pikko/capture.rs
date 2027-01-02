@@ -30,8 +30,8 @@ use pikko_wl_protocols::plutos_agent::client::plutos_agent_capture_v1::{self, Pl
 
 use super::helper::PikkoHelper;
 use super::layout::{
-    OutputInfo, Px, RgbaFrame, Shown, crop_window, frame_from_shm, frame_to_png, keep_only,
-    origin_most, window_pixels,
+    OutputInfo, Px, RgbaFrame, Shown, Transform, crop_window, frame_from_shm, frame_to_png,
+    keep_only, origin_most, upright, window_pixels,
 };
 use super::teach::{now_ms, without_teach};
 use super::tiles::{self, PxRect};
@@ -88,6 +88,9 @@ pub struct Job {
     // What was used for the copy.
     layout: Option<(u32, u32, u32, Px)>,
     y_invert: bool,
+    /// How the copy is turned against the layout (KB #75): the screen's,
+    /// or what the ext frame says.
+    transform: Transform,
     copying: bool,
     /// What the compositor said changed since the session's last frame
     /// (ext-image-copy-capture's `damage`, Task 35).
@@ -110,6 +113,7 @@ impl Job {
             sc_buffer: None,
             layout: None,
             y_invert: false,
+            transform: Transform::Normal,
             copying: false,
             damage: Vec::new(),
         }
@@ -149,9 +153,20 @@ impl Job {
         self.copying = false;
     }
 
-    /// What changed since the session's last frame, as its frame said.
+    /// What changed since the session's last frame, as its frame said, in
+    /// the upright picture's pixels.
     pub fn take_damage(&mut self) -> Vec<PxRect> {
-        std::mem::take(&mut self.damage)
+        let damage = std::mem::take(&mut self.damage);
+        let Some((w, h, _, _)) = self.layout else {
+            return damage;
+        };
+        damage
+            .into_iter()
+            .map(|r| {
+                let (x, y, rw, rh) = self.transform.box_upright((r.x, r.y, r.w, r.h), w, h);
+                PxRect::new(x, y, rw, rh)
+            })
+            .collect()
     }
 
     /// Gives every object of this capture back to the compositor.
@@ -186,6 +201,13 @@ pub fn start_capture(
     state.next_job += 1;
     let id = state.next_job;
     let mut job = Job::new(id, output_global);
+    // wlr-screencopy says nothing of the turn: the copy is in the screen's
+    // own pixel order, turned as the screen is. An ext frame says it.
+    job.transform = state
+        .outputs
+        .iter()
+        .find(|o| o.global == output_global)
+        .map_or(Transform::Normal, |o| o.transform());
     if !force_screencopy
         && let (Some(source_mgr), Some(copy_mgr)) =
             (&state.ext_source_manager, &state.ext_copy_manager)
@@ -280,7 +302,9 @@ fn read_frame(job: &Job) -> Outcome {
     buf.file
         .read_exact_at(&mut data, 0)
         .map_err(|_| Fail::Other("I couldn't read the screen copy.".into()))?;
+    // Upright (KB #75): every picture meets the layout by offset and scale.
     let frame = frame_from_shm(&data, w, h, stride, px, job.y_invert)
+        .map(|f| upright(f, job.transform))
         .ok_or_else(|| Fail::Other("The screen copy was not what I expected.".into()));
     // The copy's bytes as they came are wiped: only the picture made of
     // them is kept, by whoever asked.
@@ -453,6 +477,16 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u64> for State {
                 let u = |v: i32| u32::try_from(v).unwrap_or(0);
                 job.damage
                     .push(PxRect::new(u(x), u(y), u(width), u(height)));
+            }
+            E::Transform { transform } => {
+                // One it doesn't define: the picture can't be placed.
+                match transform {
+                    WEnum::Value(t) => match Transform::from_wl(u32::from(t)) {
+                        Some(t) => job.transform = t,
+                        None => job.result = Some(Err(Fail::Other(COPY_FAILED.into()))),
+                    },
+                    WEnum::Unknown(_) => job.result = Some(Err(Fail::Other(COPY_FAILED.into()))),
+                }
             }
             E::Ready => job.result = Some(read_frame(job)),
             E::Failed { .. } => job.result = Some(Err(gone_or(st, job, COPY_FAILED))),

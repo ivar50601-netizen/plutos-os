@@ -1,5 +1,5 @@
 [Unit]
-Description=Pikko phone link
+Description=Plutos phone link
 Documentation=https://github.com/plutos-operating-system/plutos-os
 # Off unless phone control is switched on: Settings makes this file, and
 # removing it stops the service. `systemctl --user enable` alone does nothing.

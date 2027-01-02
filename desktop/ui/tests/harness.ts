@@ -9,7 +9,7 @@ import { readFileSync, statSync } from "node:fs";
 import { extname, join, normalize, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import * as esbuild from "esbuild";
-import type { FrameLocator, Page } from "@playwright/test";
+import { expect, type FrameLocator, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { MockReply } from "../src/lib/mock-bridge";
 import type { MockBook, MockClock, MockFs, MockNote } from "../src/lib/mock-appbridge";
@@ -18,10 +18,12 @@ export type { MockApp, MockBook, MockClock, MockFs, MockItem, MockNote, MockZip 
 const UI = resolve(import.meta.dirname, "..");
 const DIST = join(UI, "dist");
 // The apps in their own folders (desktop/apps/<dir>/app.toml), as apps-gen
-// lists them: each opens at its manifest's window size.
-const FRAMEWORK_APPS: { command: string; width: number; height: number }[] = JSON.parse(
+// lists them: each page opens at its manifest's window size, less the top
+// (40 px, app-host's top.rs) of a window that draws its own.
+const FRAMEWORK_APPS: { command: string; width: number; height: number; top_tabs: boolean }[] = JSON.parse(
   readFileSync(resolve(UI, "../apps/apps.gen.json"), "utf8"),
 ).apps;
+const OWN_TOP = 40;
 const WALLPAPERS = resolve(UI, "../session/data/wallpapers");
 const WALLPAPER = join(WALLPAPERS, "sunrise.jpg");
 // The host serves the bundled wallpapers to the picker as
@@ -209,7 +211,8 @@ export interface MountAppOptions {
   page?: string;
   /** Settings: a fragment already in the URL ("sound" for `#sound`). */
   hash?: string;
-  /** Settings and Clock: the page's size; the default is 900x900, and 560x664 for Clock. */
+  /** Settings, the store, Camera and the apps in their own folders: the page's size; Settings'
+   * is 900x900 unless this says otherwise, and an app in its own folder's its manifest's window. */
   size?: { width: number; height: number };
   /** Sheets: the workbook the host holds (every `sheets_*` call uses it). */
   book?: MockBook;
@@ -222,7 +225,7 @@ export interface MountAppOptions {
 /**
  * Opens a built app page (dist/apps/<app>/) at its window size (an app in its
  * own folder: its manifest's; 380x600 for
- * the Calculator, 960x640 for Notes and the Viewer) with src/lib/mock-appbridge.ts in place of the app host,
+ * the Calculator, 960x640 for Notes, the Viewer, Photos and Music) with src/lib/mock-appbridge.ts in place of the app host,
  * under the same CSP as the surfaces, and waits until the page has drawn its
  * first frame and the host has answered `app_ready`.
  */
@@ -239,20 +242,18 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   const framework = FRAMEWORK_APPS.find((a) => a.command === app);
   await page.setViewportSize(
     framework
-      ? { width: framework.width, height: framework.height }
-      : app === "notes" || app === "viewer"
+      ? (opts.size ?? { width: framework.width, height: framework.height - (framework.top_tabs ? OWN_TOP : 0) })
+      : app === "notes" || app === "viewer" || app === "photos" || app === "music"
         ? { width: 960, height: 640 }
         : app === "office" || app === "files" || app === "browser"
           ? { width: 1200, height: 720 }
           : app === "settings"
             ? (opts.size ?? { width: 900, height: 900 })
-            : app === "clock"
-              ? (opts.size ?? { width: 560, height: 664 })
-              : app === "store"
-                ? (opts.size ?? { width: 1000, height: 680 })
-                : app === "camera"
-                  ? (opts.size ?? { width: 960, height: 220 })
-                  : { width: 380, height: 600 },
+            : app === "store"
+              ? (opts.size ?? { width: 1000, height: 680 })
+              : app === "camera"
+                ? (opts.size ?? { width: 960, height: 220 })
+                : { width: 380, height: 600 },
   );
   await page.addInitScript({ content: appMockScript });
   await page.addInitScript(
@@ -280,7 +281,8 @@ export async function mountApp(page: Page, app: string, opts: MountAppOptions = 
   await page.goto(`${base}/apps/${app}/index.html${opts.hash ? `#${opts.hash}` : ""}`);
   await page.waitForFunction(() => window.__mockApp!.calls.some((c) => c.call === "app_ready"));
   if (app === "clock") await page.getByRole("main").waitFor();
-  if (app === "notes") {
+  // A refused list leaves no New note button to wait for.
+  if (app === "notes" && !(opts.replies?.["notes_list"] as { err?: unknown } | undefined)?.err) {
     await page.getByRole("button", { name: "New note" }).waitFor();
     await page.evaluate(
       () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))),
@@ -305,7 +307,18 @@ export function setReply(page: Page, call: string, value: unknown) {
 
 /** Sends an event to an app page, as the host does (the event's JSON text). */
 export function emitApp(page: Page, event: unknown) {
-  return page.evaluate((e) => window.__pikko!.onEvent(JSON.stringify(e)), event);
+  return page.evaluate((e) => {
+    // An invoke carries the token its page (its tab's, for a tab) last
+    // opened with, as the host's do, unless the test names one.
+    const ev = e as { event?: unknown; tab?: unknown; token?: unknown };
+    if (ev.event === "pap_invoke" && !("token" in ev)) {
+      const m = window.__mockApp!;
+      const calls = m.calls as unknown as { call: string; args?: { token?: string } }[];
+      const i = calls.findLastIndex((c, at) => c.call === "pap_open" && m.tabs[at] === ev.tab);
+      ev.token = calls[i]?.args?.token ?? "";
+    }
+    window.__pikko!.onEvent(JSON.stringify(ev));
+  }, event);
 }
 
 /** The calls an app page made so far (bodies, in order). */
@@ -318,17 +331,18 @@ export function appCallTabs(page: Page) {
   return page.evaluate(() => [...window.__mockApp!.tabs]);
 }
 
-/** Presses an editor's file command (New, Open, Save as, Close): a button in
- * Sheets and Slides, an item under More in Docs (as drawn in PvOffice). */
+/** Presses one of the commands under More in an editor's bar (New, Open, Save
+ * as, Close...), the same in Docs, Sheets and Slides. */
 export async function fileCommand(frame: FrameLocator, name: string): Promise<void> {
-  const more = frame.getByRole("button", { name: "More", exact: true });
-  const button = frame.getByRole("button", { name, exact: true });
-  // Wait for the editor's bar to be drawn before asking which kind it is.
-  await more.or(button).first().waitFor();
-  if ((await more.count()) > 0) {
-    await more.click();
-    await frame.getByRole("menuitem", { name, exact: true }).click();
-  } else {
-    await button.click();
-  }
+  await frame.getByRole("button", { name: "More", exact: true }).click();
+  await frame.getByRole("menuitem", { name, exact: true }).click();
+}
+
+/** Picks a choice by its words from one of the editors' lists (Pick.tsx). */
+export async function pickFrom(frame: FrameLocator, label: string, choice: string): Promise<void> {
+  const button = frame.getByRole("combobox", { name: label, exact: true });
+  await button.click();
+  await frame.getByRole("option", { name: choice, exact: true }).click();
+  await expect(button).toHaveText(choice);
+  await expect(frame.getByRole("listbox")).toHaveCount(0);
 }

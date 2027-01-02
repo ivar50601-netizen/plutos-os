@@ -49,6 +49,10 @@ PY
 shows() { on_screen | grep -cF -- "$1" >/dev/null; }
 # (An editor's frame is named "Document: Essay…": not that one.)
 has_keys() { on_screen | grep -c -- "^\*[^:]*:$1:\([^ ]\|$\)" >/dev/null; }
+# The cell $1 ("A1") of the workbook has the keyboard. It is the selected one,
+# and it is what the accessibility bus gives the focus, not the grid around it.
+# Its name is where it is, then what it holds: "A1, Monsoon"; "A1" when empty.
+cell_has_keys() { on_screen | grep -c -- "^\*table cell:$1[,:]" >/dev/null; }
 
 # Fails with what there is to see.
 fail_seen() {

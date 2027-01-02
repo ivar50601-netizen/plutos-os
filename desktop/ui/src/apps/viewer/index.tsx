@@ -13,8 +13,7 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ViewerChunk } from "../../gen/apps/ViewerChunk";
 import type { ViewerInfoReply } from "../../gen/apps/ViewerInfoReply";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
 import "./viewer.css";
 
@@ -116,6 +115,7 @@ function Viewer({ app }: { app: AppApi }) {
   const [raw, setRaw] = useState("");
   const [next, setNext] = useState<number | null>(null);
   const [lossy, setLossy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const [more, setMore] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [zoom, setZoom] = useState(() => restoredZoom(app.restored));
   const [prose, setProse] = useState(false);
@@ -179,6 +179,11 @@ function Viewer({ app }: { app: AppApi }) {
     );
   };
 
+  const edit = (): void => {
+    setRefused(null);
+    appCall({ call: "viewer_edit" }).catch((e: unknown) => setRefused(words(e)));
+  };
+
   const zoomTo = (z: number): void => {
     const v = clampZoom(z);
     setZoom(v);
@@ -193,6 +198,13 @@ function Viewer({ app }: { app: AppApi }) {
     const m = matches[at];
     if (finding && m && pre.current && scroller.current) reveal(pre.current, scroller.current, m);
   }, [matches, at, finding]);
+
+  // Esc and the Close button: clear the search and give the page the focus.
+  const closeFind = (): void => {
+    setFinding(false);
+    setQuery("");
+    scroller.current?.focus();
+  };
 
   const step = (by: number): void => {
     if (matches.length > 0) setAt((i) => (i + by + matches.length) % matches.length);
@@ -230,9 +242,7 @@ function Viewer({ app }: { app: AppApi }) {
         zoomTo(100);
       } else if (e.key === "Escape" && finding) {
         e.preventDefault();
-        setFinding(false);
-        setQuery("");
-        scroller.current?.focus();
+        closeFind();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -310,6 +320,9 @@ function Viewer({ app }: { app: AppApi }) {
           <button type="submit" aria-label="Next match">
             Next
           </button>
+          <button type="button" aria-label="Close find" onClick={closeFind}>
+            Close
+          </button>
         </form>
       ) : null}
       <div class="scroll" ref={scroller} tabIndex={0} role="region" aria-label="File text">
@@ -323,34 +336,32 @@ function Viewer({ app }: { app: AppApi }) {
           </pre>
         )}
       </div>
-      {next !== null || lossy || more.error !== null ? (
-        <div class="bar" data-part="more">
-          {next !== null ? (
-            <>
-              <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
-              <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
-                Show more
-              </button>
-            </>
-          ) : null}
-          {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
-          {more.error !== null ? (
-            <span class="error" role="alert">
-              {more.error}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
+      <div class="bar" data-part="more">
+        {next !== null ? (
+          <>
+            <span role="status">Showing the first {Math.round(next / (1024 * 1024))} MB.</span>
+            <button type="button" class="primary" disabled={more.busy} onClick={showMore}>
+              Show more
+            </button>
+          </>
+        ) : null}
+        {lossy ? <span class="lossy">Some characters couldn't be read and show as {"\u{FFFD}"}.</span> : null}
+        {more.error !== null ? (
+          <span class="error" role="alert">
+            {more.error}
+          </span>
+        ) : null}
+        {refused !== null ? (
+          <span class="error" role="alert">
+            {refused}
+          </span>
+        ) : null}
+        <button type="button" class="edit" onClick={edit}>
+          Edit
+        </button>
+      </div>
     </main>
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
-// lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Viewer app={app} />, { look: "light" });

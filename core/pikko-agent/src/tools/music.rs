@@ -36,6 +36,30 @@ pub enum MusicBusError {
     Failed,
 }
 
+/// What a D-Bus error reply to `PlayMix` means: the bus knows no Music app
+/// (none running and none it can start) is "not installed"; anything else is
+/// a failure.
+pub fn bus_error(name: &str) -> MusicBusError {
+    match name {
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => MusicBusError::NotInstalled,
+        _ => MusicBusError::Failed,
+    }
+}
+
+/// What a failed `PlayMix` call means. zbus 6 reports the bus's own errors
+/// (`ServiceUnknown`, `NameHasNoOwner`, ...) as `zbus::Error::FDO`, and any
+/// other error reply as a `MethodError`: both carry the error's name.
+#[cfg(target_os = "linux")]
+pub fn call_error(e: &zbus::Error) -> MusicBusError {
+    use zbus::DBusError;
+    match e {
+        zbus::Error::MethodError(name, _, _) => bus_error(name.as_str()),
+        zbus::Error::FDO(e) => bus_error(e.name().as_str()),
+        _ => MusicBusError::Failed,
+    }
+}
+
 /// Calls `PlayMix` on the session bus.
 #[async_trait]
 pub trait MusicBus: Send + Sync {
@@ -143,16 +167,8 @@ impl MusicBus for SessionMusicBus {
         };
         match tokio::time::timeout(Duration::from_secs(15), call).await {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(zbus::Error::MethodError(name, _, _)))
-                if matches!(
-                    name.as_str(),
-                    "org.freedesktop.DBus.Error.ServiceUnknown"
-                        | "org.freedesktop.DBus.Error.NameHasNoOwner"
-                ) =>
-            {
-                Err(MusicBusError::NotInstalled)
-            }
-            Ok(Err(_)) | Err(_) => Err(MusicBusError::Failed),
+            Ok(Err(e)) => Err(call_error(&e)),
+            Err(_) => Err(MusicBusError::Failed),
         }
     }
 }

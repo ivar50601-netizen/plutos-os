@@ -44,7 +44,7 @@ done
 # desktop/apps/apps.gen.sh, which the Dockerfile copies in beside this script).
 # shellcheck source=../apps/apps.gen.sh
 . "$(dirname "$0")/apps.gen.sh"
-ENTRIES="Calculator Camera Clock Files Notes Office Terminal Viewer $APPS_GEN_ENTRIES"
+ENTRIES="Browser Calculator Calendar Camera Contacts Editor Files Notes Office Terminal Video Viewer $APPS_GEN_ENTRIES"
 for a in $ENTRIES; do
   f="/usr/share/applications/org.pikkoos.$a.desktop"
   [ -f "$f" ] || fail "$f is missing"
@@ -113,6 +113,19 @@ grep -qx 'application/pdf=org.pikkoos.Viewer.desktop' /usr/share/applications/pi
   fail "pikko-mimeapps.list: application/pdf"
 grep -qx 'text/plain=org.pikkoos.Viewer.desktop' /usr/share/applications/pikko-mimeapps.list ||
   fail "pikko-mimeapps.list: text/plain"
+grep -qx 'text/calendar=org.pikkoos.Calendar.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list: text/calendar"
+grep -qx 'MimeType=text/calendar;' /usr/share/applications/org.pikkoos.Calendar.desktop ||
+  fail "the Calendar entry's MimeType"
+# What the Video player always plays, as the Camera makes it. It is offered for the rest too.
+for m in webm ogg; do
+  grep -qx "video/$m=org.pikkoos.Video.desktop" /usr/share/applications/pikko-mimeapps.list ||
+    fail "pikko-mimeapps.list: video/$m"
+done
+grep -qx 'text/vcard=org.pikkoos.Contacts.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list: text/vcard"
+grep -qx 'MimeType=text/vcard;' /usr/share/applications/org.pikkoos.Contacts.desktop ||
+  fail "the Contacts entry's MimeType"
 # Every entry runs a program the packages ship.
 grep -qx 'Exec=pikko-app calculator' /usr/share/applications/org.pikkoos.Calculator.desktop ||
   fail "the Calculator entry's Exec"
@@ -164,13 +177,32 @@ gst-launch-1.0 -q -e videotestsrc num-buffers=30 ! videoconvert ! vp8enc deadlin
   webmmux name=mux ! filesink location=/tmp/cam.webm || fail "camera smoke: WebM (VP8 + Opus)"
 [ "$(head -c4 /tmp/cam.webm | xxd -p)" = 1a45dfa3 ] || fail "camera smoke: not a WebM"
 echo "camera: JPEG and WebM smoke OK"
+for el in playbin3 scaletempo matroskademux oggdemux vp8dec vp9dec theoradec opusdec vorbisdec; do
+  gst-inspect-1.0 "$el" >/dev/null 2>&1 || fail "GStreamer element $el (Video player) is not installed by pikko-apps' Depends"
+done
 
 # Plutos Browser (Task 45a): the binary, for `pikko-browser --doctor` and the
-# ready-made web apps; its own desktop entry comes with the image (Task 45l). The pikko-browser package is
-# the Firefox add-on's, so pikko-apps owns the binary.
+# ready-made web apps. The pikko-browser package is the Firefox add-on's, so
+# pikko-apps owns the binary.
 [ -x /usr/bin/pikko-browser ] || fail "/usr/bin/pikko-browser is missing or not executable"
 dpkg-query -L pikko-apps | grep -qx /usr/bin/pikko-browser || fail "pikko-apps does not own /usr/bin/pikko-browser"
-[ ! -e /usr/share/applications/org.pikkoos.Browser.desktop ] || fail "the browser has a desktop entry before Task 45l"
+# Its entry in the app list (Task 45l; validated with the others above): it
+# starts the browser, its windows are the browser's, and its icon is ours.
+B=/usr/share/applications/org.pikkoos.Browser.desktop
+dpkg-query -L pikko-apps | grep -qx "$B" || fail "pikko-apps does not own $B"
+grep -qx 'Exec=pikko-browser' "$B" || fail "the Browser entry's Exec"
+grep -qx 'StartupWMClass=org.pikkoos.Browser' "$B" || fail "the Browser entry's windows are not the browser's"
+grep -qx 'Icon=org.pikkoos.Browser' "$B" || fail "the Browser entry's Icon"
+grep -qx 'NoDisplay=true' "$B" && fail "the Browser entry is hidden from the Apps grid"
+# Firefox stays the default browser until the 50-site count (Task 45k): the
+# entry claims no MIME type, and the default-app list never names it.
+! grep -q '^MimeType=' "$B" || fail "the Browser entry claims MIME types before the 50-site count"
+! grep -q 'org.pikkoos.Browser.desktop' /usr/share/applications/pikko-mimeapps.list ||
+  fail "pikko-mimeapps.list makes Plutos Browser a default before the 50-site count"
+# WebKit's page sandbox: bubblewrap and the D-Bus proxy come with the package.
+for f in /usr/bin/bwrap /usr/bin/xdg-dbus-proxy; do
+  [ -x "$f" ] || fail "$f is missing (the browser's page sandbox)"
+done
 # Its AppArmor profile: a conffile that gives userns to /usr/bin/pikko-browser
 # only (never to bwrap, never to another path), and that AppArmor's own parser
 # accepts (-Q: parse and compile without loading).
@@ -215,7 +247,7 @@ grep -q "^EasyPrivacy $v (GPL-3.0-or-later OR CC-BY-SA-3.0+) <https://easylist.t
 echo "browser: tracker list OK ($n rules, EasyPrivacy $v)"
 
 for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/bin/pikko-camera /usr/libexec/pikko/pikko-scan \
-  /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
+  /usr/libexec/pikko/pikko-ringer /usr/libexec/pikko/pikko-reminders /usr/bin/pikko-browser; do
   out="$(ldd "$b" 2>&1)" || fail "ldd $b: $out"
   ! grep -q 'not found' <<<"$out" || fail "$b misses a library: $out"
 done
@@ -225,7 +257,7 @@ done
 # PIKKO_PAP_HELPER_EXE among them: a shipped app talks to the installed
 # helper only).
 HOOKS='AppTest1|TerminalTest1|PIKKO_APP_TEST|PIKKO_TERMINAL_DATA|PIKKO_NOTIFY_AFTER_S|PIKKO_TEST|PIKKO_TEST_APPS_DIR|PIKKO_HIDE_AFTER_S|PIKKO_UI_TESTPAGE|PIKKO_PAP_HELPER_EXE|Plutos test app'
-for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer /usr/bin/pikko-browser; do
+for b in /usr/bin/pikko-app /usr/bin/pikko-terminal /usr/bin/pikko-drafts /usr/libexec/pikko/pikko-ringer /usr/libexec/pikko/pikko-reminders /usr/bin/pikko-browser; do
   n="$(strings "$b" | grep -cE -- "$HOOKS" || true)"
   [ "$n" = 0 ] || fail "$b contains $n test hook strings: $(strings "$b" | grep -oE -- "$HOOKS" | sort -u | tr '\n' ' ')"
 done
@@ -267,7 +299,7 @@ done
 # after asking); flatpak is (the App Store's Flathub source).
 deps="$(dpkg-query -W -f='${Depends}\n' pikko-apps)"
 ! grep -Eq '(^|[ ,|])(snapd|snap)([ ,|(]|$)' <<<"$deps" || fail "pikko-apps depends on snapd: $deps"
-for want in pikko-desktop libwebkitgtk-6.0-4 libgtk4-layer-shell0 gvfs-backends udisks2 fonts-inter fonts-sora fonts-ibm-plex fonts-noto-core libvte-2.91-gtk4-0 pipewire-bin tzdata wireplumber; do
+for want in pikko-desktop libwebkitgtk-6.0-4 libgtk4-layer-shell0 gvfs-backends udisks2 fonts-inter fonts-sora fonts-ibm-plex fonts-noto-core libvte-2.91-gtk4-0 pipewire-bin tzdata wireplumber bubblewrap xdg-dbus-proxy; do
   grep -q "$want" <<<"$deps" || fail "pikko-apps does not depend on $want: $deps"
 done
 
@@ -326,6 +358,13 @@ grep -qx 'Wants=pikko-drafts.service' $U/pikko-session.target.d/pikko-drafts.con
 RUNTIME="$(mktemp -d)"
 chmod 700 "$RUNTIME"
 out="$(XDG_RUNTIME_DIR="$RUNTIME" systemd-analyze verify --user $U/pikko-drafts.service 2>&1)" || fail "systemd-analyze verify pikko-drafts.service: $out"
+
+# Calendar's reminders: a small program without GTK that runs all the time.
+R=/usr/libexec/pikko/pikko-reminders
+! ldd $R | grep -qiE 'gtk|glib|gobject|webkit' || fail "pikko-reminders links GTK or GLib: $(ldd $R)"
+grep -qx "ExecStart=$R" $U/pikko-reminders.service || fail "pikko-reminders.service ExecStart"
+grep -qx 'Wants=pikko-reminders.service' $U/pikko-session.target.d/pikko-reminders.conf || fail "pikko-reminders' drop-in"
+out="$(XDG_RUNTIME_DIR="$RUNTIME" systemd-analyze verify --user $U/pikko-reminders.service 2>&1)" || fail "systemd-analyze verify pikko-reminders.service: $out"
 
 # Alarms and timers: a small program without GTK, started with the session and
 # again by the bus when someone calls it.

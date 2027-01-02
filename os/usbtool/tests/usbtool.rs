@@ -558,3 +558,40 @@ fn unbuffered_handles_get_aligned_buffers() {
     write_with(&s.iso, &dev, &confirm("Raw Stick"), &|_| {}, &disk.opener()).unwrap();
     assert_eq!(&disk.data.borrow()[..bytes.len()], &bytes[..]);
 }
+
+// ---------------------------------------------------------------- command line
+
+fn run_cli(args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_pikko-usb"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn cli_help_prints_the_usage_on_stdout_and_exits_0() {
+    for flag in ["--help", "-h"] {
+        let out = run_cli(&[flag]);
+        assert_eq!(out.status.code(), Some(0), "{flag}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.starts_with("usage: pikko-usb --list\n"),
+            "{flag}: {stdout}"
+        );
+        assert!(out.stderr.is_empty(), "{flag}");
+    }
+}
+
+#[test]
+fn cli_unknown_option_prints_the_usage_on_stderr_and_exits_2() {
+    for args in [&["--nope"][..], &[][..], &["--help", "extra"][..]] {
+        let out = run_cli(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("usage: pikko-usb --list\n"),
+            "{args:?}: {stderr}"
+        );
+    }
+}

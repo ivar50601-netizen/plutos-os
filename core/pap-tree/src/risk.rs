@@ -583,8 +583,9 @@ pub struct PageMarks {
     /// URL": where it goes, as written.
     pub goes_to: Option<String>,
     /// "link to this site", "link to another site", "form to this site",
-    /// "form to another site" (Task 44c): what it is ("link" or "form")
-    /// and whether it leaves the page's site.
+    /// "form to another site" (Task 44c), and "… to something that isn't a
+    /// website": what it is ("link" or "form") and whether it leaves the
+    /// page's site.
     pub leads: Option<(String, bool)>,
 }
 
@@ -643,9 +644,14 @@ pub fn page_marks(description: &str) -> PageMarks {
             out.goes_to = Some(to.trim().to_string());
         } else if let Some((what, place)) = mark.split_once(" to ")
             && matches!(what, "link" | "form")
-            && matches!(place, "this site" | "another site")
+            && matches!(
+                place,
+                "this site" | "another site" | "something that isn't a website"
+            )
         {
-            let elsewhere = place == "another site";
+            // Mail, a phone number or any other address with no site
+            // leaves the page as another site does.
+            let elsewhere = place != "this site";
             // Once said to leave the site, it leaves it.
             let before = out.leads.as_ref().is_some_and(|(_, e)| *e);
             out.leads = Some((what.to_string(), elsewhere || before));
@@ -703,7 +709,11 @@ pub fn has_words(text: &str) -> bool {
 ///   or whose words on screen differ from its name, is send: it asks first
 ///   and shows its pixels. Typing has its own rule (agentd's);
 /// - on a page, a press of a button inside a form whose shape no mark says
-///   (the bridge's route) is send (ADR-0044).
+///   (the bridge's route) is send (ADR-0044);
+/// - on a page, a link that leaves the page's site (to another site, or
+///   to an address that isn't a website) is at least change: it takes the
+///   tab somewhere else. A link to the page's own site is judged by its
+///   words alone, so following one never asks by itself ([`leaves_site`]).
 ///
 /// agentd judges with it, and the helper checks again with it on the tree
 /// that was judged, so both read the same marks.
@@ -752,7 +762,42 @@ pub fn node_risk(verb: &str, label: &str, path: &[&Node]) -> Risk {
     {
         risk = risk.max(Risk::Send);
     }
+    if on_page && leaves_site(n, &marks, site_of(path)) {
+        risk = risk.max(Risk::Change);
+    }
     risk
+}
+
+/// Whether node `n`, with `marks`, on a page of `page` (its site), is a
+/// link that leaves that site: the helper's hint says so, or the address
+/// it goes to has another site, or none. Only a link: a form's address is
+/// judged by its own rule (a form to another site is a send).
+pub fn leaves_site(n: &Node, marks: &PageMarks, page: Option<&str>) -> bool {
+    if let Some((what, elsewhere)) = &marks.leads {
+        return what == "link" && *elsewhere;
+    }
+    let link = n.role == Role::Link || marks.shape.as_deref() == Some("link");
+    link && marks
+        .goes_to
+        .as_deref()
+        .is_some_and(|to| crate::Site::from_url(to).as_ref().map(crate::Site::as_str) != page)
+}
+
+/// The site a link on a page goes to, when it leaves the page's site
+/// ([`leaves_site`]): `Some(None)` for an address that isn't a website.
+/// None for anything that stays, or isn't a link.
+pub fn link_destination(n: &Node, page: Option<&str>) -> Option<Option<String>> {
+    let marks = page_marks(&n.description);
+    if !leaves_site(n, &marks, page) {
+        return None;
+    }
+    Some(
+        marks
+            .goes_to
+            .as_deref()
+            .and_then(crate::Site::from_url)
+            .map(|s| s.as_str().to_string()),
+    )
 }
 
 /// `text`'s words, in small letters. With `marks`, a combining mark is part

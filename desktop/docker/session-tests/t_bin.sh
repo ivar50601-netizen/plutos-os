@@ -132,8 +132,14 @@ expect() { # PATTERN TIMEOUT WHAT
 names_in() { find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
 
 # ------------------------------------------------------------ the purge
-rig_wait '[ ! -e "$TRASH/files/expired.txt" ]' 20 ||
-  rig_assert_eq "kept" "purged" "the expired Plutos-era item goes at start"
+# The purge takes one item at a time, in the folder's own order, and an item's
+# .trashinfo after the item: wait for both expired items and their .trashinfo
+# (-L: old-link is a link, there even if its target weren't).
+gone() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
+for item in expired.txt old-link; do
+  rig_wait 'gone "$TRASH/files/$item" && gone "$TRASH/info/$item.trashinfo"' 20 ||
+    rig_assert_eq "kept" "purged" "the expired Plutos-era item $item goes at start"
+done
 rig_assert_eq "$(names_in "$TRASH/files")" \
   "before-pikko.txt notes.txt plan.txt unreadable.txt " "only the expired items went"
 rig_assert_eq "$(names_in "$TRASH/info")" \

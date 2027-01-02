@@ -1,4 +1,5 @@
-// Photos (board: "Photos: library, viewer, edits on device"). The library is
+// Photos (board: PvPhotos): the photos under the month they are from, with the
+// groups beside them. The library is
 // the Pictures folder, looked through in the background by the host; this page
 // asks for groups and 200 photos at a time and draws them. Everything happens
 // on this device: there is no face recognition and no cloud. Names and places
@@ -115,24 +116,6 @@ function Photos({ app }: { app: AppApi }) {
   const place = by === "place";
   return (
     <div class="photos">
-      <div class="ph-bar" hidden={viewing !== null}>
-        <span class="ph-title">Photos</span>
-        <div class="ph-by" role="radiogroup" aria-label="Group photos by">
-          {(["month", "place"] as const).map((b) => (
-            <button
-              key={b}
-              type="button"
-              role="radio"
-              class="ph-key"
-              aria-checked={by === b}
-              onClick={() => setBy(b)}
-            >
-              {b === "month" ? "By month" : "By place"}
-            </button>
-          ))}
-        </div>
-        <span class="ph-device">Edits happen on this device</span>
-      </div>
       {notice && viewing === null ? (
         <p class="ph-notice" data-bad={notice.bad ? "true" : "false"} role={notice.bad ? "alert" : "status"}>
           <span dir="auto">{notice.text}</span>
@@ -144,7 +127,9 @@ function Photos({ app }: { app: AppApi }) {
       {scan.running ? (
         <p class="ph-scan" role="status">
           <span>
-            {scan.total > 0 ? `Looking through ${scan.total.toLocaleString()} photos…` : "Looking for photos…"}
+            {scan.total > 0
+              ? `Looking through ${scan.total === 1 ? "1 photo" : `${scan.total.toLocaleString()} photos`}…`
+              : "Looking for photos…"}
           </span>
           <button type="button" class="ph-key" onClick={cancel}>
             Cancel
@@ -160,6 +145,13 @@ function Photos({ app }: { app: AppApi }) {
       ) : null}
       <div class="ph-body" hidden={viewing !== null}>
         <nav class="ph-groups" aria-label="Groups">
+          <div class="ph-by" role="radiogroup" aria-label="Group photos by">
+            {(["month", "place"] as const).map((b) => (
+              <button key={b} type="button" role="radio" class="ph-key" aria-checked={by === b} onClick={() => setBy(b)}>
+                {b === "month" ? "By month" : "By place"}
+              </button>
+            ))}
+          </div>
           <button type="button" class="ph-group" aria-current={group === "all"} onClick={() => setGroup("all")}>
             <span>All photos</span>
           </button>
@@ -183,10 +175,12 @@ function Photos({ app }: { app: AppApi }) {
               <span class="ph-n">{g.count.toLocaleString()}</span>
             </button>
           ))}
+          <p class="ph-device">Edits happen on this device</p>
         </nav>
         <div class="ph-main">
           <Library
             group={group}
+            heading={group !== "all" ? (groups.find((g) => g.key === group)?.title ?? "") : place ? "All photos" : null}
             generation={generation}
             focusIndex={focus}
             onOpen={setViewing}

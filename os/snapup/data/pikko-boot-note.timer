@@ -1,0 +1,16 @@
+[Unit]
+Description=Tell the person, at most once a day, that an update has waited 3 days for a restart
+# Image only: Task 27 creates this marker, so on a converted machine the timer does nothing.
+ConditionPathExists=/var/lib/pikko/snapup/enabled
+PartOf=pikko-session.target
+After=pikko-session.target
+
+[Timer]
+# Every hour; the program itself says it only after 3 days of waiting, and at most once a day,
+# so a computer that is never restarted properly is still told (plutos-os#743).
+OnCalendar=hourly
+RandomizedDelaySec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=pikko-session.target

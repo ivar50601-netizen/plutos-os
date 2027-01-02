@@ -4,8 +4,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::calendar::{
+    CalendarDraft, MAX_CALENDAR_DAYS, MAX_CALENDAR_ID, MAX_CALENDAR_NOTES, MAX_CALENDAR_PLACE,
+    MAX_CALENDAR_REMINDERS, MAX_CALENDAR_TITLE, MAX_CALENDAR_ZONE,
+};
 use crate::call::{AppCall, AppEnvelope, AppId, AppNs, allowed};
-use crate::clock::{MAX_CLOCK_DAYS, MAX_CLOCK_NAME, MAX_CLOCK_TEXT, MAX_CLOCK_TIMER_S};
+use crate::contacts::MAX_CONTACTS_QUERY;
+use crate::video::{MAX_VIDEO_SPEED, MIN_VIDEO_SPEED};
 use pap_page::{MAX_PAP_MESSAGE_BYTES, PageError, PapPageFrame, same_shape};
 use pikko_bridge::MAX_MESSAGE_BYTES;
 
@@ -135,6 +140,11 @@ fn decode_as(
     {
         return Err(AppError::Malformed("too many tabs".into()));
     }
+    if let AppCall::OfficePreview { token } = &env.body
+        && token.len() > 64
+    {
+        return Err(AppError::Malformed("token too long".into()));
+    }
     if let AppCall::OfficeTabClosed { tab, .. } = &env.body
         && *tab >= crate::call::MAX_OFFICE_TABS
     {
@@ -160,14 +170,17 @@ fn decode_as(
         _ => {}
     }
     check_calc(&env.body)?;
+    check_contacts(&env.body)?;
     check_files(&env.body)?;
     check_store(&env.body)?;
     check_docs(&env.body)?;
+    check_editor(&env.body)?;
     check_sheets(&env.body)?;
     check_photos(&env.body)?;
     check_music(&env.body)?;
-    check_clock(&env.body)?;
+    check_calendar(&env.body)?;
     check_prefs(&env.body)?;
+    check_video(&env.body)?;
     check_ai(&env.body)?;
     check_phone(&env.body)?;
     check_notify(&env.body)?;
@@ -260,6 +273,31 @@ fn check_docs(call: &AppCall) -> Result<(), AppError> {
     }
 }
 
+/// The most text one `editor_change` carries, in bytes.
+const MAX_EDITOR_TEXT_BYTES: usize = 48 * 1024;
+/// The longest text the editor looks for, or puts in its place, in characters.
+const MAX_EDITOR_FIND_CHARS: usize = 1_000;
+/// One of each.
+const MAX_EDITOR_ANSWERS: usize = 4;
+
+fn check_editor(call: &AppCall) -> Result<(), AppError> {
+    let long = |s: &String| s.chars().count() > MAX_EDITOR_FIND_CHARS;
+    let why = match call {
+        AppCall::EditorChange { text, .. } if text.len() > MAX_EDITOR_TEXT_BYTES => {
+            "text too large"
+        }
+        AppCall::EditorSave { answers, .. } if answers.len() > MAX_EDITOR_ANSWERS => {
+            "too many answers"
+        }
+        AppCall::EditorFind { needle, .. } if long(needle) => "search too long",
+        AppCall::EditorReplaceAll { needle, with, .. } if long(needle) || long(with) => {
+            "search too long"
+        }
+        _ => return Ok(()),
+    };
+    Err(AppError::Malformed(why.into()))
+}
+
 /// A `PrefsSet` whose value is the wrong kind, or out of the key's range or
 /// choices, is refused here, before any backend sees it.
 fn check_prefs(call: &AppCall) -> Result<(), AppError> {
@@ -297,6 +335,13 @@ fn check_ai(call: &AppCall) -> Result<(), AppError> {
         }
         AppCall::AiPapSet { app_id, .. } if app_id.is_empty() || app_id.len() > 255 => {
             bad("app id")
+        }
+        AppCall::AiConnectorRemove { id }
+        | AppCall::AiConnectorAllowChanges { id, .. }
+        | AppCall::AiConnectorRefresh { id }
+            if !connector_id_ok(id) =>
+        {
+            bad("connector id")
         }
         _ => Ok(()),
     }
@@ -454,30 +499,55 @@ fn check_time(call: &AppCall) -> Result<(), AppError> {
     }
 }
 
-/// Clock: a time that exists, the seven days of the week, and short texts.
-/// The ringer checks them again.
-fn check_clock(call: &AppCall) -> Result<(), AppError> {
+/// Calendar's size limits; its host reads the days.
+fn check_calendar(call: &AppCall) -> Result<(), AppError> {
     let bad = |why: &str| Err(AppError::Malformed(why.into()));
-    let long = |text: &str, most: usize| text.chars().count() > most;
+    let long = |id: &str| id.chars().count() > MAX_CALENDAR_ID;
     match call {
-        AppCall::ClockSay { text, .. } | AppCall::ClockFindCity { text }
-            if long(text, MAX_CLOCK_TEXT) =>
+        AppCall::CalendarView { from, days }
+            if from.len() != 10 || !(1..=MAX_CALENDAR_DAYS).contains(days) =>
         {
-            bad("text too long")
+            bad("no such days")
         }
-        AppCall::ClockSetAlarm { name, .. } | AppCall::ClockStartTimer { name, .. }
-            if long(name, MAX_CLOCK_NAME) =>
+        AppCall::CalendarEvent { id }
+        | AppCall::CalendarDelete { id, .. }
+        | AppCall::CalendarPutBack { id, .. }
+        | AppCall::CalendarSave { id: Some(id), .. }
+            if long(id) =>
         {
-            bad("name too long")
+            bad("id too long")
         }
-        AppCall::ClockSetAlarm {
-            hour, minute, days, ..
-        } if *hour > 23 || *minute > 59 || *days > MAX_CLOCK_DAYS => bad("no such time"),
-        AppCall::ClockStartTimer { seconds, .. } if !(1..=MAX_CLOCK_TIMER_S).contains(seconds) => {
-            bad("no such timer")
+        AppCall::CalendarSave { draft, .. } => check_event(draft, MAX_CALENDAR_NOTES),
+        AppCall::CalendarKeep { form: Some(form) } => {
+            if form.id.as_deref().is_some_and(long) {
+                return bad("id too long");
+            }
+            // Notes that are too long to save are still kept.
+            check_event(&form.draft, usize::MAX)
         }
         _ => Ok(()),
     }
+}
+
+fn check_event(draft: &CalendarDraft, most_notes: usize) -> Result<(), AppError> {
+    let bad = |why: &str| Err(AppError::Malformed(why.into()));
+    let long = |text: &str, most: usize| text.chars().count() > most;
+    let no_day = |day: &str| day.len() != 10;
+    if long(&draft.title, MAX_CALENDAR_TITLE)
+        || long(&draft.place, MAX_CALENDAR_PLACE)
+        || long(&draft.notes, most_notes)
+        || long(&draft.zone, MAX_CALENDAR_ZONE)
+        || draft.reminders.len() > MAX_CALENDAR_REMINDERS
+    {
+        return bad("event too long");
+    }
+    if no_day(&draft.first) || no_day(&draft.last) || draft.until.as_deref().is_some_and(no_day) {
+        return bad("no such day");
+    }
+    if draft.start >= 1440 || draft.end > 1440 {
+        return bad("no such time");
+    }
+    Ok(())
 }
 
 /// The longest queue name CUPS allows, and the longest token (32 characters).
@@ -598,6 +668,15 @@ fn check_files(call: &AppCall) -> Result<(), AppError> {
     }
 }
 
+fn check_contacts(call: &AppCall) -> Result<(), AppError> {
+    match call {
+        AppCall::ContactsList { query } if query.chars().count() > MAX_CONTACTS_QUERY => {
+            Err(AppError::Malformed("search too long".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The Calculator's size limits: a page can't make the host hold or write
 /// more than a small, fixed amount.
 fn check_calc(call: &AppCall) -> Result<(), AppError> {
@@ -679,6 +758,23 @@ fn check_photos(call: &AppCall) -> Result<(), AppError> {
 /// The longest Music search, in characters.
 pub const MAX_MUSIC_QUERY_CHARS: usize = 100;
 
+fn check_video(call: &AppCall) -> Result<(), AppError> {
+    match call {
+        AppCall::VideoVolume { percent } if *percent > 100 => {
+            Err(AppError::Malformed("volume out of range".into()))
+        }
+        AppCall::VideoControls { covers } if *covers > 100 => {
+            Err(AppError::Malformed("controls out of range".into()))
+        }
+        AppCall::VideoSpeed { percent }
+            if !(MIN_VIDEO_SPEED..=MAX_VIDEO_SPEED).contains(percent) =>
+        {
+            Err(AppError::Malformed("speed out of range".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Music's size limits.
 fn check_music(call: &AppCall) -> Result<(), AppError> {
     match call {
@@ -690,4 +786,12 @@ fn check_music(call: &AppCall) -> Result<(), AppError> {
         }
         _ => Ok(()),
     }
+}
+
+/// A connector's id as agentd makes them: 1 to 12 lowercase letters and digits.
+fn connector_id_ok(id: &str) -> bool {
+    (1..=12).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }

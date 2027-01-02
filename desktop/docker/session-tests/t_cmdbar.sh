@@ -225,7 +225,10 @@ expect_visible "[False]" 5 "Tab, then Esc closes the bar"
 
 open_with_results "the Actions menu"
 rig_key ctrl+k
-expect '^menu item:Pin to dock' 10 "Ctrl+K opens the Actions menu"
+expect '^menu item:Open' 10 "Ctrl+K opens the Actions menu"
+# This session shows no dock, so the menu doesn't offer to pin to one (#425).
+rig_assert_eq "$(has '^menu item:Pin to dock' && echo offered || echo "not offered")" "not offered" \
+  "no Pin to dock without a dock"
 rig_key Escape
 sleep 1
 rig_assert_eq "$(visible)" "[True]" "Esc with the Actions menu open closes only the menu"
@@ -255,7 +258,7 @@ kill -CONT $PIDS
 # close the menu, then closes the bar itself.
 open_with_results "a stuck page with its menu open"
 rig_key ctrl+k
-expect '^menu item:Pin to dock' 10 "Ctrl+K opens the Actions menu"
+expect '^menu item:Open' 10 "Ctrl+K opens the Actions menu"
 PIDS="$(web_pids)"
 # shellcheck disable=SC2086
 kill -STOP $PIDS

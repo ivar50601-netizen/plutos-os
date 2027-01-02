@@ -1,0 +1,275 @@
+/* Voice recorder, a white window (startApp's look "light"): the time, a thin
+   meter and one round button at the top, then the recordings as quiet
+   lines. One blue thing to press at a time; red only for "Recording". All
+   type is in rem so the text scale applies. */
+
+.recorder {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  color: var(--ink);
+  background: var(--page);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+h2 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold, 600);
+}
+
+.deck {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0 4px;
+}
+
+.time {
+  margin: 0;
+  font-family: var(--font-clock);
+  font-size: var(--fs-display);
+  line-height: var(--lh-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.meter {
+  width: min(280px, 100%);
+  height: 6px;
+  border-radius: 3px;
+  background: var(--soft-fill);
+  overflow: hidden;
+}
+
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+}
+
+.on {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: var(--fw-medium, 500);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--needs-you);
+}
+
+.controls {
+  display: flex;
+  gap: 12px;
+}
+
+.round {
+  min-width: 96px;
+  height: 44px;
+  padding: 0 20px;
+  border-radius: 22px;
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  color: var(--ink);
+  font: inherit;
+  font-weight: var(--fw-semibold, 600);
+  cursor: pointer;
+}
+
+.round.record,
+.round.stop {
+  border-color: transparent;
+  background: var(--brand);
+  color: #fff;
+}
+
+.round[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.mic {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--quiet);
+}
+
+.mic select {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: var(--page);
+}
+
+.ask {
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask p {
+  margin: 0;
+  color: var(--quiet);
+}
+
+.ask-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+button.go {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 14px;
+  background: var(--brand);
+  color: #fff;
+  font: inherit;
+  font-weight: var(--fw-semibold, 600);
+  cursor: pointer;
+}
+
+button.plain {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: transparent;
+  color: var(--brand);
+  font: inherit;
+  cursor: pointer;
+}
+
+
+.list ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.item {
+  border-top: 1px solid var(--hairline);
+  padding: 8px 0;
+}
+
+.item-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.play {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--hairline);
+  background: var(--page);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.glyph.tri {
+  width: 0;
+  height: 0;
+  margin-left: 3px;
+  border-left: 10px solid var(--ink);
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+}
+
+.glyph.pause {
+  width: 10px;
+  height: 12px;
+  border-left: 3px solid var(--ink);
+  border-right: 3px solid var(--ink);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  text-align: start;
+  font: inherit;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+}
+
+.name > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meta,
+.times {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  font-variant-numeric: tabular-nums;
+}
+
+.rename {
+  flex: 1;
+  font: inherit;
+  padding: 4px 8px;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+}
+
+.item-more,
+.confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 2px 42px;
+}
+
+.where {
+  flex: 1;
+  accent-color: var(--brand);
+}
+
+.note,
+.waiting {
+  margin: 0;
+  color: var(--quiet);
+}
+
+.error {
+  margin: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--needs-you);
+  color: var(--ink);
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

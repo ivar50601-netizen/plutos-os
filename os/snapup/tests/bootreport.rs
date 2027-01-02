@@ -96,6 +96,7 @@ fn report_round_trips_through_run_file() {
     let r = BootReport {
         clean: false,
         update: Outcome::FellBack { id: "a".into() },
+        left_behind: Some("words".into()),
     };
     bootreport::save_report(&r, &f).unwrap();
     assert_eq!(bootreport::load_report(&f), Some(r));

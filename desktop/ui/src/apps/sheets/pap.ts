@@ -12,6 +12,7 @@
 // the plan refuses one that would leave a moved cell under another cell's
 // format, rather than corrupt the sheet: a host-side row insert would cover
 // them all.
+import type { SheetFormat } from "../../gen/apps/SheetFormat";
 import { MAX_COLS, MAX_ROWS } from "./types";
 
 export interface CellInput {
@@ -20,6 +21,8 @@ export interface CellInput {
   input: string;
   /** Its number format and bold, as one word ("general" when plain). */
   style?: string;
+  /** The number format it gets when written (one that undoes a step puts it back). */
+  fmt?: SheetFormat;
 }
 
 /** The style of a plain cell. */

@@ -53,6 +53,25 @@
 //! its variables or call it. Its canvas, though, is an element of the page's
 //! own document: the page's scripts and observers can see it (it is hidden
 //! from assistive technology, takes no pointer and changes no layout).
+//!
+//! # Views that are asked without painting
+//!
+//! Plutos Browser's window holds the chrome (ours) and a tab's page
+//! (someone else's), each a view of its own ([`WaylandCarrier::with_views`]).
+//! Someone else's page would notice a pixel painted in it, so a view marked
+//! `paint: false` is only asked, in the same world, to wait two animation
+//! frames and answer ([`WAITED`]); nothing is drawn in it. A seq is
+//! committed only once every view has answered yes, after the same round
+//! of GTK's frame clock. A view that answers no (it went to another page)
+//! makes the whole question a no, and it is asked again.
+//!
+//! # The sites the person allowed
+//!
+//! The provider is bound at version 2 when the compositor has it, so each
+//! scene also hears the site list the shell set for this app
+//! ([`Carrier::on_sites`], Task 45h); it gets the current one with its ring,
+//! so a window shown again hears it again. A version-1 compositor sends
+//! none.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -116,6 +135,58 @@ await frame();
 return true;
 "#;
 
+/// Resolves two animation frames after it is asked, painting nothing: for
+/// a view that isn't ours (see the module docs).
+const WAITED: &str = r#"
+const frame = () => new Promise((done) => requestAnimationFrame(done));
+await frame();
+await frame();
+return true;
+"#;
+
+/// One view of a window whose pictures a tree must wait for.
+#[derive(Debug, Clone)]
+pub struct DrawnView {
+    pub view: WebView,
+    /// Whether the view may be painted in ([`DRAWN`]): only our own pages.
+    /// Otherwise it is only waited for ([`WAITED`]).
+    pub paint: bool,
+}
+
+/// The answers to one question asked of several views: yes once all said
+/// yes, no as soon as one says no.
+#[derive(Debug)]
+struct Tally {
+    left: usize,
+    done: bool,
+}
+
+impl Tally {
+    fn new(views: usize) -> Tally {
+        Tally {
+            left: views,
+            done: views == 0,
+        }
+    }
+
+    /// One view's answer: the question's, once it is known.
+    fn answer(&mut self, yes: bool) -> Option<bool> {
+        if self.done {
+            return None;
+        }
+        if !yes {
+            self.done = true;
+            return Some(false);
+        }
+        self.left = self.left.saturating_sub(1);
+        if self.left == 0 {
+            self.done = true;
+            return Some(true);
+        }
+        None
+    }
+}
+
 /// The environment variable with how long a page has to say a picture is
 /// drawn, in milliseconds (100 to 60000): [`DRAWN_WITHIN`] otherwise.
 pub const DRAWN_WITHIN_VAR: &str = "PLUTOS_PAP_DRAWN_WITHIN_MS";
@@ -149,11 +220,12 @@ pub struct WaylandCarrier {
 struct Shared {
     /// For the log.
     name: String,
-    /// The page whose tree this carries, if it is there.
-    view: Box<dyn Fn() -> Option<WebView>>,
+    /// The views whose pictures the tree waits for, now.
+    views: Box<dyn Fn() -> Vec<DrawnView>>,
     invoke: Hook<pb::Invoke>,
     observed: Hook<bool>,
     lost: Hook<()>,
+    sites: Hook<(Vec<u8>, u32)>,
     showing: RefCell<Option<Showing>>,
     /// A retry is on its way.
     retrying: Cell<bool>,
@@ -192,13 +264,30 @@ impl WaylandCarrier {
         window: &impl IsA<gtk4::Window>,
         view: impl Fn() -> Option<WebView> + 'static,
     ) -> Rc<WaylandCarrier> {
+        WaylandCarrier::with_views(name, window, move || {
+            view()
+                .map(|view| DrawnView { view, paint: true })
+                .into_iter()
+                .collect()
+        })
+    }
+
+    /// The carrier of `window`, whose tree is drawn in the views `views`
+    /// gives (Plutos Browser: the chrome, painted in, and the front tab's
+    /// page, only waited for). `name` is for the log.
+    pub fn with_views(
+        name: &str,
+        window: &impl IsA<gtk4::Window>,
+        views: impl Fn() -> Vec<DrawnView> + 'static,
+    ) -> Rc<WaylandCarrier> {
         let window = window.upcast_ref::<gtk4::Window>();
         let shared = Rc::new(Shared {
             name: name.to_owned(),
-            view: Box::new(view),
+            views: Box::new(views),
             invoke: RefCell::default(),
             observed: RefCell::default(),
             lost: RefCell::default(),
+            sites: RefCell::default(),
             showing: RefCell::default(),
             retrying: Cell::new(false),
         });
@@ -261,6 +350,10 @@ impl Carrier for WaylandCarrier {
 
     fn on_lost(&self, f: Box<dyn Fn(())>) {
         *self.shared.lost.borrow_mut() = Some(f.into());
+    }
+
+    fn on_sites(&self, f: Box<dyn Fn((Vec<u8>, u32))>) {
+        *self.shared.sites.borrow_mut() = Some(f.into());
     }
 }
 
@@ -392,9 +485,10 @@ impl Shared {
         if test_commits_early() {
             return self.answered(id, q, true);
         }
-        let Some(view) = (self.view)() else {
+        let views = (self.views)();
+        if views.is_empty() {
             return self.answered(id, q, false);
-        };
+        }
         // A page that never answers: asked again once its time is up.
         let s = Rc::downgrade(self);
         glib::timeout_add_local_once(within, move || {
@@ -409,22 +503,29 @@ impl Shared {
                 s.ask();
             }
         });
-        let s = Rc::downgrade(self);
-        view.call_async_javascript_function(
-            DRAWN,
-            None,
-            Some(WORLD),
-            None,
-            gio::Cancellable::NONE,
-            move |r| {
-                if let Some(s) = s.upgrade() {
-                    if let Err(e) = &r {
-                        glib::g_debug!("pikko-web-host", "pap: {} didn't say: {e}", s.name);
+        let tally = Rc::new(RefCell::new(Tally::new(views.len())));
+        for DrawnView { view, paint } in views {
+            let s = Rc::downgrade(self);
+            let tally = tally.clone();
+            view.call_async_javascript_function(
+                if paint { DRAWN } else { WAITED },
+                None,
+                Some(WORLD),
+                None,
+                gio::Cancellable::NONE,
+                move |r| {
+                    if let Some(s) = s.upgrade() {
+                        if let Err(e) = &r {
+                            glib::g_debug!("pikko-web-host", "pap: {} didn't say: {e}", s.name);
+                        }
+                        let all = tally.borrow_mut().answer(r.is_ok());
+                        if let Some(yes) = all {
+                            s.answered(id, q, yes);
+                        }
                     }
-                    s.answered(id, q, r.is_ok());
-                }
-            },
-        );
+                },
+            );
+        }
     }
 
     /// The page's answer to question `q`. After a no (it went away, or is
@@ -505,7 +606,8 @@ impl Link {
             .map_err(|e| eprintln!("pap: no Wayland globals: {e}"))
             .ok()?;
         let handle = queue.handle();
-        let Ok(provider) = globals.bind(&handle, 1..=1, ()) else {
+        // Version 2 has the sites event (Task 45h); 1 is enough for a tree.
+        let Ok(provider) = globals.bind(&handle, 1..=2, ()) else {
             glib::g_debug!("pikko-web-host", "pap: this compositor takes no trees");
             return None;
         };
@@ -555,6 +657,9 @@ impl Link {
                         Ok(inv) => call(&shared.invoke, inv),
                         Err(e) => eprintln!("pap: {} got a bad invoke: {e}", shared.name),
                     }
+                }
+                plutos_agent_scene_v1::Event::Sites { chunk, flags } => {
+                    call(&shared.sites, (chunk, flags));
                 }
                 // Teaching marks: a later stage's.
                 _ => {}
@@ -611,6 +716,22 @@ mod tests {
         for bad in ["", "0", "99", "60001", "-1", "soon"] {
             assert_eq!(drawn_within(Some(bad)), DRAWN_WITHIN, "{bad}");
         }
+    }
+
+    #[test]
+    fn every_view_must_say_yes() {
+        let mut t = Tally::new(2);
+        assert_eq!(t.answer(true), None, "one of two");
+        assert_eq!(t.answer(true), Some(true), "both");
+        assert_eq!(t.answer(true), None, "asked once");
+        let mut t = Tally::new(3);
+        assert_eq!(t.answer(true), None);
+        assert_eq!(t.answer(false), Some(false), "a no is the answer at once");
+        assert_eq!(t.answer(true), None, "and nothing after it");
+        let mut t = Tally::new(1);
+        assert_eq!(t.answer(true), Some(true));
+        let mut t = Tally::new(0);
+        assert_eq!(t.answer(true), None, "no view never says yes");
     }
 
     #[test]

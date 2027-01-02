@@ -35,17 +35,35 @@ function Bullets({ items }: { items: Run[][] }) {
   );
 }
 
-export function SlideView({ slide, theme, label }: { slide: Slide; theme: Theme; label?: string }) {
+/** Each line of a subtitle on a line of its own, an empty one too. */
+function Lines({ items }: { items: Run[][] }) {
+  return (
+    <>
+      {items.map((p, i) => (
+        <p key={i}>{runsText(p) === "" ? <br /> : <Runs runs={p} />}</p>
+      ))}
+    </>
+  );
+}
+
+/**
+ * `readable` is for the slide being shown (a slideshow, the presenter's current
+ * slide): a group a screen reader can go into, to read the title and points.
+ * Without it the slide is one labelled picture, as a thumbnail should be.
+ */
+export function SlideView({ slide, theme, label, readable }: { slide: Slide; theme: Theme; label?: string; readable?: boolean }) {
   const c = PALETTE[theme];
   const style = { background: c.bg, color: c.ink, "--accent": c.accent } as Record<string, string>;
   const title = slide.title.length > 0 ? <Runs runs={slide.title} /> : null;
   return (
-    <div class="slide-frame" role="img" aria-label={label ?? (runsText(slide.title) || "Empty slide")}>
+    <div class="slide-frame" role={readable ? "group" : "img"} aria-label={label ?? (runsText(slide.title) || "Empty slide")}>
       <div class={`slide slide-${slide.layout.toLowerCase()}`} style={style}>
         {slide.layout === "Title" && (
           <>
             <h1 class="slide-title">{title}</h1>
-            <div class="slide-sub">{slide.body.length > 0 ? <Runs runs={slide.body[0] ?? []} /> : null}</div>
+            <div class="slide-sub">
+              <Lines items={slide.body} />
+            </div>
           </>
         )}
         {slide.layout === "Section" && <h1 class="slide-title">{title}</h1>}

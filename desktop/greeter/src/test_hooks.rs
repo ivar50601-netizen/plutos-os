@@ -4,7 +4,8 @@
 //!
 //! - `State() -> s`: the greeter's state as the page gets it, plus
 //!   `dom_input_types`, `web_process_count`, `web_process_pids`,
-//!   `page_output` and `wallpaper_outputs`.
+//!   `page_output`, `wallpaper_outputs` and `told_page` (how many times the
+//!   page was sent the whole state).
 //! - `Call(s) -> s`: one bridge envelope as JSON, made as the greeter page
 //!   (same decode, same permissions, same handler); the reply as JSON.
 //!
@@ -55,6 +56,7 @@ pub fn register(
                     o.insert("web_process_pids".into(), json!(web_process_pids()));
                     o.insert("page_output".into(), json!(page));
                     o.insert("wallpaper_outputs".into(), json!(walls));
+                    o.insert("told_page".into(), json!(g.told()));
                 }
                 invocation.return_value(Some(&(state.to_string(),).to_variant()));
             }

@@ -6,7 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { Event } from "../src/gen/Event";
 import type { HomeClockRow } from "../src/gen/HomeClockRow";
 import type { HomeJob } from "../src/gen/HomeJob";
-import { draftFrom, statusLine } from "../src/surfaces/home/model";
+import { draftFrom, draftNotYet, helloLine, openLine, statusLine } from "../src/surfaces/home/model";
 import { calls, clearCalls, emit, mount } from "./harness";
 
 const AP = "6f1c2b9e-3d4a-4f5b-8c7d-9e0f1a2b3c4d";
@@ -712,9 +712,12 @@ test("asking for an alarm never makes a job, and other things still do", () => {
     const said = typeof s === "string" ? s : s.said;
     expect(draftFrom(said), said).toBeNull();
   }
-  for (const said of ["every weekday at 7, sort my downloads", "remind me every day at 9 to drink water", "Every morning, set up an alarming report"]) {
+  for (const said of ["remind me every day at 9 to drink water", "Every morning, set up an alarming report"]) {
     expect(draftFrom(said), said).not.toBeNull();
   }
+  // A job on weekdays only is not an alarm either: the home says plainly it
+  // can't run one yet (#417), rather than drafting it as every day.
+  expect(draftNotYet("every weekday at 7, sort my downloads")).not.toBeNull();
 });
 
 test("the menu bar says how many jobs run", async ({ page }) => {
@@ -722,4 +725,94 @@ test("the menu bar says how many jobs run", async ({ page }) => {
   await expect(page.getByText("2 jobs running")).toBeVisible();
   await emit(page, { event: "jobs_running", data: { running: 0, waiting: 0 } });
   await expect(page.getByText("2 jobs running")).toHaveCount(0);
+});
+
+test("a suggestion for a repeated job comes under its result and is answered once", async ({ page }) => {
+  const OFFER = "55555555-5555-4555-8555-555555555555";
+  await mount(page, "home", [
+    ASSISTANT,
+    { event: "home_jobs", data: { jobs: JOBS } },
+    { event: "home_job_event", data: { id: J1, run: RUN, kind: "result", text: "Three bills, 412 in all.", lines: [], step: 3, of: 3, approval: null } },
+    {
+      event: "home_offer",
+      data: {
+        id: OFFER,
+        job: J1,
+        kind: "schedule",
+        text: "You've run \u201cAssignment watch\u201d on 3 days in the last 4 weeks. Want me to run it every day at 09:00 for you?",
+        make_label: "Run it for me",
+      },
+    },
+  ]);
+  const card = page.getByRole("region", { name: "A suggestion" });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button", { name: "Don't suggest this again" })).toBeVisible();
+  await card.getByRole("button", { name: "Run it for me" }).click();
+  await expect(card.getByRole("button")).toHaveCount(0);
+  expect((await calls(page)).filter((c) => c.call === "home_offer_answer")).toEqual([
+    { call: "home_offer_answer", args: { id: OFFER, answer: "make" } },
+  ]);
+  // The card is kept with the thread, after the job's result.
+  const t = await saved(page);
+  const kinds = (t?.items ?? []).map((i) => i.kind);
+  expect(kinds.indexOf("offer")).toBeGreaterThan(-1);
+  expect(kinds.at(-1)).toBe("offer");
+});
+
+// Issue #406: the home replaced the dock, so the keys that lead to the ask
+// box (a Super tap, the menu bar's Ask Plutos, Super+D) come here.
+test("Super puts the keyboard in the Ask Plutos line, Super+D on the first app, and Esc gives it back", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  const line = page.getByPlaceholder(/Ask Plutos/);
+  await expect(line).toBeVisible();
+  await emit(page, { event: "ask_bar_focus", data: { placeholder: "Ask your computer anything" } });
+  await expect(line).toBeFocused();
+  // The host took it back (a second tap): nothing in the page keeps it.
+  await emit(page, { event: "keyboard_released" });
+  await expect(line).not.toBeFocused();
+  // Super+D: the home's first app, as the dock's was.
+  await emit(page, { event: "keyboard_focus" });
+  await expect(page.getByRole("button", { name: "Files", exact: true })).toBeFocused();
+  // Esc while the home holds the keyboard gives it back, once.
+  await clearCalls(page);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await calls(page)).filter((c) => c.call === "surface_release_keyboard")).toEqual([
+    { call: "surface_release_keyboard" },
+  ]);
+  await expect(page.getByRole("button", { name: "Files", exact: true })).not.toBeFocused();
+  // Not held: Esc asks the host for nothing.
+  await clearCalls(page);
+  await line.focus();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  expect((await calls(page)).filter((c) => c.call === "surface_release_keyboard")).toEqual([]);
+});
+
+test("over open apps the line under the greeting says what is open", () => {
+  expect(openLine([])).toBe("");
+  expect(openLine(["Office"])).toBe("Office is open.");
+  expect(openLine(["Office", "Files"])).toBe("Office and Files are open.");
+  expect(openLine(["Office", "Files", "Notes"])).toBe("Office, Files and Notes are open.");
+  expect(helloLine([], 0, 0)).toBe("Nothing is running.");
+  expect(helloLine(["Office"], 0, 0)).toBe("Office is open.");
+  expect(helloLine(["Office"], 1, 0)).toBe("Office is open. One job is running.");
+});
+
+// ADR-0066: up over the windows, the home is plain white and says what is
+// open; back under them, it lets the wallpaper through again.
+test("up over open apps the home is white and says what is open", async ({ page }) => {
+  await mount(page, "home", [ASSISTANT, { event: "home_jobs", data: { jobs: [] } }]);
+  const home = page.locator(".home");
+  await expect(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await emit(page, { event: "home_held", data: { held: true, open: ["Office"] } });
+  await emit(page, { event: "ask_bar_focus", data: { placeholder: "Ask your computer anything" } });
+  await expect(home).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator(".hello p")).toHaveText("Office is open.");
+  await expect(page.locator(".hello")).toHaveCSS("color", "rgb(18, 21, 28)");
+  await expect(page.locator(".rail")).toHaveCSS("box-shadow", "none");
+  await expect(page.getByPlaceholder(/Ask Plutos/)).toBeFocused();
+  await expect(page).toHaveScreenshot("home-held.png");
+  await emit(page, { event: "home_held", data: { held: false, open: [] } }, { event: "keyboard_released" });
+  await expect(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(page.locator(".hello p")).toHaveText("Nothing is running.");
 });

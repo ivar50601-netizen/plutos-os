@@ -139,6 +139,14 @@ pub enum ComputerAction {
         from: u32,
         len: u32,
     },
+    /// Up to `len` children of a node from child `from` (counted from 0),
+    /// as outline lines read from agentd's own copy of the tree: what a
+    /// `… <n> more rows in [#id]` line left out.
+    ReadChildren {
+        node: String,
+        from: u32,
+        len: u32,
+    },
     /// Teaching marks pinned to nodes by their refs (Task 32), drawn by
     /// Plutos over the screen; they replace any shown before.
     TeachShow {
@@ -267,6 +275,11 @@ pub fn parse_action(tool_name: &str, args: &Value) -> Result<ComputerAction, Str
             wait_for: wait_arg(args)?,
         }),
         "computer__node__read_text" => Ok(ComputerAction::ReadText {
+            node: ref_arg(args, "node")?,
+            from: count_arg(args, "from")?,
+            len: count_arg(args, "len")?,
+        }),
+        "computer__node__read_children" => Ok(ComputerAction::ReadChildren {
             node: ref_arg(args, "node")?,
             from: count_arg(args, "from")?,
             len: count_arg(args, "len")?,

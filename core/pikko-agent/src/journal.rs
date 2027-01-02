@@ -92,7 +92,10 @@ pub enum JournalError {
 
 impl From<io::Error> for JournalError {
     fn from(e: io::Error) -> Self {
-        JournalError::Io(format!("A file operation didn't work ({e})"))
+        JournalError::Io(format!(
+            "A file operation didn't work ({})",
+            crate::undo::plain_io(&e)
+        ))
     }
 }
 

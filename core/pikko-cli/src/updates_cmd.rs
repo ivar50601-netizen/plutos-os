@@ -7,6 +7,7 @@ use pikko_agent::text::strip_control;
 use pikko_agent::updates::{self, AptState};
 
 use crate::ago;
+use crate::out::{esay, say};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -58,27 +59,43 @@ fn is_root() -> bool {
 /// `pikko updates channel [stable|testing]`: shows the channel, or (as root) changes it.
 pub fn channel(to: Option<updates::Channel>) -> u8 {
     if Platform::current() != Platform::Linux {
-        eprintln!("Update channels are for Ubuntu. On a Mac, Plutos comes from Homebrew.");
+        esay!("Update channels are for Ubuntu. On a Mac, Plutos comes from Homebrew.");
         return 1;
     }
     let (conf, sources) = (apt_dir(), sources_dir());
     let Some(to) = to else {
-        println!("Channel: {}", updates::channel_state(&sources).word());
+        say!("Channel: {}", updates::channel_state(&sources).word());
         return 0;
     };
     if let Err(e) = updates::channel_set(&conf, &sources, to) {
-        eprintln!("{e}");
+        esay!("{e}");
         return 1;
     }
     match to {
-        updates::Channel::Testing => println!(
+        updates::Channel::Testing => say!(
             "Okay, this computer follows the testing channel: test builds of the next Plutos arrive with the other updates. Get the first one now with: sudo pikko updates now"
         ),
-        updates::Channel::Stable => println!(
+        updates::Channel::Stable => say!(
             "Okay, this computer follows the stable channel. A test build that is already installed stays until the next release replaces it."
         ),
     }
     0
+}
+
+/// What `pikko-snapup prepare` prints when there is nothing to update.
+const SNAPUP_NOTHING: &str = "Nothing to update.";
+
+/// What to say after `pikko-snapup prepare` succeeded. It also succeeds when
+/// it had nothing to prepare, and then no restart is needed.
+fn snapup_words(out: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&out.stdout);
+    if said.trim() == SNAPUP_NOTHING {
+        return SNAPUP_NOTHING.to_string();
+    }
+    format!(
+        "The update was prepared in a snapshot. Restart this computer to start it.\n{}",
+        tail(out)
+    )
 }
 
 /// The last few lines a program said, with control characters removed.
@@ -109,26 +126,26 @@ fn installed_pikko_version() -> Option<String> {
 /// the update is prepared in a snapshot like the nightly one, never installed in place.
 pub fn now() -> u8 {
     if Platform::current() != Platform::Linux {
-        eprintln!("On a Mac, update with: brew update && brew upgrade pikko");
+        esay!("On a Mac, update with: brew update && brew upgrade pikko");
         return 1;
     }
     if !is_root() {
-        eprintln!("Updating needs administrator rights. Run: sudo pikko updates now");
+        esay!("Updating needs administrator rights. Run: sudo pikko updates now");
         return 1;
     }
     let before = installed_pikko_version();
-    println!("Looking for updates...");
+    say!("Looking for updates...");
     match std::process::Command::new(bin("apt-get"))
         .args(["update", "-q"])
         .output()
     {
         Ok(o) if o.status.success() => {}
         Ok(o) => {
-            eprintln!("I couldn't get the list of updates:\n{}", tail(&o));
+            esay!("I couldn't get the list of updates:\n{}", tail(&o));
             return 1;
         }
         Err(e) => {
-            eprintln!("I couldn't run apt-get: {e}");
+            esay!("I couldn't run apt-get: {e}");
             return 1;
         }
     }
@@ -159,25 +176,22 @@ pub fn now() -> u8 {
     let out = match run {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("I couldn't start the update: {e}");
+            esay!("I couldn't start the update: {e}");
             return 1;
         }
     };
     if !out.status.success() {
-        eprintln!("The update did not finish:\n{}", tail(&out));
+        esay!("The update did not finish:\n{}", tail(&out));
         return 1;
     }
     if via_snapup {
-        println!(
-            "The update was prepared in a snapshot. Restart this computer to start it.\n{}",
-            tail(&out)
-        );
+        say!("{}", snapup_words(&out));
         return 0;
     }
     match (before, installed_pikko_version()) {
-        (Some(a), Some(b)) if a != b => println!("Plutos updated from {a} to {b}."),
-        (_, Some(b)) => println!("Plutos is up to date ({b})."),
-        _ => println!("The update finished."),
+        (Some(a), Some(b)) if a != b => say!("Plutos updated from {a} to {b}."),
+        (_, Some(b)) => say!("Plutos is up to date ({b})."),
+        _ => say!("The update finished."),
     }
     0
 }
@@ -186,10 +200,10 @@ fn ubuntu(on: Option<bool>) -> u8 {
     let dir = apt_dir();
     if let Some(on) = on {
         if let Err(e) = updates::apt_set(&dir, on) {
-            eprintln!("{e}");
+            esay!("{e}");
             return 1;
         }
-        println!(
+        say!(
             "{}",
             if on {
                 "Okay, automatic updates are on."
@@ -204,9 +218,9 @@ fn ubuntu(on: Option<bool>) -> u8 {
         AptState::Off => "off (turn on with: sudo pikko updates on)",
         AptState::Missing => "not set up (Plutos wasn't installed from the Plutos apt package)",
     };
-    println!("Automatic updates: {state}");
-    println!("Channel: {}", updates::channel_state(&sources_dir()).word());
-    println!("Version: {VERSION}");
+    say!("Automatic updates: {state}");
+    say!("Channel: {}", updates::channel_state(&sources_dir()).word());
+    say!("Version: {VERSION}");
     let snapup = if cfg!(debug_assertions)
         && let Some(p) = std::env::var_os("PIKKO_SNAPUP_STATUS").filter(|p| !p.is_empty())
     {
@@ -216,12 +230,12 @@ fn ubuntu(on: Option<bool>) -> u8 {
     };
     match updates::snapup_status(&snapup) {
         Some(s) => {
-            println!("{}", s.safety_line());
+            say!("{}", s.safety_line());
             if s.warn_security_pause {
-                println!("No security update has been installed for over 14 days.");
+                say!("No security update has been installed for over 14 days.");
             }
         }
-        None => println!("Safety: Plutos packages only"),
+        None => say!("Safety: Plutos packages only"),
     }
     let stamp = std::fs::metadata("/var/lib/apt/periodic/unattended-upgrades-stamp")
         .and_then(|m| m.modified());
@@ -229,17 +243,17 @@ fn ubuntu(on: Option<bool>) -> u8 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
     {
-        Some(t) => println!("Last automatic update run: {}", ago(t.as_secs())),
-        None => println!("Last automatic update run: not yet"),
+        Some(t) => say!("Last automatic update run: {}", ago(t.as_secs())),
+        None => say!("Last automatic update run: not yet"),
     }
     if !std::path::Path::new("/usr/bin/unattended-upgrade").exists() {
-        println!(
+        say!(
             "unattended-upgrades isn't installed, so nothing updates on its own. Install it with: sudo apt install unattended-upgrades"
         );
     } else if let Some(period) = periodic_setting()
         && period != "1"
     {
-        println!(
+        say!(
             "Ubuntu's daily automatic upgrades are not on (APT::Periodic::Unattended-Upgrade is \"{}\"). Turn them on with: sudo dpkg-reconfigure -plow unattended-upgrades",
             strip_control(&period, false)
         );
@@ -265,15 +279,15 @@ fn periodic_setting() -> Option<String> {
 
 fn mac(on: Option<bool>) -> u8 {
     let Some(settings) = updates::settings_path() else {
-        eprintln!("I couldn't find your home folder.");
+        esay!("I couldn't find your home folder.");
         return 1;
     };
     if let Some(on) = on {
         if let Err(e) = updates::save_auto_updates(&settings, on) {
-            eprintln!("I couldn't save that: {e}");
+            esay!("I couldn't save that: {e}");
             return 1;
         }
-        println!(
+        say!(
             "{}",
             if on {
                 "Okay, automatic updates are on."
@@ -288,15 +302,53 @@ fn mac(on: Option<bool>) -> u8 {
     } else {
         "off"
     };
-    println!("Automatic updates: {state}");
-    println!("Version: {VERSION}");
+    say!("Automatic updates: {state}");
+    say!("Version: {VERSION}");
     match updates::status_path().and_then(|p| updates::load_status(&p)) {
-        Some(s) => println!(
+        Some(s) => say!(
             "Last check: {}: {}",
             ago(s.checked_at_unix),
             strip_control(&s.outcome.words(), false)
         ),
-        None => println!("Last check: not yet"),
+        None => say!("Last check: not yet"),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snapup_words;
+    use std::os::unix::process::ExitStatusExt;
+
+    fn said(stdout: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn nothing_to_update_asks_for_no_restart() {
+        assert_eq!(
+            snapup_words(&said("Nothing to update.\n")),
+            "Nothing to update."
+        );
+    }
+
+    #[test]
+    fn a_prepared_update_asks_for_a_restart() {
+        for line in [
+            "Ready for the next restart: 7 (4 packages).",
+            "An update is already ready for the next restart: 7.",
+        ] {
+            let words = snapup_words(&said(&format!("{line}\n")));
+            assert!(
+                words.starts_with("The update was prepared in a snapshot."),
+                "{words}"
+            );
+            assert!(words.contains("Restart this computer"), "{words}");
+            assert!(words.ends_with(line), "{words}");
+        }
+    }
 }

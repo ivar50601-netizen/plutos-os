@@ -67,7 +67,10 @@ shell_ui_ready() {
 
 shell_build() {
   shell_ui_ready || return 1
-  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-shell --features test-hooks
+  if ! cargo build -q --manifest-path desktop/Cargo.toml -p pikko-shell --features test-hooks; then
+    echo "shell_build: pikko-shell did not build (see cargo's error above)" >&2
+    return 1
+  fi
   SHELL_BIN="$PWD/desktop/target/debug/pikko-shell"
 }
 

@@ -16,7 +16,10 @@
 //!   A ref is what the outline writes: `save`, `[save]`, `#45`, `[#45]` (or
 //!   `45`). Anything else is refused with [`CANT_WAIT`], and so is a
 //!   condition longer than [`MAX_COND_BYTES`], nested deeper than
-//!   [`MAX_COND_DEPTH`] or with more than [`MAX_COND_LEAVES`] parts.
+//!   [`MAX_COND_DEPTH`] or with more than [`MAX_COND_LEAVES`] parts. The
+//!   refusal starts with [`CANT_WAIT`] and then says why (too long, too
+//!   deep, too many parts, or the first word it couldn't read), so the
+//!   model that wrote the condition can write a better one.
 //! - A [`Waiter`] holds one condition and its timeout. Its caller checks it
 //!   on every applied frame (and at [`Waiter::wake_at`], for what time alone
 //!   changes); the first check that finds it true, or past the timeout,
@@ -37,9 +40,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::mirror::{Applied, Mirror};
 use crate::node::{Node, NodeValue, States};
-use crate::outline::usable_key;
+use crate::outline::{quoted, usable_key};
 
-/// What a condition the grammar doesn't have is refused with.
+/// What a condition the grammar doesn't have is refused with. The refusal
+/// starts with this, and a short reason follows (see [`parse`]); compare with
+/// `starts_with`, not `==`.
 pub const CANT_WAIT: &str = "I can't wait for that.";
 /// The longest condition read.
 pub const MAX_COND_BYTES: usize = 1024;
@@ -271,17 +276,51 @@ fn tokens(s: &str) -> Option<Vec<Tok>> {
     Some(out)
 }
 
+/// The longest word of a condition that a refusal repeats.
+const WORD_SHOWN: usize = 24;
+
 struct Parser {
     toks: Vec<Tok>,
     at: usize,
     leaves: usize,
+    /// Why it stopped: the first thing that went wrong.
+    why: Option<String>,
 }
 
 impl Parser {
+    /// Stops for `why` (the first reason is the one kept).
+    fn stop<T>(&mut self, why: String) -> Option<T> {
+        self.why.get_or_insert(why);
+        None
+    }
+
+    /// Stops because `shown` can't be read here. What it quotes came from an
+    /// app or a model, so it is cut short and quoted as outline names are.
+    fn cant_read<T>(&mut self, shown: &str) -> Option<T> {
+        let mut q = String::new();
+        quoted(&mut q, shown, WORD_SHOWN);
+        self.stop(format!("I couldn't read {q}."))
+    }
+
     fn take(&mut self) -> Option<Tok> {
         let t = self.toks.get(self.at).cloned();
         self.at += 1;
+        if t.is_none() {
+            return self.stop("It ends too soon: is a \")\" or a part missing?".into());
+        }
         t
+    }
+
+    /// The token as it was written, for a refusal.
+    fn written(t: &Tok) -> String {
+        match t {
+            Tok::Word(w) => w.clone(),
+            Tok::Text(t) => t.clone(),
+            Tok::Open => "(".into(),
+            Tok::Close => ")".into(),
+            Tok::Comma => ",".into(),
+            Tok::Equals => "=".into(),
+        }
     }
 
     fn peek(&self) -> Option<&Tok> {
@@ -291,7 +330,7 @@ impl Parser {
     fn word(&mut self) -> Option<String> {
         match self.take()? {
             Tok::Word(w) => Some(w),
-            _ => None,
+            other => self.cant_read(&Parser::written(&other)),
         }
     }
 
@@ -300,21 +339,29 @@ impl Parser {
     }
 
     fn reference(&mut self) -> Option<String> {
-        canonical_ref(&self.word()?)
+        let w = self.word()?;
+        match canonical_ref(&w) {
+            Some(r) => Some(r),
+            None => self.cant_read(&w),
+        }
     }
 
     fn cond(&mut self, depth: usize) -> Option<Cond> {
         let kw = self.keyword()?;
         if kw == "all" || kw == "any" {
-            if depth >= MAX_COND_DEPTH || self.take()? != Tok::Open {
-                return None;
+            if depth >= MAX_COND_DEPTH {
+                return self.stop("It nests all(...) and any(...) too deeply.".into());
+            }
+            let open = self.take()?;
+            if open != Tok::Open {
+                return self.cant_read(&Parser::written(&open));
             }
             let mut parts = vec![self.cond(depth + 1)?];
             loop {
                 match self.take()? {
                     Tok::Comma => parts.push(self.cond(depth + 1)?),
                     Tok::Close => break,
-                    _ => return None,
+                    other => return self.cant_read(&Parser::written(&other)),
                 }
             }
             return Some(if kw == "all" {
@@ -325,7 +372,7 @@ impl Parser {
         }
         self.leaves += 1;
         if self.leaves > MAX_COND_LEAVES {
-            return None;
+            return self.stop("It has too many parts.".into());
         }
         let (kw, negate) = if kw == "not" {
             (self.keyword()?, true)
@@ -333,12 +380,15 @@ impl Parser {
             (kw, false)
         };
         if negate && kw != "node" {
-            return None;
+            return self.stop("\"not\" only goes with \"node\".".into());
         }
         Some(match kw.as_str() {
             "node" => {
                 let r = self.reference()?;
-                let state = StateWord::from_word(&self.word()?)?;
+                let word = self.word()?;
+                let Some(state) = StateWord::from_word(&word) else {
+                    return self.cant_read(&word);
+                };
                 Cond::Node { r, state, negate }
             }
             "exists" => Cond::Exists(self.reference()?),
@@ -346,16 +396,20 @@ impl Parser {
             "pressed" => Cond::Pressed(self.reference()?),
             "value" => {
                 let r = self.reference()?;
-                if self.take()? != Tok::Equals {
-                    return None;
+                let equals = self.take()?;
+                if equals != Tok::Equals {
+                    return self.cant_read(&Parser::written(&equals));
                 }
                 match self.take()? {
                     Tok::Text(t) => Cond::ValueIs(r, t),
-                    _ => return None,
+                    other => return self.cant_read(&Parser::written(&other)),
                 }
             }
             "settled" => {
-                let ms = millis(&self.word()?)?;
+                let word = self.word()?;
+                let Some(ms) = millis(&word) else {
+                    return self.cant_read(&word);
+                };
                 let window = match self.peek() {
                     Some(Tok::Word(w)) if w.eq_ignore_ascii_case("in") => {
                         self.take();
@@ -365,7 +419,7 @@ impl Parser {
                 };
                 Cond::Settled { ms, window }
             }
-            _ => return None,
+            _ => return self.cant_read(&kw),
         })
     }
 }
@@ -400,19 +454,30 @@ fn canonical_ref(w: &str) -> Option<String> {
 /// Reads a condition (see the module docs). Anything else is refused with
 /// [`CANT_WAIT`].
 pub fn parse(s: &str) -> Result<Cond, String> {
-    let refuse = || CANT_WAIT.to_string();
+    let refuse = |why: &str| format!("{CANT_WAIT} {why}");
     if s.len() > MAX_COND_BYTES {
-        return Err(refuse());
+        return Err(refuse("It is too long."));
     }
-    let toks = tokens(s).ok_or_else(refuse)?;
+    let Some(toks) = tokens(s) else {
+        return Err(refuse(
+            "A quote isn't closed, or a backslash is followed by something I can't read.",
+        ));
+    };
     let mut p = Parser {
         toks,
         at: 0,
         leaves: 0,
+        why: None,
     };
-    let c = p.cond(0).ok_or_else(refuse)?;
-    if p.at != p.toks.len() {
-        return Err(refuse());
+    let Some(c) = p.cond(0) else {
+        return Err(refuse(
+            p.why.as_deref().unwrap_or("It isn't a condition I know."),
+        ));
+    };
+    if let Some(extra) = p.toks.get(p.at).cloned() {
+        let mut q = String::new();
+        quoted(&mut q, &Parser::written(&extra), WORD_SHOWN);
+        return Err(refuse(&format!("I couldn't read {q} after the end.")));
     }
     Ok(c)
 }

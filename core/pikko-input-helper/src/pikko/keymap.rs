@@ -92,6 +92,25 @@ fn chord(held: &[u32], key: u32, out: &mut Vec<KeyEvent>) {
     out.extend(held.iter().rev().map(|k| KeyEvent::Up(*k)));
 }
 
+/// Where the US layout has the ASCII letter or digit `c` (evdev code): the
+/// place GTK and Firefox fall back to for a shortcut when the session's
+/// layout has no plain key for it, as on AZERTY's digits or a layout with no
+/// Latin letters.
+fn us_position(c: char) -> Option<u32> {
+    const ROWS: [(u32, &str); 4] = [
+        (2, "1234567890"),
+        (16, "qwertyuiop"),
+        (30, "asdfghjkl"),
+        (44, "zxcvbnm"),
+    ];
+    let c = c.to_ascii_lowercase();
+    ROWS.iter().find_map(|&(first, row)| {
+        row.chars()
+            .position(|r| r == c)
+            .map(|i| first + u32::try_from(i).unwrap_or(0))
+    })
+}
+
 /// The key presses for an allowed combo. `cmd+` is Ctrl here (R10).
 pub fn key_plan(combo: &str, keys: &dyn KeyLookup) -> Result<KeyPlan, HelperError> {
     let combo = combo.trim().to_lowercase();
@@ -106,7 +125,10 @@ pub fn key_plan(combo: &str, keys: &dyn KeyLookup) -> Result<KeyPlan, HelperErro
     };
     let mut chars = key.chars();
     let code = match (chars.next(), chars.next()) {
-        (Some(c), None) => keys.key_for(c).map(|(code, _)| code),
+        (Some(c), None) => keys
+            .key_for(c)
+            .map(|(code, _)| code)
+            .or_else(|| us_position(c)),
         _ => keys.key_named(key),
     }
     .ok_or_else(cant_press)?;
@@ -120,8 +142,9 @@ pub const KEY_LEFTALT: u32 = 56;
 
 /// The key presses for an app verb's own shortcut (Task 17), as its
 /// descriptor writes it: `Ctrl` or `Alt` (not both), maybe `Shift`, and one
-/// letter or digit (`Ctrl+S`, `Ctrl+Shift+N`, `Alt+1`). Anything else, and
-/// a key the layout hasn't got, is refused.
+/// letter or digit (`Ctrl+S`, `Ctrl+Shift+N`, `Alt+1`). Anything else is
+/// refused. A letter or digit the layout has no plain key for is pressed
+/// where the US layout has it.
 pub fn shortcut_plan(combo: &str, keys: &dyn KeyLookup) -> Result<KeyPlan, HelperError> {
     let parts: Vec<String> = combo.split('+').map(|p| p.trim().to_lowercase()).collect();
     let Some((key, mods)) = parts.split_last() else {
@@ -148,10 +171,13 @@ pub fn shortcut_plan(combo: &str, keys: &dyn KeyLookup) -> Result<KeyPlan, Helpe
         (Some(c), None) if c.is_ascii_alphanumeric() => c,
         _ => return Err(cant_press()),
     };
+    // A letter or digit with no plain key on this layout (AZERTY's digits, a
+    // layout with no Latin letters) is where the US layout has it.
     let code = keys
         .key_for(c)
         .filter(|(_, m)| !m.altgr && !m.shift)
         .map(|(code, _)| code)
+        .or_else(|| us_position(c))
         .ok_or_else(cant_press)?;
     let mut held = vec![if ctrl { KEY_LEFTCTRL } else { KEY_LEFTALT }];
     if shift {
@@ -324,6 +350,94 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// A layout with Cyrillic letters only, in the Russian layout's places.
+    fn russian() -> fakes::Table {
+        let rows: &[(u32, &str)] = &[
+            (2, "1234567890-="),
+            (16, "йцукенгшщзхъ"),
+            (30, "фывапролджэ"),
+            (44, "ячсмитьбю."),
+        ];
+        let mut t = std::collections::HashMap::new();
+        for (first, row) in rows {
+            for (i, c) in row.chars().enumerate() {
+                t.insert(c, (first + i as u32, Mods::default()));
+            }
+        }
+        fakes::Table(t)
+    }
+
+    #[test]
+    fn a_digit_that_needs_shift_is_pressed_where_the_us_layout_has_it() {
+        let a = azerty();
+        // AZERTY makes `1` with Shift on key 2: Alt+1 is Alt and key 2.
+        assert_eq!(
+            codes(&shortcut_plan("Alt+1", &a).unwrap()),
+            vec![
+                KeyEvent::Down(KEY_LEFTALT),
+                KeyEvent::Down(2),
+                KeyEvent::Up(2),
+                KeyEvent::Up(KEY_LEFTALT),
+            ]
+        );
+        assert_eq!(
+            codes(&shortcut_plan("Ctrl+0", &a).unwrap())[1],
+            KeyEvent::Down(11)
+        );
+        // A letter the layout has plainly stays where the layout has it.
+        assert_eq!(
+            codes(&shortcut_plan("Ctrl+A", &a).unwrap())[1],
+            KeyEvent::Down(16)
+        );
+        // Only ASCII letters and digits: nothing else gets a position.
+        assert!(shortcut_plan("Ctrl+é", &a).is_err());
+    }
+
+    #[test]
+    fn a_layout_with_no_latin_letters_still_plans_its_shortcuts() {
+        let r = russian();
+        assert_eq!(
+            codes(&shortcut_plan("ctrl+c", &r).unwrap()),
+            vec![
+                KeyEvent::Down(KEY_LEFTCTRL),
+                KeyEvent::Down(46),
+                KeyEvent::Up(46),
+                KeyEvent::Up(KEY_LEFTCTRL),
+            ]
+        );
+        assert_eq!(
+            codes(&shortcut_plan("Ctrl+Shift+N", &r).unwrap())[2],
+            KeyEvent::Down(49)
+        );
+        // The allowed combos work too, on every key they name.
+        for combo in ALLOWED_KEYS {
+            key_plan(combo, &r).unwrap_or_else(|e| panic!("{combo}: {e}"));
+        }
+        assert_eq!(
+            codes(&key_plan("cmd+c", &r).unwrap())[1],
+            KeyEvent::Down(46)
+        );
+    }
+
+    #[test]
+    fn the_us_positions_are_evdevs() {
+        for (c, code) in [
+            ('1', 2),
+            ('0', 11),
+            ('q', 16),
+            ('p', 25),
+            ('a', 30),
+            ('l', 38),
+            ('z', 44),
+            ('m', 50),
+            ('S', 31),
+        ] {
+            assert_eq!(us_position(c), Some(code), "{c}");
+        }
+        assert_eq!(us_position('é'), None);
+        assert_eq!(us_position('-'), None);
     }
 
     #[test]

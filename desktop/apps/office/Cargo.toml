@@ -16,6 +16,7 @@ pikko-doc = { path = "../../../core/pikko-doc" }
 pikko-ooxml = { path = "../../../core/pikko-ooxml" }
 pikko-ipc = { path = "../../../core/pikko-ipc" }
 pikko-shell-core = { path = "../../shell-core" }
+chrono = { workspace = true, features = ["clock"] }
 serde_json = "1"
 zbus.workspace = true
 tokio = { workspace = true, features = ["process", "time", "sync", "rt"] }

@@ -4,15 +4,51 @@
 
 use crate::library::Track;
 use crate::mpris::{NowPlaying, Status, Transport};
+use crate::offline::keep_sources;
 use crate::queue::Queue;
 use gst::prelude::*;
 use gstreamer as gst;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 /// The one sentence shown for a song that cannot be played.
 pub const CANT_PLAY: &str = "That song can't be played any more.";
+
+/// A song that hasn't got ready to play by then (a file that never says
+/// what is in it) is skipped. Local files are ready in milliseconds.
+pub const OPEN_DEADLINE: Duration = Duration::from_secs(10);
+
+/// How a song's opening went, from what its pipeline said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// Not ready yet, and still in time.
+    Waiting,
+    /// Playing, with sound going to the speakers.
+    Plays,
+    /// Playing with nothing for the speakers, or not ready in time: skip it.
+    CantPlay,
+}
+
+/// `playing`: the pipeline got to playing; `sound`: its speakers have a
+/// stream; `ready`: it got ready (paused or playing) at all; `waited`: since
+/// it was opened. Whatever else the file did (a redirect GStreamer follows on
+/// its own, an error something swallowed), a song only counts as playing
+/// when there is sound.
+pub fn opening(playing: bool, sound: bool, ready: bool, waited: Duration) -> Opening {
+    if playing {
+        return if sound {
+            Opening::Plays
+        } else {
+            Opening::CantPlay
+        };
+    }
+    if !ready && waited >= OPEN_DEADLINE {
+        return Opening::CantPlay;
+    }
+    Opening::Waiting
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sink {
@@ -55,8 +91,25 @@ impl Shared {
             return false;
         }
         *self.current.lock().unwrap() = None;
-        let _ = pipeline.set_state(gst::State::Null);
+        let_go(pipeline.clone());
         true
+    }
+}
+
+/// Stops a pipeline that is no longer the current one, muted at once and
+/// on a thread of its own: taking a pipeline down waits for its streaming
+/// threads, and the deck must hear right away that the song is over, so the
+/// next one starts whatever the old one still does.
+fn let_go(pipeline: gst::Element) {
+    pipeline.set_property("mute", true);
+    let stop = pipeline.clone();
+    let spawned = std::thread::Builder::new()
+        .name("music-stop".into())
+        .spawn(move || {
+            let _ = stop.set_state(gst::State::Null);
+        });
+    if spawned.is_err() {
+        let _ = pipeline.set_state(gst::State::Null);
     }
 }
 
@@ -90,24 +143,29 @@ impl Engine {
     fn halt(&self) {
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
         if let Some(p) = self.shared.current.lock().unwrap().take() {
-            let _ = p.set_state(gst::State::Null);
+            let_go(p);
         }
     }
 
-    fn build(&self, uri: &str) -> Result<gst::Element, gst::glib::BoolError> {
+    /// The pipeline, and the speakers' end of it (to tell whether a stream
+    /// reached them).
+    fn build(&self, uri: &str) -> Result<(gst::Element, gst::Element), gst::glib::BoolError> {
+        keep_sources(&["filesrc"]);
         let p = gst::ElementFactory::make("playbin3").build()?;
         p.set_property("uri", uri);
         // Audio only: any video stream goes nowhere.
         let video = gst::ElementFactory::make("fakesink").build()?;
         p.set_property("video-sink", &video);
-        if self.sink == Sink::Fake {
-            let audio = gst::ElementFactory::make("fakesink")
+        // playbin3's own choice, made here so that it can be asked about.
+        let audio = match self.sink {
+            Sink::Fake => gst::ElementFactory::make("fakesink")
                 .property("sync", true)
-                .build()?;
-            p.set_property("audio-sink", &audio);
-        }
+                .build()?,
+            Sink::Auto => gst::ElementFactory::make("autoaudiosink").build()?,
+        };
+        p.set_property("audio-sink", &audio);
         p.set_property("volume", *self.shared.volume.lock().unwrap());
-        Ok(p)
+        Ok((p, audio))
     }
 
     /// Plays `t`, found at `abs`. A missing or unreadable file gives
@@ -122,7 +180,7 @@ impl Engine {
             self.shared.send(EngineEvent::Error(CANT_PLAY.into()));
             return;
         };
-        let Ok(pipeline) = self.build(uri.as_str()) else {
+        let Ok((pipeline, speakers)) = self.build(uri.as_str()) else {
             self.shared.send(EngineEvent::Error(CANT_PLAY.into()));
             return;
         };
@@ -137,7 +195,7 @@ impl Engine {
         let id = t.id;
         let spawned = std::thread::Builder::new()
             .name("music-bus".into())
-            .spawn(move || watch(shared, epoch, pipeline, id));
+            .spawn(move || watch(shared, epoch, pipeline, &speakers, id));
         if spawned.is_err() {
             self.halt();
             self.shared.send(EngineEvent::Error(CANT_PLAY.into()));
@@ -198,8 +256,30 @@ impl Drop for Engine {
     }
 }
 
+/// A file that only says where the song is gives a `redirect`, and no error.
+fn failed(view: &gst::MessageView) -> bool {
+    match view {
+        gst::MessageView::Error(_) => true,
+        gst::MessageView::Element(e) => e.structure().is_some_and(|s| s.has_name("redirect")),
+        _ => false,
+    }
+}
+
+/// Whether a stream reached the speakers (they know its format).
+fn has_sound(speakers: &gst::Element) -> bool {
+    speakers
+        .static_pad("sink")
+        .is_some_and(|pad| pad.current_caps().is_some())
+}
+
 /// Reads one pipeline's bus until the song ends, fails or is replaced.
-fn watch(shared: Arc<Shared>, epoch: u64, pipeline: gst::Element, id: i64) {
+fn watch(
+    shared: Arc<Shared>,
+    epoch: u64,
+    pipeline: gst::Element,
+    speakers: &gst::Element,
+    id: i64,
+) {
     let Some(bus) = pipeline.bus() else {
         if shared.finish(epoch, &pipeline) {
             shared.send(EngineEvent::Error(CANT_PLAY.into()));
@@ -207,16 +287,32 @@ fn watch(shared: Arc<Shared>, epoch: u64, pipeline: gst::Element, id: i64) {
         return;
     };
     let me = pipeline.upcast_ref::<gst::Object>().clone();
+    let opened = Instant::now();
     let mut started = false;
+    let mut ready = false;
     let mut last = u32::MAX;
     loop {
         if shared.generation.load(Ordering::SeqCst) != epoch {
             return;
         }
+        if !started && opening(false, false, ready, opened.elapsed()) == Opening::CantPlay {
+            if shared.finish(epoch, &pipeline) {
+                shared.send(EngineEvent::Error(CANT_PLAY.into()));
+            }
+            return;
+        }
         if let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(100)) {
             match msg.view() {
-                gst::MessageView::StateChanged(s) => {
-                    if !started && msg.src() == Some(&me) && s.current() == gst::State::Playing {
+                gst::MessageView::StateChanged(s) if msg.src() == Some(&me) => {
+                    ready |= matches!(s.current(), gst::State::Paused | gst::State::Playing);
+                    if !started && s.current() == gst::State::Playing {
+                        let sound = has_sound(speakers);
+                        if opening(true, sound, ready, opened.elapsed()) == Opening::CantPlay {
+                            if shared.finish(epoch, &pipeline) {
+                                shared.send(EngineEvent::Error(CANT_PLAY.into()));
+                            }
+                            return;
+                        }
                         started = true;
                         if shared.generation.load(Ordering::SeqCst) == epoch {
                             shared.send(EngineEvent::Started(id));
@@ -229,7 +325,7 @@ fn watch(shared: Arc<Shared>, epoch: u64, pipeline: gst::Element, id: i64) {
                     }
                     return;
                 }
-                gst::MessageView::Error(_) => {
+                view if failed(&view) => {
                     if shared.finish(epoch, &pipeline) {
                         shared.send(EngineEvent::Error(CANT_PLAY.into()));
                     }
@@ -460,5 +556,39 @@ impl Transport for Deck {
             track,
             position_s: self.engine.position(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: Duration = Duration::ZERO;
+
+    #[test]
+    fn a_song_counts_as_playing_only_with_sound() {
+        assert_eq!(opening(true, true, true, NOW), Opening::Plays);
+        // Playing with nothing for the speakers: whatever the file did, skip it.
+        assert_eq!(opening(true, false, true, NOW), Opening::CantPlay);
+        assert_eq!(
+            opening(true, false, true, OPEN_DEADLINE * 2),
+            Opening::CantPlay
+        );
+    }
+
+    #[test]
+    fn a_song_that_never_gets_ready_is_skipped_in_time() {
+        assert_eq!(opening(false, false, false, NOW), Opening::Waiting);
+        let almost = OPEN_DEADLINE - Duration::from_millis(1);
+        assert_eq!(opening(false, false, false, almost), Opening::Waiting);
+        assert_eq!(
+            opening(false, false, false, OPEN_DEADLINE),
+            Opening::CantPlay
+        );
+        // Ready but held paused (the person paused it): no deadline.
+        assert_eq!(
+            opening(false, false, true, OPEN_DEADLINE * 10),
+            Opening::Waiting
+        );
     }
 }

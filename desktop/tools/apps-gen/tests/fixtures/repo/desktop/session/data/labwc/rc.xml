@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<labwc_config>
+  <windowRules>
+    <windowRule identifier="org.example.*" serverDecoration="yes" />
+    <!-- apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit) -->
+    <!-- apps-gen: end -->
+  </windowRules>
+</labwc_config>

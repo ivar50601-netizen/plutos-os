@@ -202,6 +202,7 @@ fn chart_sheet(
             &format!("A2:A{last}"),
         )],
         anchor: (0, 3),
+        size: None,
     };
     book(title, name, &[16, 14], b, vec![chart])
 }

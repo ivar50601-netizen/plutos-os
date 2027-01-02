@@ -144,3 +144,38 @@ fn unknown_key_is_refused_naming_cloud_vision_model() {
     assert!(e.contains("cloud_vision_model"), "{e}");
     assert!(parse_key("cloud_vision_model").is_ok());
 }
+
+#[test]
+fn a_new_key_goes_above_the_first_section() {
+    let (_d, p) = file("other = \"x\"\n\n[notes]\nwhy = \"because\"\n");
+    set_model(&p, ModelKey::CloudVision, "test/new-vision").unwrap();
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(
+        text.find("cloud_vision_model").unwrap() < text.find("[notes]").unwrap(),
+        "{text}"
+    );
+    assert!(text.contains("[notes]\nwhy = \"because\"\n"), "{text}");
+    // It is read back, which the old placement never was.
+    let m = read_models(&p).unwrap();
+    assert_eq!(m.cloud_vision_model.as_deref(), Some("test/new-vision"));
+}
+
+#[test]
+fn a_file_that_starts_with_a_section_still_gets_a_top_level_key() {
+    let (_d, p) = file("[notes]\nwhy = \"because\"\n");
+    set_model(&p, ModelKey::LocalAgent, "llama3").unwrap();
+    let m = read_models(&p).unwrap();
+    assert_eq!(m.local_agent_model.as_deref(), Some("llama3"));
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.contains("[notes]\nwhy = \"because\"\n"), "{text}");
+}
+
+#[test]
+fn the_same_name_inside_a_section_is_not_the_top_level_key() {
+    let (_d, p) = file("[notes]\ncloud_vision_model = \"not/this\"\n");
+    set_model(&p, ModelKey::CloudVision, "test/new-vision").unwrap();
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(text.contains("cloud_vision_model = \"not/this\""), "{text}");
+    let m = read_models(&p).unwrap();
+    assert_eq!(m.cloud_vision_model.as_deref(), Some("test/new-vision"));
+}

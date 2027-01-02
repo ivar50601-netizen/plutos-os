@@ -16,6 +16,7 @@
 
 pub mod docs;
 pub mod onlyoffice;
+pub mod preview;
 pub mod sheets;
 pub mod slides;
 pub mod watch;

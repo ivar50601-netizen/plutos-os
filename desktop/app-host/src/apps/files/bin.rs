@@ -6,8 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gtk4::gio::{self, prelude::*};
-use gtk4::glib;
+use gtk4::{gio, glib};
 use pikko_app_bridge::{BinEmptyAsk, BinItem, BinListReply, FilesDone, MovedItem};
 use pikko_apps_core::files::display_name;
 use pikko_ipc::{Request, Response};
@@ -250,7 +249,7 @@ pub async fn delete_forever(
         let target = ctx.tokens.borrow().get(token).cloned();
         let result: Result<(), String> = match target {
             Some(TokenTarget::Uri(id)) if files.trash.owns(&id) => files.trash.delete(&id).await,
-            Some(TokenTarget::Path(p)) => no_bin_delete(ctx, &p).await,
+            Some(TokenTarget::Path(p)) => no_bin_delete(files, ctx, &p).await,
             Some(_) => Err(ONLY_IN_BIN.to_owned()),
             None => Err(super::NOT_THERE.to_owned()),
         };
@@ -286,29 +285,33 @@ pub async fn delete_forever(
 
 /// A path on a drive whose Bin is unsupported: deleted, never followed
 /// through a link. Anything in home, or on a drive that has a Bin, is refused.
-async fn no_bin_delete(ctx: &AppCtx, raw: &Path) -> Result<(), String> {
+async fn no_bin_delete(files: &Files, ctx: &AppCtx, raw: &Path) -> Result<(), String> {
     let item = check(&ctx.roots, raw, Via::Link)?;
     if !ctx.roots.drives.iter().any(|d| item.starts_with(d)) {
         return Err(ONLY_IN_BIN.to_owned());
     }
     // Only a drive that says it can't have a Bin; if it can't be asked, it can.
-    let can_trash = gio::File::for_path(&item)
-        .query_info_future(
-            "access::can-trash",
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            glib::Priority::DEFAULT,
-        )
-        .await
-        .map(|i| i.boolean("access::can-trash"))
-        .unwrap_or(true);
-    if can_trash {
+    if files.trash.has_bin(&item).await {
         return Err(ONLY_IN_BIN.to_owned());
     }
-    let md = std::fs::symlink_metadata(&item).map_err(|e| super::ops::io_words(&e))?;
-    let done = if md.is_dir() {
-        std::fs::remove_dir_all(&item)
-    } else {
-        std::fs::remove_file(&item)
-    };
-    done.map_err(|e| super::ops::io_words(&e))
+    // A big folder on a slow network drive takes a while: on a worker thread,
+    // so the window keeps answering (as a copy does).
+    let gone = gio::spawn_blocking(move || -> Result<(), String> {
+        // The folder it is in is still the one `check` found: nothing put a
+        // link in the place of one on its way while the drive was asked.
+        let parent = item.parent().ok_or_else(|| super::NOT_THERE.to_owned())?;
+        if std::fs::canonicalize(parent).ok().as_deref() != Some(parent) {
+            return Err(super::NOT_THERE.to_owned());
+        }
+        // remove_dir_all doesn't follow links inside what it deletes.
+        let md = std::fs::symlink_metadata(&item).map_err(|e| super::ops::io_words(&e))?;
+        let done = if md.is_dir() {
+            std::fs::remove_dir_all(&item)
+        } else {
+            std::fs::remove_file(&item)
+        };
+        done.map_err(|e| super::ops::io_words(&e))
+    })
+    .await;
+    gone.unwrap_or_else(|_| Err("That didn't work.".into()))
 }

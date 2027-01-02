@@ -10,6 +10,9 @@
 //! | pixels | off | off |
 //! | teach | on | on |
 //!
+//! Contacts and the Text editor ([`ASKED_FIRST`]) are built in and start like
+//! the other apps.
+//!
 //! - The bits are `plutos_agent_v1`'s rights enum.
 //! - The person's saved choices live in `~/.config/pikko/pap-rights.toml`,
 //!   `[apps."<id>"] see = true …` ([`RightsDoc`]). The shell is the file's
@@ -104,19 +107,27 @@ pub const BUILTIN_APPS: &[&str] = &[
     // ids of their own, which are never shown.
     "org.pikkoos.Browser",
     "org.pikkoos.Calculator",
+    "org.pikkoos.Calendar",
     "org.pikkoos.Camera",
     "org.pikkoos.Clock",
+    "org.pikkoos.Contacts",
     "org.pikkoos.Docs",
+    "org.pikkoos.Editor",
     "org.pikkoos.Files",
+    "org.pikkoos.Mail",
+    "org.pikkoos.Messages",
     "org.pikkoos.Monitor",
     "org.pikkoos.Music",
     "org.pikkoos.Notes",
     "org.pikkoos.Office",
     "org.pikkoos.Photos",
+    "org.pikkoos.Podcasts",
+    "org.pikkoos.Recorder",
     "org.pikkoos.Settings",
     "org.pikkoos.Sheets",
     "org.pikkoos.Slides",
     "org.pikkoos.Terminal",
+    "org.pikkoos.Video",
     "org.pikkoos.Viewer",
     "org.pikkoos.Weather",
 ];
@@ -126,13 +137,21 @@ pub fn is_builtin(app_id: &str) -> bool {
     BUILTIN_APPS.contains(&app_id)
 }
 
+/// Built-in apps that ask first all the same: what they show is about other
+/// people (Contacts), or is whatever file was opened (Text editor).
+pub const ASKED_FIRST: &[&str] = &["org.pikkoos.Contacts", "org.pikkoos.Editor"];
+
+/// True when the person is asked before the assistant may see or use this app.
+pub fn asks_first(app_id: &str) -> bool {
+    !is_builtin(app_id) || ASKED_FIRST.contains(&app_id)
+}
+
 /// An app's rights before the person has said anything about it. A
 /// built-in app may be seen, read and used (each risky step asks first, by
-/// tier), never captured; any other app only gets teaching marks until the
-/// person answers its first-use question (F20).
+/// tier), never captured; any other app, and one of [`ASKED_FIRST`], only
+/// gets teaching marks until the person answers its first-use question (F20).
 pub fn defaults_for(app_id: &str, builtin: bool) -> Rights {
-    let _ = app_id;
-    if builtin {
+    if builtin && !ASKED_FIRST.contains(&app_id) {
         Rights::SEE | Rights::SEE_TEXT | Rights::ACT | Rights::TEACH
     } else {
         Rights::TEACH
@@ -340,6 +359,20 @@ mod tests {
         assert_eq!(Rights::TEACH.bits(), 16);
         assert_eq!(Rights::from_bits(0xff), Rights::ALL);
         assert_eq!(FIRST_USE_YES.bits(), 23);
+    }
+
+    #[test]
+    fn contacts_and_the_editor_are_built_in_and_asked_about_first() {
+        const FIRST: [&str; 2] = ["org.pikkoos.Contacts", "org.pikkoos.Editor"];
+        assert_eq!(ASKED_FIRST, FIRST);
+        for id in FIRST {
+            assert!(is_builtin(id) && asks_first(id), "{id}");
+            assert_eq!(defaults_for(id, true), Rights::TEACH, "{id}");
+        }
+        for id in BUILTIN_APPS.iter().filter(|id| !FIRST.contains(id)) {
+            assert!(!asks_first(id), "{id}");
+        }
+        assert!(asks_first("org.example.Mail"));
     }
 
     #[test]

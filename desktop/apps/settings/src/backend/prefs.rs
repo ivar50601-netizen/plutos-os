@@ -155,12 +155,24 @@ impl Prefs {
 /// writes in plain words.
 pub struct GSettingsStore {
     cache: RefCell<HashMap<&'static str, Option<gio::Settings>>>,
+    /// Where the values are kept: GSettings' own place, unless a test gives
+    /// one (a memory backend).
+    backend: Option<gio::SettingsBackend>,
 }
 
 impl GSettingsStore {
     pub fn new() -> GSettingsStore {
         GSettingsStore {
             cache: RefCell::new(HashMap::new()),
+            backend: None,
+        }
+    }
+
+    /// The installed schemas, with the values kept in `backend`.
+    pub fn with_backend(backend: gio::SettingsBackend) -> GSettingsStore {
+        GSettingsStore {
+            cache: RefCell::new(HashMap::new()),
+            backend: Some(backend),
         }
     }
 
@@ -175,8 +187,11 @@ impl GSettingsStore {
             .entry(spec.schema)
             .or_insert_with(|| {
                 let source = gio::SettingsSchemaSource::default()?;
-                source.lookup(spec.schema, true)?;
-                Some(gio::Settings::new(spec.schema))
+                let schema = source.lookup(spec.schema, true)?;
+                Some(match &self.backend {
+                    Some(b) => gio::Settings::new_full(&schema, Some(b), None),
+                    None => gio::Settings::new(spec.schema),
+                })
             })
             .clone()?;
         let schema_has_key = found
@@ -203,7 +218,11 @@ impl PrefStore for GSettingsStore {
             "u" => v.get::<u32>().map(|n| PrefValue::Int(n.into())),
             "x" => v.get::<i64>().map(PrefValue::Int),
             "d" => v.get::<f64>().map(PrefValue::Double),
-            "s" => v.get::<String>().map(PrefValue::Str),
+            "s" => v.get::<String>().map(|s| match k.stored_words() {
+                // GNOME's word for a yes-or-no setting; any word but "on"'s is no.
+                Some((on, _)) => PrefValue::Bool(s == on),
+                None => PrefValue::Str(s),
+            }),
             _ => None,
         }
     }
@@ -230,7 +249,11 @@ impl PrefStore for GSettingsStore {
                 .to_variant(),
             ("x", PrefValue::Int(n)) => n.to_variant(),
             ("d", PrefValue::Double(x)) => x.to_variant(),
-            ("s", PrefValue::Str(s)) => s.to_variant(),
+            ("s", PrefValue::Bool(b)) => match k.stored_words() {
+                Some((on, off)) => (if *b { on } else { off }).to_variant(),
+                None => return Err(PrefError::WrongType),
+            },
+            ("s", PrefValue::Str(s)) if k.stored_words().is_none() => s.to_variant(),
             _ => return Err(PrefError::WrongType),
         };
         settings
@@ -304,5 +327,89 @@ impl PrefStore for MemStore {
 
     fn watch(&self, cb: Box<dyn Fn(PrefKey)>) {
         self.watchers.borrow_mut().push(Rc::from(cb));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gio::prelude::*;
+
+    /// The installed schema's own settings, kept in `backend`.
+    fn raw(backend: &gio::SettingsBackend, schema: &str) -> Option<gio::Settings> {
+        let found = gio::SettingsSchemaSource::default()?.lookup(schema, true)?;
+        Some(gio::Settings::new_full(&found, Some(backend), None))
+    }
+
+    /// GNOME 50 keeps `reduced-motion` as a choice of words; the page still
+    /// says yes or no, and hears yes or no back.
+    #[test]
+    fn reduce_motion_is_written_as_gnomes_word() {
+        let backend = gio::memory_settings_backend_new();
+        let store = GSettingsStore::with_backend(backend.clone());
+        let Some(a11y) = raw(&backend, "org.gnome.desktop.a11y.interface") else {
+            panic!("org.gnome.desktop.a11y.interface isn't installed here");
+        };
+        if !a11y
+            .settings_schema()
+            .is_some_and(|s| s.has_key("reduced-motion"))
+        {
+            panic!("this GNOME has no reduced-motion key (it came in GNOME 50)");
+        }
+        assert_eq!(
+            store.get(PrefKey::ReduceMotion),
+            Some(PrefValue::Bool(false))
+        );
+        assert_eq!(
+            store.set(PrefKey::ReduceMotion, PrefValue::Bool(true)),
+            Ok(())
+        );
+        assert_eq!(a11y.string("reduced-motion"), "reduce");
+        assert_eq!(
+            store.get(PrefKey::ReduceMotion),
+            Some(PrefValue::Bool(true))
+        );
+        assert_eq!(
+            store.set(PrefKey::ReduceMotion, PrefValue::Bool(false)),
+            Ok(())
+        );
+        assert_eq!(a11y.string("reduced-motion"), "no-preference");
+        assert_eq!(
+            store.get(PrefKey::ReduceMotion),
+            Some(PrefValue::Bool(false))
+        );
+        // A word only for a key that has them.
+        assert_eq!(
+            store.set(PrefKey::HighContrast, PrefValue::Str("reduce".into())),
+            Err(PrefError::WrongType)
+        );
+    }
+
+    /// Settings' Reduce motion, through the backend the page calls: both of
+    /// its keys change, and the animations key stays yes or no.
+    #[test]
+    fn reduce_motion_turns_animations_off_too() {
+        let backend = gio::memory_settings_backend_new();
+        let store = Rc::new(GSettingsStore::with_backend(backend.clone()));
+        let prefs = Prefs::new(store);
+        let (Some(a11y), Some(iface)) = (
+            raw(&backend, "org.gnome.desktop.a11y.interface"),
+            raw(&backend, "org.gnome.desktop.interface"),
+        ) else {
+            panic!("GNOME's desktop schemas aren't installed here");
+        };
+        assert_eq!(
+            prefs.set(PrefKey::ReduceMotion, PrefValue::Bool(true)),
+            Ok(())
+        );
+        assert_eq!(a11y.string("reduced-motion"), "reduce");
+        assert!(!iface.boolean("enable-animations"));
+        assert_eq!(prefs.get(PrefKey::ReduceMotion), Ok(PrefValue::Bool(true)));
+        assert_eq!(
+            prefs.set(PrefKey::ReduceMotion, PrefValue::Bool(false)),
+            Ok(())
+        );
+        assert_eq!(a11y.string("reduced-motion"), "no-preference");
+        assert!(iface.boolean("enable-animations"));
     }
 }

@@ -225,7 +225,7 @@ impl AppBackend for DocsApp {
                 name_file(ctx, &mut reply, file);
                 Ok(reply)
             }
-            AppCall::DocsRecoverDrop => self.blocking(|m| Ok(m.recover_drop())).await,
+            AppCall::DocsRecoverDrop => self.blocking(move |m| Ok(m.recover_drop(win))).await,
             AppCall::DocsSaveAs { doc } => {
                 self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
@@ -325,6 +325,10 @@ impl AppBackend for DocsApp {
 
     fn forget(&self, session: u32, keep_draft: bool) {
         self.module.forget(session, keep_draft);
+    }
+
+    fn keeps_unsaved_work(&self) -> bool {
+        true
     }
 
     fn window_title(&self) -> Option<String> {

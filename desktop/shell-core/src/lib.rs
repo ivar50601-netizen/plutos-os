@@ -20,6 +20,7 @@ pub mod forcequit;
 pub mod glass;
 pub mod hidden;
 pub mod home;
+pub mod home_pointer;
 pub mod icons;
 pub mod indicator;
 pub mod launcher;

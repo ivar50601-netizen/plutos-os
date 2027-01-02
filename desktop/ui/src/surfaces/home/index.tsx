@@ -19,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "@plutos/app/base.css";
 import "./home.css";
 import { call, on, startShellProvider } from "../../lib/bridge";
+import { cannedText } from "../dock/canned";
 import { PROTECTED_ATTR } from "../../lib/protect";
 import { usePresence } from "../../lib/presence";
 import type { AgentCard } from "../../gen/AgentCard";
@@ -39,6 +40,7 @@ import {
   EXAMPLES,
   type Item,
   draftFrom,
+  draftNotYet,
   fileItem,
   fileKind,
   greeting,
@@ -49,7 +51,7 @@ import {
   scheduleWords,
   scopeWords,
   sizeWords,
-  statusLine,
+  helloLine,
   THREAD_VERSION,
 } from "./model";
 
@@ -72,6 +74,19 @@ const nowSecs = () => Math.floor(Date.now() / 1000);
 
 function asCard(v: unknown): AgentCard | null {
   return v !== null && typeof v === "object" && typeof (v as { kind?: unknown }).kind === "string" ? (v as AgentCard) : null;
+}
+
+/** A card that says nothing was done: the host answers an approval or an
+ * Undo that didn't go through with one of these, not with an error. */
+function didNothing(card: AgentCard | null): boolean {
+  return card !== null && (card.kind === "assistant_off" || card.kind === "assistant_too_old" || card.kind === "error" || card.kind === "refused");
+}
+
+/** What a card that says nothing was done adds to the thread: why, with no
+ * Try again (it would send the last ask, not this answer). */
+function whyNotDone(card: AgentCard): Item | null {
+  const it = itemFromCard(card);
+  return it && it.kind === "notice" && it.action === "retry" ? { ...it, action: undefined } : it;
 }
 
 /** A thing that fades in and out (the "Thinking…" line, a banner). */
@@ -99,6 +114,11 @@ function Home() {
   const [showAll, setShowAll] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The host gave the home the keyboard (a Super tap, Ask Plutos, Super+D:
+  // the home replaced the dock) and hasn't had it back.
+  const heldRef = useRef(false);
+  // Up over open windows (`home_held`): the apps open under it; null when not.
+  const [over, setOver] = useState<string[] | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const itemsRef = useRef<Item[]>([]);
   itemsRef.current = items;
@@ -110,6 +130,13 @@ function Home() {
   const lastAsk = useRef<string | null>(null);
   // Each ask's number: the newest one decides when "Thinking…" goes.
   const latest = useRef(0);
+  /** The asks not answered yet. The host shows every ask's answer, an older
+   * one's too while a newer one runs: only the last one's answer ends
+   * "Thinking…" (the newest ask's end does too). */
+  const asking = useRef<{ text: string }[]>([]);
+  const answered = () => {
+    if (asking.current.length <= 1) setWorking(null);
+  };
   const loadedRef = useRef(false);
 
   const add = (...more: Item[]) =>
@@ -121,7 +148,8 @@ function Home() {
       return next;
     });
   const patch = (id: string, f: (i: Item) => Item) => setItems((cur) => cur.map((i) => (i.id === id ? f(i) : i)));
-  const notice = (t: string, action?: "start_assistant" | "retry") => add({ id: newId("n"), at: nowSecs(), kind: "notice", text: t, action });
+  const notice = (t: string, action?: "start_assistant" | "retry", asked?: string) =>
+    add({ id: newId("n"), at: nowSecs(), kind: "notice", text: t, action, ask: asked });
   const jobName = (id: string) => jobsRef.current.find((j) => j.id === id)?.name ?? "A job";
 
   // Host events, then the saved thread, then ready: the host replays the
@@ -133,8 +161,14 @@ function Home() {
           setWorking({ place: c.place });
           return;
         }
-        setWorking(null);
+        answered();
         const it = itemFromCard(c);
+        // An answer that went wrong may be an older question's. A card
+        // doesn't say which ask it ends, so Try again is there only when one
+        // is being asked: it never sends a question that didn't fail.
+        if (it?.kind === "notice" && it.action === "retry") {
+          it.ask = asking.current.length > 1 ? undefined : (asking.current[0]?.text ?? lastAsk.current ?? undefined);
+        }
         if (it) {
           if (it.kind === "approval") seen.current.add(it.approval);
           add(it);
@@ -143,7 +177,7 @@ function Home() {
       on("agent_card_pushed", (c) => pushed(c)),
       on("agent_card_queued", (c) => pushed(c)),
       on("home_files", (d) => {
-        setWorking(null);
+        answered();
         const more: Item[] = [];
         if (d.message) more.push({ id: newId("a"), at: nowSecs(), kind: "assistant", text: d.message, place: d.place });
         for (const f of d.files) more.push(fileItem(f));
@@ -163,9 +197,64 @@ function Home() {
         }
       }),
       on("jobs_running", (d) => setCounts(d)),
+      // The menu bar's mark: the oldest question waiting comes into view,
+      // with the focus on its answer.
+      on("home_show_question", () => {
+        const answer = document.querySelector<HTMLButtonElement>(".card.approval:not(.answered) .actions button");
+        if (!answer) return;
+        answer.scrollIntoView?.({ block: "center" });
+        answer.focus();
+      }),
       on("home_job_event", (d) => jobEvent(d)),
+      // A suggestion for a job the person repeats comes right after that
+      // job's result, so it lands under it.
+      on("home_offer", (d) =>
+        add({
+          id: `offer-${d.id}`,
+          at: nowSecs(),
+          kind: "offer",
+          offer: d.id,
+          job: d.job,
+          offer_kind: d.kind,
+          text: d.text,
+          make_label: d.make_label,
+          open: true,
+        }),
+      ),
       on("home_assistant", (d) => setAssistant({ mode: d.mode, name: d.name, provider: d.provider, person: d.person, cloud: d.cloud_configured, online: d.online })),
       on("home_layout", (d) => setPanel(d.panel)),
+      // A one-click ask (Settings' Free up space, the low-disk notice's):
+      // the shell sends it to the page that has the ask box, the home in
+      // this session. Its fixed words go in as if typed.
+      on("dock_canned_ask", (d) => {
+        // Asked as the person's own words, leaving what they are typing in
+        // the box (send() would clear it).
+        const words = cannedText(d.kind);
+        if (words === null) return;
+        add({ id: newId("m"), at: nowSecs(), kind: "me", text: words });
+        void ask(words);
+      }),
+      // A Super tap or the menu bar's Ask Plutos: the line where one types.
+      on("ask_bar_focus", () => {
+        heldRef.current = true;
+        inputRef.current?.focus();
+      }),
+      // Super+D: the first app, as the dock's was (the rail may come back
+      // a frame later, after a side panel goes full width).
+      on("keyboard_focus", () => {
+        heldRef.current = true;
+        const first = () => document.querySelector<HTMLButtonElement>(".rail .app");
+        const take = () => (first() ?? inputRef.current)?.focus();
+        if (first()) take();
+        else requestAnimationFrame(take);
+      }),
+      on("home_held", (d) => setOver(d.held ? d.open : null)),
+      on("keyboard_released", () => {
+        if (!heldRef.current) return;
+        heldRef.current = false;
+        const a = document.activeElement;
+        if (a instanceof HTMLElement) a.blur();
+      }),
       on("home_wallpaper", (d) => setBackdrop(backdropOf(d.name))),
       on("home_install", (d) => setCanInstall(d.available)),
       on("indicator", (d) => setOff(d.state.kind === "off")),
@@ -287,10 +376,16 @@ function Home() {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [items.length, working]);
 
-  // Ctrl+Space is the command bar; "/" is the composer.
+  // Ctrl+Space is the command bar; "/" is the composer; Esc gives back a
+  // keyboard the host gave.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.code === "Space") {
+      if (e.key === "Escape" && heldRef.current) {
+        heldRef.current = false;
+        const a = document.activeElement;
+        if (a instanceof HTMLElement) a.blur();
+        void call({ call: "surface_release_keyboard" }).catch(() => undefined);
+      } else if (e.ctrlKey && e.code === "Space") {
         e.preventDefault();
         call({ call: "shell_open", args: { target: "command_bar" } }).catch(() => undefined);
       } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT") {
@@ -314,11 +409,14 @@ function Home() {
     lastAsk.current = t;
     const mine = ++latest.current;
     setWorking({ place: null });
+    const one = { text: t };
+    asking.current.push(one);
     try {
       await call({ call: "home_ask", args: { text: t } });
     } catch (e) {
-      notice(message(e), "retry");
+      notice(message(e), "retry", t);
     }
+    asking.current = asking.current.filter((a) => a !== one);
     // An older ask that ends later leaves the newest one's "Thinking…" alone.
     if (mine === latest.current) setWorking(null);
   }
@@ -328,6 +426,13 @@ function Home() {
     if (!t) return;
     setText("");
     add({ id: newId("m"), at: nowSecs(), kind: "me", text: t });
+    // A job on days a job can't run on yet is said plainly, never drafted
+    // on other days than asked (#417).
+    const notYet = draftNotYet(t);
+    if (notYet) {
+      add({ id: newId("n"), at: nowSecs(), kind: "notice", text: notYet });
+      return;
+    }
     const draft = draftFrom(t);
     if (draft) {
       add({ id: newId("j"), at: nowSecs(), kind: "job_draft", spec: draft, state: "draft", open: true });
@@ -336,13 +441,21 @@ function Home() {
     void ask(t);
   }
 
-  async function approve(i: Extract<Item, { kind: "approval" }>) {
+  /** Approve, or with `always` the kept yes of an app's first-use question. */
+  async function approve(i: Extract<Item, { kind: "approval" }>, always = false) {
     if (busy[i.id]) return;
-    setBusyFor(i.id, "approve");
+    setBusyFor(i.id, always ? "always" : "approve");
     try {
-      const card = asCard(await call({ call: "agent_approve", args: { id: i.approval } }));
-      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "approved" } : x));
-      const it = card && itemFromCard(card);
+      const card = asCard(
+        await call(always ? { call: "agent_approve_always", args: { id: i.approval } } : { call: "agent_approve", args: { id: i.approval } }),
+      );
+      // Not done: the card closes as such (the host takes one answer per
+      // question, ever, so a second press could only be refused), and the
+      // notice says why.
+      const failed = didNothing(card);
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: failed ? not : always ? "always" : "approved" } : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       patch(i.id, (x) => (x.kind === "approval" ? { ...x, open: false, answer: "expired" } : x));
@@ -364,8 +477,12 @@ function Home() {
     setBusyFor(i.id, "undo");
     try {
       const card = asCard(await call({ call: "agent_undo", args: { change_id: i.change_id } }));
-      patch(i.id, (x) => (x.kind === "assistant" ? { ...x, undone: true } : x));
-      const it = card && itemFromCard(card);
+      // Not put back: Undo goes (one per change, ever), the card says so,
+      // and the notice says why.
+      const failed = didNothing(card);
+      const not = card?.kind === "refused" ? "refused" : "failed";
+      patch(i.id, (x) => (x.kind === "assistant" ? (failed ? { ...x, undo_failed: not } : { ...x, undone: true }) : x));
+      const it = card && (failed ? whyNotDone(card) : itemFromCard(card));
       if (it) add(it);
     } catch (e) {
       notice(message(e));
@@ -427,6 +544,20 @@ function Home() {
     setBusyFor(i.id, null);
   }
 
+  async function answerOffer(i: Extract<Item, { kind: "offer" }>, answer: "make" | "not_now" | "never") {
+    if (busy[i.id]) return;
+    setBusyFor(i.id, answer);
+    try {
+      await call({ call: "home_offer_answer", args: { id: i.offer, answer } });
+      patch(i.id, (x) => (x.kind === "offer" ? { ...x, open: false, answer } : x));
+    } catch (e) {
+      // Answered elsewhere, or gone after a restart: the card closes.
+      patch(i.id, (x) => (x.kind === "offer" ? { ...x, open: false } : x));
+      notice(message(e));
+    }
+    setBusyFor(i.id, null);
+  }
+
   function changeJob(i: Extract<Item, { kind: "job_draft" }>) {
     patch(i.id, (x) => (x.kind === "job_draft" ? { ...x, state: "dropped", open: false } : x));
     setText(i.spec.what.replace(/\.$/, ""));
@@ -449,7 +580,9 @@ function Home() {
     }
     setClearArmed(false);
     await call({ call: "home_thread_clear" }).catch(() => undefined);
-    setItems([]);
+    // A question still waiting stays, so it can be answered: whatever asked
+    // it waits for that answer. The list is saved again without the rest.
+    setItems((cur) => cur.filter((i) => i.kind === "approval" && i.open));
   }
 
   // The live session only: the same installer the boot menu's entry opens.
@@ -491,7 +624,7 @@ function Home() {
   const noAssistant = assistant.mode === "device" && !assistant.cloud;
 
   return (
-    <div class={`home ${panel ? "panel" : ""}`} data-panel={panel ? "true" : "false"} data-backdrop={backdrop}>
+    <div class={`home ${panel ? "panel" : ""} ${over ? "held" : ""}`} data-panel={panel ? "true" : "false"} data-backdrop={backdrop}>
       {!panel && (
         <aside class="rail" aria-label="Working for you">
           <Logo size={25} wordmark class="rail-logo" />
@@ -601,7 +734,7 @@ function Home() {
         <div class="thread" role="log" aria-label="Conversation" aria-live="polite" tabIndex={0} data-pap-omit="">
           <header class="hello">
             <h1>{greeting(new Date(), assistant.person)}</h1>
-            <p role="status">{statusLine(counts.running, counts.waiting)}</p>
+            <p role="status">{helloLine(over ?? [], counts.running, counts.waiting)}</p>
           </header>
           {canInstall && (
             <section class="card notice" aria-label="Install Plutos OS">
@@ -655,7 +788,8 @@ function Home() {
               onClock={actOnClock}
               onStart={startJob}
               onChange={changeJob}
-              onRetry={() => lastAsk.current && void ask(lastAsk.current)}
+              onOffer={answerOffer}
+              onRetry={(asked) => void ask(asked)}
               onStartAssistant={() => void startAssistant()}
             />
           ))}
@@ -739,7 +873,8 @@ function rank(j: HomeJob): number {
 type ItemProps = {
   item: Item;
   busy: string | undefined;
-  onApprove(i: Extract<Item, { kind: "approval" }>): void;
+  /** Approve; with `always`, the kept yes (Always allow). */
+  onApprove(i: Extract<Item, { kind: "approval" }>, always?: boolean): void;
   onDecline(i: Extract<Item, { kind: "approval" }>): void;
   onUndo(i: Extract<Item, { kind: "assistant" }>): void;
   onOpen(i: Extract<Item, { kind: "file" }>, how: "default" | "files" | "terminal"): void;
@@ -747,7 +882,9 @@ type ItemProps = {
   onClock(i: Extract<Item, { kind: "clock" }>, row: ClockRow, act: "change" | "turn_off"): void;
   onStart(i: Extract<Item, { kind: "job_draft" }>, once: boolean): void;
   onChange(i: Extract<Item, { kind: "job_draft" }>): void;
-  onRetry(): void;
+  onOffer(i: Extract<Item, { kind: "offer" }>, answer: "make" | "not_now" | "never"): void;
+  /** Asks `asked` again: the question a notice says failed. */
+  onRetry(asked: string): void;
   onStartAssistant(): void;
 };
 
@@ -767,12 +904,15 @@ function ThreadItem(p: ItemProps) {
         <div class="card row a">
           <div class="body">
             <p class="said" dir="auto">{i.text}</p>
-            {i.change_id && !i.undone && (
+            {i.change_id && !i.undone && !i.undo_failed && (
               <div class="actions inline">
                 <Button busy={p.busy === "undo"} onClick={() => p.onUndo(i)}>Undo</Button>
               </div>
             )}
             {i.undone && <p class="quiet">Put back.</p>}
+            {/* Asking again won't change a refusal: the notice says why. */}
+            {i.undo_failed === "refused" && <p class="quiet">That wasn't done.</p>}
+            {i.undo_failed === "failed" && <p class="quiet">That wasn't put back. Ask again when the assistant can do it.</p>}
           </div>
         </div>
       );
@@ -858,19 +998,53 @@ function ThreadItem(p: ItemProps) {
           )}
         </section>
       );
+    case "offer":
+      return (
+        <section class={`card offer ${i.open ? "" : "answered"}`} aria-label="A suggestion">
+          <p class="top">
+            <span class="need">A suggestion</span>
+          </p>
+          <p class="said" dir="auto">{i.text}</p>
+          {i.open ? (
+            <div class="actions">
+              <Button primary busy={p.busy === "make"} onClick={() => p.onOffer(i, "make")}>{i.make_label}</Button>
+              <Button busy={p.busy === "not_now"} onClick={() => p.onOffer(i, "not_now")}>Not now</Button>
+              <Button busy={p.busy === "never"} onClick={() => p.onOffer(i, "never")}>Don't suggest this again</Button>
+            </div>
+          ) : (
+            <p class="quiet">{offerWords(i)}</p>
+          )}
+        </section>
+      );
     case "notice":
       return (
         <section class="card notice" aria-label="Notice">
           <p dir="auto">{i.text}</p>
-          {i.action && (
+          {/* A notice saved before questions were kept with it has no Try again. */}
+          {i.action === "retry" && i.ask !== undefined ? (
             <div class="actions">
-              <Button onClick={i.action === "retry" ? p.onRetry : p.onStartAssistant}>
-                {i.action === "retry" ? "Try again" : "Start it"}
-              </Button>
+              <Button onClick={() => i.ask !== undefined && p.onRetry(i.ask)}>Try again</Button>
             </div>
-          )}
+          ) : i.action === "start_assistant" ? (
+            <div class="actions">
+              <Button onClick={p.onStartAssistant}>Start it</Button>
+            </div>
+          ) : null}
         </section>
       );
+  }
+}
+
+function offerWords(i: Extract<Item, { kind: "offer" }>): string {
+  switch (i.answer) {
+    case "make":
+      return i.offer_kind === "app" ? "Asked to make it." : "Done.";
+    case "not_now":
+      return "Not now.";
+    case "never":
+      return "I won't suggest this again.";
+    default:
+      return "This suggestion is closed.";
   }
 }
 
@@ -878,7 +1052,8 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
   const { i } = p;
   const [list, setList] = useState(false);
   const answered = !i.open;
-  const words = i.answer === "approved" ? "Approved." : i.answer === "declined" ? "Not now. Nothing was changed." : "Expired when Plutos restarted. Ask again if you still want it.";
+  const words =
+    i.answer === "approved" ? "Approved." : i.answer === "always" ? "Allowed from now on." : i.answer === "declined" ? "Not now. Nothing was changed." : i.answer === "failed" ? "That didn't go through. Ask again when the assistant can do it." : i.answer === "refused" ? "That wasn't done." : "Expired when Plutos restarted. Ask again if you still want it.";
   return (
     <section
       class={`card approval ${answered ? "answered" : ""}`}
@@ -908,8 +1083,15 @@ function Approval(p: ItemProps & { i: Extract<Item, { kind: "approval" }> }) {
       {i.open ? (
         <div class="actions">
           <Button primary busy={p.busy === "approve"} onClick={() => p.onApprove(i)}>{i.approve_label}</Button>
+          {i.always_label && (
+            <Button busy={p.busy === "always"} onClick={() => p.onApprove(i, true)}>
+              {i.always_label}
+            </Button>
+          )}
           {i.details.length > 0 && <Button onClick={() => setList(!list)}>{list ? "Hide the list" : "See the list"}</Button>}
-          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>Not now</Button>
+          <Button busy={p.busy === "decline"} onClick={() => p.onDecline(i)}>
+            {i.decline_label ?? "Not now"}
+          </Button>
         </div>
       ) : (
         <p class="quiet">{words}</p>

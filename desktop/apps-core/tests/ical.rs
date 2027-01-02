@@ -185,7 +185,7 @@ fn outlook_windows_zones_and_a_rule_calendar_cannot_follow() {
     // A zone Outlook made up itself can't be known: the time follows the person.
     assert_eq!(
         zone("040000008200E00074C5B7101A82E00800000000DDDD"),
-        Zone::Floating
+        Zone::Named("Customized Time Zone".into())
     );
     assert_eq!(
         find(&r.events, "040000008200E00074C5B7101A82E00800000000BBBB").repeat,
@@ -578,4 +578,86 @@ fn a_byte_order_mark_at_the_start_is_ignored() {
     let r = read(&bytes, 1);
     assert_eq!(r.name.as_deref(), Some("Home (made up)"));
     assert_eq!(r.events, read(&sample("apple.ics"), 1).events);
+}
+
+#[test]
+fn a_repeat_written_in_more_than_one_line_is_kept_and_not_misread() {
+    for lines in [
+        "RRULE:FREQ=WEEKLY\nRDATE:20270106T090000Z",
+        "RDATE;VALUE=DATE:20270106",
+        "RRULE:FREQ=DAILY\nEXRULE:FREQ=WEEKLY;BYDAY=SA,SU",
+        "RRULE:FREQ=WEEKLY\nRRULE:FREQ=MONTHLY",
+    ] {
+        let ics = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART:20270101T090000Z\n{lines}\nEND:VEVENT\nEND:VCALENDAR\n"
+        );
+        let events = read(ics.as_bytes(), 0).events;
+        assert!(
+            matches!(events[0].repeat, Repeat::Unsupported(_)),
+            "{lines}: {:?}",
+            events[0].repeat
+        );
+        let text = write("", &events);
+        for line in lines.lines() {
+            assert_eq!(text.matches(&format!("{line}\r\n")).count(), 1, "{text}");
+        }
+        assert_eq!(read(text.as_bytes(), 0).events, events);
+    }
+}
+
+#[test]
+fn a_time_zone_nobody_knows_is_kept() {
+    let line = "DTSTART;TZID=\"Office: 2nd floor\":20270101T090000";
+    let ics = format!(
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\n{line}\nRRULE:FREQ=DAILY;UNTIL=20270105T090000\nEXDATE:20270102T090000Z\nEND:VEVENT\nEND:VCALENDAR\n"
+    );
+    let events = read(ics.as_bytes(), 0).events;
+    let text = write("", &events);
+    assert!(text.contains(&format!("{line}\r\n")), "{text}");
+    assert_eq!(read(text.as_bytes(), 0).events, events);
+    // The time follows the person.
+    let (from, to) = (at(2027, 1, 1, 0, 0), at(2027, 1, 9, 0, 0));
+    let dubai = chrono_tz::Asia::Dubai;
+    let on = occurrences_of(
+        Uuid::nil(),
+        &events[0],
+        from.and_utc(),
+        to.and_utc(),
+        &dubai,
+    );
+    assert_eq!(on.len(), 4);
+    assert_eq!(on[0].starts(&dubai), at(2027, 1, 1, 5, 0).and_utc());
+}
+
+/// Dates written the plain way are read without chrono's own parser: whatever that one takes or
+/// refuses besides stays as it was.
+#[test]
+fn dates_that_arent_plain_are_read_as_before() {
+    let start = |value: &str| {
+        let file = format!(
+            "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:x\nDTSTART{value}\nEND:VEVENT\nEND:VCALENDAR\n"
+        );
+        let got = read(file.as_bytes(), 0);
+        got.events.first().map(|e| e.when.start_local().to_string())
+    };
+    for (value, want) in [
+        (":20261224T090000Z", Some("2026-12-24 09:00:00")),
+        (";VALUE=DATE:20261224", Some("2026-12-24 00:00:00")),
+        (":20261224", Some("2026-12-24 00:00:00")),
+        // A leap second is a real time.
+        (":20161231T235960Z", Some("2016-12-31 23:59:60")),
+        // After a sign, all the digits are the year.
+        (":+20261224T090000", None),
+        // A name for the zone may have the line's own marks in it.
+        (
+            ";TZID=\"a;b:c\":20261224T090000",
+            Some("2026-12-24 09:00:00"),
+        ),
+        (":20270229T090000Z", None),
+        (":20261224T250000Z", None),
+        (":20261224t090000Z", None),
+        (":2026122aT090000Z", None),
+    ] {
+        assert_eq!(start(value).as_deref(), want, "{value}");
+    }
 }

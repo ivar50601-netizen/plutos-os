@@ -1,0 +1,11 @@
+id = "org.pikkoos.Clock"
+name = "Clock"
+command = "clock"
+comment = "Alarms, timers, a stopwatch and the time in other cities"
+window = { width = 560, height = 704 }
+targets = false
+categories = ["Utility", "Clock"]
+keywords = ["alarm", "timer", "stopwatch", "time", "world"]
+owns = ["clock"]
+top_tabs = true
+flags = ["--alarm <id>"]

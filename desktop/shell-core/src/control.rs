@@ -302,6 +302,7 @@ const ACTION_WORDS: &[(&str, &str)] = &[
     ("storage.delete", "Deleting files"),
     ("storage.purge", "Emptying the bin"),
     ("apps.install", "Installing apps"),
+    ("apps.update", "Updating apps"),
     ("apps.remove", "Removing apps"),
     ("network.disconnect", "Disconnecting from networks"),
     ("online.send", "Sending things online"),

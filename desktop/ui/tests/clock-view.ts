@@ -1,5 +1,5 @@
 // What Clock shows in its drawings, for its tests.
-import type { ClockView } from "../src/gen/apps/ClockView";
+import type { ClockView } from "../../apps/clock/ui/gen/ClockView";
 import type { MockClock } from "./harness";
 
 const VIEW: ClockView = {

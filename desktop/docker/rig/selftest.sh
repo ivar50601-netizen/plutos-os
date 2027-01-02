@@ -189,9 +189,10 @@ printf '#!/usr/bin/env bash\nexit 0\n' >"$TESTS_DIR/t_good.sh"
 printf '#!/usr/bin/env bash\necho boom\nexit 1\n' >"$TESTS_DIR/t_bad.sh"
 printf '#!/usr/bin/env bash\necho "SKIP: no hotplug while locked"\nexit 0\n' >"$TESTS_DIR/t_skipped.sh"
 OUT="$(PIKKO_SESSION_TESTS_DIR="$TESTS_DIR" bash "$RUN_SH" 2>&1)" && RC=0 || RC=$?
-rig_assert_eq "$(grep -x 'PASS good' <<<"$OUT")" "PASS good" "run.sh prints PASS"
-rig_assert_eq "$(grep -x 'FAIL bad' <<<"$OUT")" "FAIL bad" "run.sh prints FAIL"
-rig_assert_eq "$(grep -x 'SKIP skipped no hotplug while locked' <<<"$OUT")" "SKIP skipped no hotplug while locked" "run.sh prints SKIP with the reason"
+rig_assert_eq "$(grep -cE '^PASS good \([0-9]+ s\)$' <<<"$OUT")" "1" "run.sh prints PASS with the seconds"
+rig_assert_eq "$(grep -cE '^FAIL bad \([0-9]+ s\)$' <<<"$OUT")" "1" "run.sh prints FAIL with the seconds"
+rig_assert_eq "$(grep -cE '^SKIP skipped no hotplug while locked \([0-9]+ s\)$' <<<"$OUT")" "1" "run.sh prints SKIP with the reason and the seconds"
+rig_assert_eq "$(tail -n 1 <<<"$OUT")" "FAILED: bad" "run.sh ends a failed run with the failed names"
 rig_assert_eq "$([ "$RC" -ne 0 ] && echo nonzero)" "nonzero" "run.sh exits non-zero when a test fails"
 rig_assert_eq "$(grep -c 'ALL SESSION TESTS PASSED' <<<"$OUT")" "0" "run.sh does not claim success after a failure"
 OUT="$(PIKKO_SESSION_TESTS_DIR="$TESTS_DIR" bash "$RUN_SH" good skipped 2>&1)" && RC=0 || RC=$?
@@ -199,7 +200,8 @@ rig_assert_eq "$RC" "0" "run.sh NAME… runs only those tests, all pass or skip"
 rig_assert_eq "$(tail -n 1 <<<"$OUT")" "ALL SESSION TESTS PASSED" "run.sh ends with ALL SESSION TESTS PASSED"
 rig_assert_eq "$(grep -c bad <<<"$OUT")" "0" "run.sh NAME… leaves the others out"
 OUT="$(PIKKO_SESSION_TESTS_DIR="$TESTS_DIR" bash "$RUN_SH" t_good 2>&1)"
-rig_assert_eq "$(grep -x 'PASS good' <<<"$OUT")" "PASS good" "run.sh accepts t_NAME as well as NAME"
+rig_assert_eq "$(grep -cE '^PASS good \([0-9]+ s\)$' <<<"$OUT")" "1" "run.sh accepts t_NAME as well as NAME"
+rig_assert_eq "$(PIKKO_SESSION_TESTS_DIR="$TESTS_DIR" bash "$RUN_SH" --list | sort | tr '\n' ' ')" "bad good skipped " "run.sh --list prints the names"
 rm -rf "$TESTS_DIR"
 
 # The PAM test service accepts exactly the passphrase the test wrote this run.

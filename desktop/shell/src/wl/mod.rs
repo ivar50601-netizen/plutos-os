@@ -6,7 +6,7 @@
 //! `zwlr_output_manager_v1` (the screens and their layout, [`outputs`]),
 //! `ext_idle_notifier_v1` and `zwlr_output_power_manager_v1` (idle and the
 //! screens' power, [`idle`]), and pikko-labwc's `plutos_agent_admin_v1` (the
-//! apps' rights, [`pap`]).
+//! apps' rights, and which apps are being read, [`pap`]).
 //! Print's screencopy ([`capture`]) opens a short connection of its own
 //! for each screenshot.
 //!
@@ -82,6 +82,10 @@ pub enum WlEvent {
     /// `pikko_shell_control_v1`: Pikko's labwc on the trusted socket).
     /// Sent once, when the worker has read the compositor's globals.
     CanPlace(bool),
+    /// The apps whose trees are being read, as the compositor says
+    /// (`plutos_agent_admin_v1.reading`, version 3): once when the admin is
+    /// bound, then on every change. Never from an older compositor.
+    PapReading(pikko_shell_core::pap_rights::CompositorReading),
 }
 
 /// What the main loop asks of the compositor. Ids are [`ToplevelId`]s

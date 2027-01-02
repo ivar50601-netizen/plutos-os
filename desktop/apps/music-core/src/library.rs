@@ -7,8 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, params};
 
+/// What a search finds: everything for an empty query (`?1`), else each song whose
+/// title, artist or album holds the folded query (`?2`).
+const MATCHES: &str = "(?1='' OR instr(fold(title), ?2) > 0 OR instr(fold(artist), ?2) > 0 OR instr(fold(album), ?2) > 0)";
 const EXTS: &[&str] = &["mp3", "flac", "ogg", "opus", "m4a", "wav"];
 const MAX_TAG_CHARS: usize = 200;
 
@@ -160,6 +164,14 @@ impl Library {
     }
 
     fn init(db: Connection) -> rusqlite::Result<Library> {
+        // `fold(text)`: lower case for every script, as Rust has it. SQLite's own
+        // `lower` and `LIKE` fold A to Z only, so `été` missed `Été`.
+        db.create_scalar_function(
+            "fold",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+        )?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS tracks (
                 id INTEGER PRIMARY KEY,
@@ -313,28 +325,39 @@ impl Library {
         rep
     }
 
-    /// Case-insensitive (ASCII) substring search over title, artist and album;
-    /// empty `q` lists everything. Order is stable: lower-cased title by code
-    /// point (digits, then Latin, then other scripts), then id.
+    /// Case-insensitive substring search over title, artist and album, in
+    /// every script (`été` finds `Été`, `песня` finds `Песня`); empty `q`
+    /// lists everything. Order is stable: lower-cased title by code point
+    /// (digits, then Latin, then other scripts), then id.
     pub fn tracks(&self, q: &str, offset: usize, limit: usize) -> Vec<Track> {
         let q = clean_tag(q);
-        let like = format!(
-            "%{}%",
-            q.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
+        let folded = q.to_lowercase();
         let sql = format!(
-            "SELECT {COLS} FROM tracks
-             WHERE ?1='' OR title LIKE ?2 ESCAPE '\\' OR artist LIKE ?2 ESCAPE '\\' OR album LIKE ?2 ESCAPE '\\'
+            "SELECT {COLS} FROM tracks WHERE {MATCHES}
              ORDER BY lower(title), id LIMIT ?3 OFFSET ?4"
         );
         let Ok(mut st) = self.db.prepare(&sql) else {
             return vec![];
         };
-        st.query_map(params![q, like, limit as i64, offset as i64], row_to_track)
-            .map(|it| it.filter_map(|r| r.ok()).collect())
-            .unwrap_or_default()
+        st.query_map(
+            params![q, folded, limit as i64, offset as i64],
+            row_to_track,
+        )
+        .map(|it| it.filter_map(|r| r.ok()).collect())
+        .unwrap_or_default()
+    }
+
+    /// How many songs [`Library::tracks`] finds for `q` in all, however few it lists.
+    pub fn count(&self, q: &str) -> usize {
+        let q = clean_tag(q);
+        let folded = q.to_lowercase();
+        self.db
+            .query_row(
+                &format!("SELECT count(*) FROM tracks WHERE {MATCHES}"),
+                params![q, folded],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_or(0, |n| usize::try_from(n).unwrap_or(0))
     }
 
     pub fn record_play(&self, id: i64) {

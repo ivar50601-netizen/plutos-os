@@ -1,7 +1,10 @@
 // A 0–100 slider (role "slider"): the arrow keys move it in 5% steps
 // (a value off that grid snaps to it), Page Up/Down by 10, Home and End to
 // the ends; a pointer drags it. It shows the value it was given until the
-// user moves it, and reports each new value through `onChange`.
+// user moves it, and reports each new value through `onChange`. In a
+// right-to-left layout it is mirrored: it fills from the right, Left raises
+// it and Right lowers it, and a pointer counts from the right edge. Up and
+// Down raise and lower it either way.
 import { useEffect, useRef, useState } from "preact/hooks";
 
 const STEP = 5;
@@ -14,6 +17,8 @@ interface Props {
 }
 
 const clamp = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
+
+const isRtl = (el: Element) => getComputedStyle(el).direction === "rtl";
 
 /** The next value on the 5% grid above (`dir` 1) or below (-1) `v`. */
 export function step(v: number, dir: 1 | -1): number {
@@ -45,12 +50,18 @@ export function Slider({ label, value, onChange }: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     let next: number | null = null;
+    // Right is "up" left to right, and "down" right to left.
+    const right = isRtl(e.currentTarget as Element) ? -1 : 1;
     switch (e.key) {
       case "ArrowRight":
+        next = step(latest.current, right);
+        break;
+      case "ArrowLeft":
+        next = step(latest.current, right === 1 ? -1 : 1);
+        break;
       case "ArrowUp":
         next = step(latest.current, 1);
         break;
-      case "ArrowLeft":
       case "ArrowDown":
         next = step(latest.current, -1);
         break;
@@ -74,9 +85,11 @@ export function Slider({ label, value, onChange }: Props) {
   };
 
   const fromPointer = (e: PointerEvent) => {
-    const r = track.current?.getBoundingClientRect();
-    if (!r || r.width <= 0) return;
-    move(((e.clientX - r.left) / r.width) * 100);
+    const t = track.current;
+    const r = t?.getBoundingClientRect();
+    if (!t || !r || r.width <= 0) return;
+    const from = isRtl(t) ? r.right - e.clientX : e.clientX - r.left;
+    move((from / r.width) * 100);
   };
 
   return (
@@ -108,7 +121,7 @@ export function Slider({ label, value, onChange }: Props) {
     >
       <div class="slider-track" ref={track}>
         <div class="slider-fill" style={{ width: `${shown}%` }} />
-        <div class="slider-thumb" style={{ left: `${shown}%` }} />
+        <div class="slider-thumb" style={{ insetInlineStart: `${shown}%` }} />
       </div>
     </div>
   );

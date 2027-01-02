@@ -54,6 +54,7 @@ export function WebApps({ apps, ready, onChange }: Props) {
 
   return (
     <section class="websites" aria-label="Websites">
+      <h1 tabIndex={-1}>Websites</h1>
       {ready.length > 0 ? (
         <>
           <h2>Ready-made apps</h2>

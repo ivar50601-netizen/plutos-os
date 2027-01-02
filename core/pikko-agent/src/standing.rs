@@ -92,7 +92,8 @@ impl Clock for SystemClock {
 /// "08:00" as seconds into the day.
 pub fn parse_at(at: &str) -> Option<i64> {
     let (h, m) = at.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 {
+    let two_digits = |t: &str| t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit());
+    if !two_digits(h) || !two_digits(m) {
         return None;
     }
     let (h, m): (i64, i64) = (h.parse().ok()?, m.parse().ok()?);
@@ -140,6 +141,52 @@ pub fn latest_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i
     }
 }
 
+/// Like [`latest_occurrence`], for a zone whose offset changes (summer time).
+/// The wall-clock time is worked out with the offset of `now`; it is then
+/// placed at the first moment that wall-clock time was on the clock. So a
+/// time in the hour that happens twice (clocks going back) is the first one,
+/// and the second never counts as a new time. A time the clocks skip is the
+/// moment they jump, so the job runs then, once, even if it was made a few
+/// minutes before.
+pub fn latest_occurrence_across_changes(
+    sched: &JobSchedule,
+    now: i64,
+    offset_at: impl Fn(i64) -> i64,
+) -> Option<i64> {
+    let plain = latest_occurrence(sched, now, offset_at(now))?;
+    let wall = plain + offset_at(now);
+    let first = [
+        offset_at(plain),
+        offset_at(plain - 86400),
+        offset_at(plain + 86400),
+    ]
+    .into_iter()
+    .map(|o| wall - o)
+    .filter(|&t| t <= now && offset_at(t) == wall - t)
+    .min();
+    if let Some(first) = first {
+        return Some(first);
+    }
+    // No moment reads this time: the clocks skip it, and the job runs as they
+    // jump. That is the first moment of the new offset, in the day either side.
+    let (a, b) = (plain - 86400, plain + 86400);
+    let before = offset_at(a);
+    if offset_at(b) == before {
+        return Some(plain);
+    }
+    let (mut lo, mut hi) = (a, b);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if offset_at(mid) == before {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    // A jump still to come has not made this time due yet.
+    Some(if hi <= now { hi } else { plain })
+}
+
 /// The first time after `now` that `sched` names.
 pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64> {
     let latest = latest_occurrence(sched, now, offset)?;
@@ -148,6 +195,89 @@ pub fn next_occurrence(sched: &JobSchedule, now: i64, offset: i64) -> Option<i64
         _ => 86400,
     };
     Some(latest + period)
+}
+
+/// Moves a jobs file that can't be used to `jobs.json.bad`, or to the first
+/// `jobs.json.bad.<n>` not taken, so an earlier damaged copy is never written
+/// over. False when it could not be moved.
+fn keep_aside(p: &Path) -> bool {
+    let first = p.with_extension("json.bad");
+    let mut to = first.clone();
+    for n in 1..=100 {
+        if !to.exists() {
+            return std::fs::rename(p, &to).is_ok();
+        }
+        let mut name = first.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{n}"));
+        to = first.with_file_name(name);
+    }
+    false
+}
+
+/// The first moment the local clock reads `wall` (a local time, as seconds counted on the clock),
+/// in a zone whose offset changes (summer time). A time in an hour that happens twice (clocks going
+/// back) is its first pass; a time the clocks skip (going forward) is the moment they jump.
+fn first_moment_clock_reads(wall: i64, offset_at: &impl Fn(i64) -> i64) -> i64 {
+    // The local clock is never more than a day away from UTC, so the moment is in this window,
+    // which holds at most one change.
+    let (a, b) = (wall - 86400, wall + 86400);
+    let (before, after) = (offset_at(a), offset_at(b));
+    if before == after {
+        return wall - before;
+    }
+    // The first moment of the new offset.
+    let (mut lo, mut hi) = (a, b);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if offset_at(mid) == before {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let change = hi;
+    let on_old_clock = wall - before;
+    if on_old_clock < change {
+        return on_old_clock;
+    }
+    let on_new_clock = wall - after;
+    if on_new_clock >= change {
+        on_new_clock
+    } else {
+        // Skipped: the clock jumps over it.
+        change
+    }
+}
+
+/// Like [`next_occurrence`], but for a zone whose offset changes (summer
+/// time). It is the first moment after `now` that a job at that wall-clock
+/// time would run: 08:00 stays 08:00 on the wall clock; a time in the hour
+/// the clocks repeat counts at its first pass only (so once that has gone,
+/// the next run is the next day's); a time the clocks skip is the moment
+/// they jump. This is the rule `latest_occurrence_across_changes` gives
+/// `take_due`, written as a search forward from `now`; the two are meant
+/// to be one function when both are in.
+pub fn next_occurrence_across_changes(
+    sched: &JobSchedule,
+    now: i64,
+    offset_at: impl Fn(i64) -> i64,
+) -> Option<i64> {
+    let off = offset_at(now);
+    // The latest time the clock has read, as a wall-clock time.
+    let mut wall = latest_occurrence(sched, now, off)? + off;
+    let period = match sched {
+        JobSchedule::Weekly { .. } => 7 * 86400,
+        _ => 86400,
+    };
+    // The first one whose first moment is still to come.
+    for _ in 0..3 {
+        wall += period;
+        let first = first_moment_clock_reads(wall, &offset_at);
+        if first > now {
+            return Some(first);
+        }
+    }
+    next_occurrence(sched, now, off)
 }
 
 /// What a job's scopes allow, as tool-name prefixes.
@@ -344,7 +474,7 @@ impl JobManager {
         JobManager::build(None, clock)
     }
 
-    fn build(path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
+    fn build(mut path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Arc<JobManager> {
         let mut jobs: Vec<Entry> = Vec::new();
         if let Some(p) = &path {
             match std::fs::read_to_string(p) {
@@ -362,12 +492,27 @@ impl JobManager {
                     }
                     _ => {
                         // Never lose what was there: keep it beside, start over.
-                        let _ = std::fs::rename(p, p.with_extension("json.bad"));
-                        eprintln!("agentd: standing jobs file was damaged; moved aside");
+                        if keep_aside(p) {
+                            eprintln!("agentd: standing jobs file was damaged; moved aside");
+                        } else {
+                            eprintln!(
+                                "agentd: standing jobs file was damaged and could not be moved; left as it is"
+                            );
+                            path = None;
+                        }
                     }
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => eprintln!("agentd: standing jobs file not read: {e}"),
+                Err(e) => {
+                    // Not found is a first start; anything else (bad bytes,
+                    // a passing read error) must not be written over.
+                    eprintln!("agentd: standing jobs file not read: {e}");
+                    if !keep_aside(p) {
+                        // Could not keep it aside: leave the file alone and
+                        // keep this run's jobs in memory only.
+                        path = None;
+                    }
+                }
             }
         }
         if !jobs.iter().any(|e| e.stored.id == BRIEF_ID) {
@@ -419,12 +564,16 @@ impl JobManager {
         }
     }
 
+    /// The time now, from this manager's clock.
+    pub fn now(&self) -> i64 {
+        self.clock.now_unix()
+    }
+
     fn day_of(&self, now: i64) -> i64 {
         (now + self.clock.utc_offset(now)).div_euclid(86400)
     }
 
     fn view(&self, e: &Entry, now: i64) -> JobView {
-        let off = self.clock.utc_offset(now);
         let s = &e.stored;
         let (state, step, of, status) =
             if e.rt.running.as_ref().is_some_and(|r| r.stop.is_stopped()) {
@@ -460,7 +609,11 @@ impl JobManager {
             status,
             last_run_unix: s.last_run_unix.map(|t| t.max(0) as u64),
             next_run_unix: (!s.paused)
-                .then(|| next_occurrence(&s.spec.schedule, now, off))
+                .then(|| {
+                    next_occurrence_across_changes(&s.spec.schedule, now, |t| {
+                        self.clock.utc_offset(t)
+                    })
+                })
                 .flatten()
                 .map(|t| t.max(0) as u64),
             runs_today,
@@ -571,6 +724,45 @@ impl JobManager {
         self.list_response()
     }
 
+    /// Puts a job on `schedule` (the answer to a suggestion's Make). A run
+    /// it missed before now is not made up. The brief keeps its own.
+    pub fn set_schedule(&self, id: Uuid, schedule: JobSchedule) -> Response {
+        if id == BRIEF_ID {
+            return refused("The morning brief keeps its own time.".into());
+        }
+        match &schedule {
+            JobSchedule::Daily { at } | JobSchedule::Weekly { at, .. }
+                if parse_at(at).is_none() =>
+            {
+                return refused(
+                    "I couldn't read that time. Use hours and minutes, like 18:00.".into(),
+                );
+            }
+            _ => {}
+        }
+        let now = self.clock.now_unix();
+        match self.with_job(id, |e| {
+            e.stored.spec.schedule = schedule;
+            e.stored.resumed_unix = now;
+        }) {
+            Some(()) => {
+                self.save();
+                self.wake.notify_one();
+                self.list_response()
+            }
+            None => no_such_job(),
+        }
+    }
+
+    /// A job's name, while it exists.
+    pub fn name_of(&self, id: Uuid) -> Option<String> {
+        self.lock()
+            .jobs
+            .iter()
+            .find(|e| e.stored.id == id)
+            .map(|e| e.stored.spec.name.clone())
+    }
+
     /// Asks for one run now, whatever the schedule says.
     pub fn run_now(&self, id: Uuid) -> Response {
         match self.with_job(id, |e| {
@@ -594,7 +786,6 @@ impl JobManager {
     /// once; a due job that has to wait stays due.
     pub fn take_due(&self) -> Vec<DueRun> {
         let now = self.clock.now_unix();
-        let off = self.clock.utc_offset(now);
         let day = self.day_of(now);
         let mut out = Vec::new();
         let mut g = self.lock();
@@ -621,17 +812,20 @@ impl JobManager {
                         JobSchedule::Weekly { .. } => CATCH_UP_WEEKLY_SECS,
                         _ => CATCH_UP_DAILY_SECS,
                     };
-                    let scheduled = match latest_occurrence(&s.spec.schedule, now, off) {
-                        Some(occ) => {
-                            let basis = s
-                                .last_run_unix
-                                .unwrap_or(0)
-                                .max(s.created_unix)
-                                .max(s.resumed_unix);
-                            occ > basis && now - occ < window
-                        }
-                        None => false,
-                    };
+                    let scheduled =
+                        match latest_occurrence_across_changes(&s.spec.schedule, now, |t| {
+                            self.clock.utc_offset(t)
+                        }) {
+                            Some(occ) => {
+                                let basis = s
+                                    .last_run_unix
+                                    .unwrap_or(0)
+                                    .max(s.created_unix)
+                                    .max(s.resumed_unix);
+                                occ > basis && now - occ < window
+                            }
+                            None => false,
+                        };
                     gap_ok && (scheduled || first)
                 });
             if !due {
@@ -1022,6 +1216,7 @@ impl Service {
             }
             Ok(Response::Done { message, .. }) => {
                 self.jobs.finish(id, &first_line(&message), false);
+                let result = message.clone();
                 self.publish_job(
                     id,
                     run,
@@ -1031,6 +1226,7 @@ impl Service {
                     Some((3, 3)),
                     None,
                 );
+                self.after_result(id, &due.spec, &result);
             }
             Ok(Response::NeedsApproval {
                 id: approval,
@@ -1082,6 +1278,26 @@ impl Service {
         self.publish_jobs();
     }
 
+    /// A run ended with `result`: it goes into the made app this job fills
+    /// (if the person agreed to one), the run is counted (when suggestions
+    /// are on), and an offer, if one is due, comes right after the result.
+    fn after_result(&self, id: Uuid, spec: &JobSpec, result: &str) {
+        if let (Some(app), Some(store)) = (self.repeats.feed_for(id), &self.made_apps)
+            && let Err(e) = crate::repeats::feed_app(store, &app, self.jobs.now(), result)
+        {
+            eprintln!("agentd: a job's result not put into its app: {}", e.words());
+        }
+        let facts = crate::repeats::RunFacts {
+            job: id,
+            name: &spec.name,
+            schedule: &spec.schedule,
+            brief: id == BRIEF_ID,
+        };
+        if let Some(offer) = self.repeats.after_run(&facts, self.apps_possible()) {
+            self.events.publish(Response::Offer(offer));
+        }
+    }
+
     /// The scheduler's one pass: runs that went on too long are stopped,
     /// then due jobs start (not while locked or in safe mode).
     pub fn start_due_jobs(self: &Arc<Self>) {
@@ -1122,6 +1338,8 @@ pub fn spawn_scheduler(service: Arc<Service>) {
         loop {
             match rx.recv().await {
                 Ok(r) => {
+                    // An app made for a suggestion: its job fills it from now on.
+                    let _ = watcher.repeats.observe(&r);
                     if let Some((id, message)) = watcher.jobs.observe(&r) {
                         watcher.publish_job(
                             id,

@@ -319,6 +319,8 @@ pub mod run {
             params: Vec::new(),
             change_id: String::new(),
             deadline_unix_ms: w.now_ms() + 2_000,
+            approved_risk: None,
+            expect: None,
         };
         w.invoke_with(&inv, expect);
         let mut left = ANSWER_WITHIN;

@@ -6,7 +6,7 @@ import type { Suggestion } from "../../gen/apps/Suggestion";
 import { appCall } from "@plutos/app/appbridge";
 
 export const SUGGESTIONS_ID = "browser-suggestions";
-export const optionId = (i: number) => `browser-suggestion-${i}`;
+export const optionId = (i: number, list: string = SUGGESTIONS_ID) => `${list}-${i}`;
 
 /** Asks the host for suggestions as `text` changes; a late answer to older
  * text is dropped. Empty text has none. */
@@ -42,21 +42,24 @@ function shortUrl(url: string): string {
 }
 
 export function Suggestions({
+  id = SUGGESTIONS_ID,
   items,
   active,
   onPick,
 }: {
+  /** The list's id: the address bar's, or the new tab page's. */
+  id?: string;
   items: Suggestion[];
   active: number;
   onPick: (s: Suggestion) => void;
 }) {
   if (items.length === 0) return null;
   return (
-    <ul class="browser-suggestions" id={SUGGESTIONS_ID} role="listbox" aria-label="Suggestions">
+    <ul class="browser-suggestions" id={id} role="listbox" aria-label="Suggestions">
       {items.map((s, i) => (
         <li
           key={`${s.kind}:${s.kind === "open" ? s.url : s.words}`}
-          id={optionId(i)}
+          id={optionId(i, id)}
           role="option"
           class={`browser-suggestion ${s.kind}`}
           aria-selected={i === active}

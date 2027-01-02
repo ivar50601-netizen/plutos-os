@@ -1,0 +1,30 @@
+[package]
+name = "pikko-clock"
+description = "Clock's backend: the ringer's alarms and timers as it says them, the stopwatch and the world clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The registry turns it on for the app host: the app itself, which needs GLib
+# (its timers, the desktop's 12-hour setting, the time-zone rules). Without
+# it there is no GLib: what Clock shows and its calls are tested anywhere.
+host = ["dep:gio"]
+
+[dependencies]
+async-channel = "2"
+chrono.workspace = true
+gio = { workspace = true, optional = true }
+pikko-apps-core = { path = "../../../apps-core" }
+pikko-ringer = { path = "../../../ringer" }
+pikko-shell-core = { path = "../../../shell-core" }
+plutos-app = { path = "../../../../core/plutos-app" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }
+uuid = { version = "~1.29", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

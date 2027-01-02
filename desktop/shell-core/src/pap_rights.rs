@@ -7,11 +7,13 @@
 //!   first-use question, and Settings' changes (`SetRights`). agentd reads
 //!   it. The write is atomic (a temporary file, then a rename).
 //! - Built-in apps get their defaults (see, see text, act, teach) unless the
-//!   file says otherwise; any other app gets nothing until the person
-//!   answers (F20). A session's grants go when it ends.
+//!   file says otherwise; Contacts and any other app get nothing more than
+//!   teach until the person answers (F20). A session's grants go when it ends.
 //! - Never-show apps (the built-in list and `never-show.toml`) are sent with
-//!   the `never_readable` flag and can't be granted anything. A never-show
-//!   list that can't be read lets no app but a built-in one have rights.
+//!   the `never_readable` flag and can't be granted anything, Contacts too:
+//!   an app that asks first gets no built-in pass. A never-show list that
+//!   can't be read lets no app but a built-in one that doesn't ask first
+//!   have rights.
 //! - A damaged file counts for nothing: built-in apps keep their defaults,
 //!   no other app has rights, and the shell never writes over it (fail
 //!   closed). The person mends it, or deletes it.
@@ -19,21 +21,35 @@
 //!   ([`reading_list`], from agentd's `PapReading`); its "Stop reading
 //!   <App>" takes that app's `see` away for the session, and with it see
 //!   text, act and pixels ([`RightsTable::stop_reading`]). Nothing is saved.
+//!   The compositor says which apps are read too (`plutos_agent_admin_v1`'s
+//!   `reading`, version 3, [`compositor_reading`]): every app whose tree a
+//!   reader subscribes to, whatever read asked for it (a session, a local
+//!   dump) and wherever its window is. [`reading_list_from`] lists those
+//!   first, then what agentd reads that the compositor can't see (pictures,
+//!   accessibility trees).
 //! - Sites (Task 44a): a browser's page has its site's rights too, under
 //!   `[sites."https://…"]` with the browser it was allowed in. The shell
 //!   writes them ("Always" to a site's question, Settings' changes through
-//!   `SetRights` with the site for the id) and agentd reads them; the
-//!   compositor isn't told (a page is no surface). A never-show site can't
-//!   be granted anything.
+//!   `SetRights` with the site for the id) and agentd reads them. A
+//!   never-show site can't be granted anything. A page is no surface, so
+//!   the compositor's rights table never holds a site.
+//! - Plutos Browser (Task 45h) stamps its pages' sites itself, and reads a
+//!   page for the assistant only on a site the person allowed: the shell
+//!   tells it which ([`RightsTable::sites_for`], the sites with `see`, saved
+//!   and this session's), through the compositor, which passes the list on
+//!   unread (`set_sites`, in [`chunks`]). It is told at start, whenever a
+//!   file changes, and on every grant and revoke ([`AdminOp::Sites`] from
+//!   [`RightsTable::sync`]). It is only the browser's hint: the input
+//!   helper drops a page without `see` whatever the browser sends.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-pub use pap_tree::Site;
+pub use pap_tree::{SITE_READERS, Site};
 pub use pikko_ipc::pap_rights::{
     AppEntry, BUILTIN_APPS, FIRST_USE_YES, GrantUntil, MAX_APPS, MAX_SITES, Rights, RightsDoc,
-    SavedSite, defaults_for, is_builtin, valid_app_id,
+    SavedSite, asks_first, defaults_for, is_builtin, valid_app_id,
 };
 
 use crate::menubar::plain_text;
@@ -165,6 +181,52 @@ pub enum AdminOp {
     Clear {
         app_id: String,
     },
+    /// A site reader's whole list of sites (Task 45h), as `set_sites`
+    /// chunks ([`chunks`]). Only a compositor with `plutos_agent_admin_v1`
+    /// version 2 takes it.
+    Sites {
+        app_id: String,
+        chunks: Vec<(Vec<u8>, u32)>,
+    },
+}
+
+/// The longest chunk of a site list (`set_sites`): a Wayland message is at
+/// most 4096 bytes, the app id and the header aside.
+pub const SITES_CHUNK_BYTES: usize = 3072;
+/// The most bytes of one app's site list (each site and its NUL), under the
+/// compositor's 64 KiB for every list. Past it, the sites after are left
+/// out: the browser reads fewer, never more.
+pub const MAX_SITES_BYTES: usize = 60 * 1024;
+/// `set_sites`' flags.
+pub const SITES_FIRST: u32 = 1;
+pub const SITES_LAST: u32 = 2;
+
+/// `sites` as `set_sites` chunks: NUL-separated origins, at most
+/// [`SITES_CHUNK_BYTES`] each, a site never cut, the first flagged first
+/// and the last last. No site is one empty chunk, first and last.
+pub fn chunks(sites: &[Site]) -> Vec<(Vec<u8>, u32)> {
+    let mut out: Vec<Vec<u8>> = vec![Vec::new()];
+    for site in sites {
+        let s = site.as_str().as_bytes();
+        let cur = out.last_mut().expect("one chunk at least");
+        if !cur.is_empty() && cur.len() + 1 + s.len() > SITES_CHUNK_BYTES {
+            out.push(Vec::new());
+        }
+        let cur = out.last_mut().expect("one chunk at least");
+        if !cur.is_empty() {
+            cur.push(0);
+        }
+        cur.extend_from_slice(s);
+    }
+    let n = out.len();
+    out.into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let first = if i == 0 { SITES_FIRST } else { 0 };
+            let last = if i + 1 == n { SITES_LAST } else { 0 };
+            (c, first | last)
+        })
+        .collect()
 }
 
 /// The compositor's table as the shell keeps it, and what it was told.
@@ -177,6 +239,8 @@ pub struct RightsTable {
     /// This screen session's answers about sites (Task 44a).
     session_sites: BTreeMap<String, Rights>,
     pushed: BTreeMap<String, (u8, u32)>,
+    /// The site list each site reader was told last (Task 45h).
+    pushed_sites: BTreeMap<String, Vec<Site>>,
     /// A screen session runs: Settings can't change the rights until it
     /// ends (Task 25: the assistant must never change its own rights).
     running: bool,
@@ -191,6 +255,7 @@ impl RightsTable {
             session: BTreeMap::new(),
             session_sites: BTreeMap::new(),
             pushed: BTreeMap::new(),
+            pushed_sites: BTreeMap::new(),
             running: false,
         }
     }
@@ -213,13 +278,21 @@ impl RightsTable {
         self.never_show.hides_id(app_id)
     }
 
+    /// A built-in app that doesn't ask first: the never-show list can't
+    /// take its defaults. One of `ASKED_FIRST` (Contacts, Text editor) is built in but
+    /// counts as an app from outside here, so never-show reaches it.
+    fn trusted(&self, app_id: &str) -> bool {
+        self.builtin.contains(app_id) && !asks_first(app_id)
+    }
+
     /// What the compositor should hold, by app.
     pub fn wanted(&self) -> BTreeMap<String, (u8, u32)> {
         let mut out: BTreeMap<String, (u8, u32)> = BTreeMap::new();
         for id in &self.builtin {
             out.insert(id.clone(), (defaults_for(id, true).bits(), 0));
         }
-        // A never-show list that can't be read: only the built-in apps.
+        // A never-show list that can't be read: only the built-in apps that
+        // don't ask first.
         let others = !self.never_show.hides_everything();
         if others {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
@@ -229,19 +302,19 @@ impl RightsTable {
             }
         } else {
             for (id, r) in self.saved.apps.iter().chain(self.session.iter()) {
-                if self.builtin.contains(id) {
+                if self.trusted(id) {
                     out.insert(id.clone(), (r.bits(), 0));
                 }
             }
         }
         for id in self.never_show.ids() {
-            if valid_app_id(id) && !self.builtin.contains(id) {
+            if valid_app_id(id) && !self.trusted(id) {
                 out.insert(id.clone(), (0, NEVER_READABLE));
             }
         }
         // Whatever else says so, a never-show app has nothing.
         for (id, v) in out.iter_mut() {
-            if !self.builtin.contains(id) && self.hidden(id) {
+            if !self.trusted(id) && self.hidden(id) {
                 *v = (0, NEVER_READABLE);
             }
         }
@@ -269,6 +342,18 @@ impl RightsTable {
             }
         }
         self.pushed = wanted;
+        // Each site reader's list, whole, when it changed (and at first, so
+        // a list a shell before this one set goes).
+        for id in SITE_READERS {
+            let list = self.sites_for(id);
+            if self.pushed_sites.get(*id) != Some(&list) {
+                ops.push(AdminOp::Sites {
+                    app_id: (*id).to_string(),
+                    chunks: chunks(&list),
+                });
+                self.pushed_sites.insert((*id).to_string(), list);
+            }
+        }
         ops
     }
 
@@ -276,6 +361,51 @@ impl RightsTable {
     /// next `sync` sends everything.
     pub fn forget_pushed(&mut self) {
         self.pushed.clear();
+        self.pushed_sites.clear();
+    }
+
+    /// The sites site reader `app_id` (Plutos Browser, [`SITE_READERS`])
+    /// may read pages of (Task 45h): those with `see` now, this session's
+    /// answer first, else what is saved (none from a damaged file), never a
+    /// never-show site, in order, as many as fit [`MAX_SITES_BYTES`]. None
+    /// for any other app, or while the app itself may not be seen (the
+    /// looking dot's "Stop reading"): the browser's lock comes first.
+    pub fn sites_for(&self, app_id: &str) -> Vec<Site> {
+        if !SITE_READERS.contains(&app_id) {
+            return Vec::new();
+        }
+        let browser_sees = self
+            .wanted()
+            .get(app_id)
+            .is_some_and(|(r, flags)| *flags == 0 && r & Rights::SEE.bits() != 0);
+        if !browser_sees {
+            return Vec::new();
+        }
+        let saved = self
+            .saved
+            .sites
+            .iter()
+            .filter(|_| !self.saved.damaged)
+            .map(|(s, e)| (s.as_str(), e.rights));
+        let mut decided: BTreeMap<&str, Rights> = saved.collect();
+        for (s, r) in &self.session_sites {
+            decided.insert(s.as_str(), *r);
+        }
+        let mut out = Vec::new();
+        let mut bytes = 0;
+        for (s, r) in decided {
+            if !r.contains(Rights::SEE) || self.never_show.hides_site(s) {
+                continue;
+            }
+            let Some(site) = Site::parse(s) else { continue };
+            let cost = site.as_str().len() + 1;
+            if bytes + cost > MAX_SITES_BYTES {
+                break;
+            }
+            bytes += cost;
+            out.push(site);
+        }
+        out
     }
 
     /// A grant from agentd (`PapGrant`). For always, the file to save, if
@@ -528,15 +658,114 @@ pub fn reading_list_with_sites<'a>(
     out
 }
 
+/// What the compositor says is read (`plutos_agent_admin_v1.reading`): the
+/// apps with a tree a reader subscribes to, by identity, and whether the
+/// compositor cut its list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompositorReading {
+    pub apps: Vec<String>,
+    pub more: bool,
+}
+
+/// `reading`'s `more` flag.
+pub const READING_MORE: u32 = 1;
+
+/// The `reading` event as it came: NUL-terminated identities and its flags.
+/// An identity the compositor would never send (not UTF-8, not an app id)
+/// is left out, as is a repeat.
+pub fn compositor_reading(apps: &[u8], flags: u32) -> CompositorReading {
+    let mut out: Vec<String> = Vec::new();
+    for id in apps.split(|b| *b == 0) {
+        let Ok(id) = std::str::from_utf8(id) else {
+            continue;
+        };
+        if valid_app_id(id) && !out.iter().any(|a| a == id) {
+            out.push(id.to_string());
+        }
+    }
+    CompositorReading {
+        apps: out,
+        more: flags & READING_MORE != 0,
+    }
+}
+
+/// The looking dot's list, and whether more apps are read than it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReadingList {
+    pub apps: Vec<ReadingApp>,
+    pub more: bool,
+}
+
+/// The looking dot's list: the apps the compositor says are
+/// read, in its order, then those agentd says its session reads that the
+/// compositor didn't name (its pictures and accessibility reads), at most
+/// [`MAX_READING`]. An app agentd names keeps agentd's name and site;
+/// another is named by `name_of` (its desktop entry), else by its id.
+/// Never a never-show app. `agentd` is already a [`reading_list`]. With no
+/// word from the compositor (`None`: one older than version 3, or none),
+/// agentd's list alone, as before.
+pub fn reading_list_from(
+    compositor: Option<&CompositorReading>,
+    agentd: &[ReadingApp],
+    name_of: impl Fn(&str) -> Option<String>,
+    never_show: &NeverShow,
+) -> ReadingList {
+    let Some(compositor) = compositor else {
+        return ReadingList {
+            apps: agentd.iter().take(MAX_READING).cloned().collect(),
+            more: agentd.len() > MAX_READING,
+        };
+    };
+    let mut out = ReadingList {
+        apps: Vec::new(),
+        more: compositor.more,
+    };
+    fn add(out: &mut ReadingList, app: ReadingApp) {
+        if out.apps.iter().any(|a| a.app_id == app.app_id) {
+            return;
+        }
+        if out.apps.len() >= MAX_READING {
+            out.more = true;
+        } else {
+            out.apps.push(app);
+        }
+    }
+    for id in &compositor.apps {
+        if let Some(a) = agentd.iter().find(|a| a.app_id == *id) {
+            add(&mut out, a.clone());
+            continue;
+        }
+        let name = name_of(id).unwrap_or_default();
+        for app in reading_list([(id.as_str(), name.as_str())], never_show) {
+            add(&mut out, app);
+        }
+    }
+    for a in agentd {
+        add(&mut out, a.clone());
+    }
+    out
+}
+
 /// The Settings app's id: only its process may call `SetRights`.
 pub const SETTINGS_APP: &str = "org.pikkoos.Settings";
 
-/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
-/// Settings app's own unit, as the dock starts it:
-/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
-/// launcher word, or none). Any other app that `pikko-app` hosts is not
-/// Settings.
+/// The App store's id: only its process may call `LaunchApp`.
+pub const STORE_APP: &str = "org.pikkoos.AppStore";
+
+/// What another caller of `LaunchApp` is told.
+pub const STORE_ONLY: &str = "Only the App store may open an app this way.";
+
+/// [`app_scope`] for Settings.
 pub fn settings_scope(cgroup: &str) -> bool {
+    app_scope(cgroup, SETTINGS_APP)
+}
+
+/// True when `cgroup` (a process's `/proc/<pid>/cgroup`) puts it in the
+/// built-in app `app`'s own unit, as the dock starts it:
+/// `app-pikko-org.pikkoos.Settings@<random>.service` (or with another
+/// launcher word, or none). Any other app that `pikko-app` hosts, a made app
+/// or an outside one included, is not it.
+pub fn app_scope(cgroup: &str, app: &str) -> bool {
     cgroup
         .lines()
         .filter_map(|l| l.rsplit(':').next())
@@ -555,8 +784,8 @@ pub fn settings_scope(cgroup: &str) -> bool {
                 return false;
             }
             let name = name.replace("\\x2d", "-");
-            name == SETTINGS_APP
-                || name.strip_suffix(SETTINGS_APP).is_some_and(|launcher| {
+            name == app
+                || name.strip_suffix(app).is_some_and(|launcher| {
                     launcher
                         .strip_suffix('-')
                         .is_some_and(|w| !w.is_empty() && !w.contains('.') && !w.contains('-'))

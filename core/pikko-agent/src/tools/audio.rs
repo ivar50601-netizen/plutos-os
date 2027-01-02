@@ -9,6 +9,10 @@ use crate::tool::{ActionPlan, Outcome, Registry, Tool, ToolError};
 use crate::undo::CommandRunner;
 
 const ACTION: &str = "audio.volume";
+const ALREADY_LOUDEST: &str = "Your volume is already as loud as it goes";
+/// The one detail line of a plan that changes nothing: a flag the tool reads
+/// back in `changes_nothing`, not text it matches.
+const NO_CHANGE: &str = "no change";
 
 pub fn register(reg: &mut Registry, platform: Platform, runner: Arc<dyn CommandRunner>) {
     reg.register(Box::new(SetVolume {
@@ -41,6 +45,12 @@ async fn apply_percent(
     runner: &Arc<dyn CommandRunner>,
     plan: &ActionPlan,
 ) -> Result<Outcome, ToolError> {
+    if plan.details.first().map(String::as_str) == Some(NO_CHANGE) {
+        return Ok(Outcome::Done {
+            message: "It's already as loud as it goes.".into(),
+            result: None,
+        });
+    }
     let p: u32 = plan
         .summary
         .rsplit(' ')
@@ -123,9 +133,23 @@ impl Tool for AdjustVolume {
             .parse_volume(&out)
             .map(|(p, _)| i64::from(p))
             .ok_or_else(|| ToolError::Failed("I couldn't read the current volume.".into()))?;
-        Ok(volume_plan(
-            (current + delta.clamp(-100, 100)).clamp(0, 100),
-        ))
+        let delta = delta.clamp(-100, 100);
+        // Linux lets the sound go past 100%: asking for more never lowers it,
+        // and asking for less steps down from where it is.
+        if delta > 0 && current >= 100 {
+            let mut plan = plan_for(format!("{ALREADY_LOUDEST} ({current}%)"));
+            plan.details = vec![NO_CHANGE.into()];
+            return Ok(plan);
+        }
+        let target = if delta > 0 {
+            (current + delta).min(100)
+        } else {
+            (current + delta).max(0)
+        };
+        Ok(volume_plan(target))
+    }
+    fn changes_nothing(&self, plan: &ActionPlan) -> bool {
+        plan.details.first().map(String::as_str) == Some(NO_CHANGE)
     }
     async fn apply(&self, plan: &ActionPlan, _args: &Value) -> Result<Outcome, ToolError> {
         apply_percent(self.platform, &self.runner, plan).await

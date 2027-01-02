@@ -2,7 +2,7 @@
 
 The checker every Plutos Agent Protocol (PAP) provider must pass before its
 version is called stable. A provider is anything that publishes a window's
-tree over `plutos_agent_v1`: a toolkit's PAP library (pap-web, pap-gtk,
+tree over `plutos_agent_v1`: a toolkit's PAP library (pap-web, pap-accesskit,
 pap-qt), or an app that speaks PAP itself.
 
 Schema: [core/pap-schema/proto/pap-v1.proto](../../core/pap-schema/proto/pap-v1.proto).
@@ -84,7 +84,7 @@ and describe these app verbs (dotted ids; their indices are the provider's):
 | `conf.flood` | `bytes`: number, `token`: string | Renames rows (any nodes) round after round, until about `bytes` bytes of changes went out; then names `conf.status` `flooded TOKEN`. It answers done at once. |
 | `conf.tick` | `on`: boolean | Starts (on) or stops renaming `conf.tick` `tick N+1` every 200 ms or so. |
 
-Each verb answers `done` when it did what it says. Three targets ship with
+Each verb answers `done` when it did what it says. Four targets ship with
 Plutos: the Rust reference (`probe pap-provider APP_ID reference`, in
 `core/pikko-wl-protocols/examples/probe.rs`), pap-web's
 (`desktop/ui/src/apps/testapp/pap-conformance`, opened as a test page of

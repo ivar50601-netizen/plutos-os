@@ -444,11 +444,18 @@ impl DockAgent {
 
     /// A new ask: its answer replaces the answer to any older ask.
     pub fn begin(&mut self) -> u64 {
-        self.seq += 1;
-        self.settled = false;
         // The dock's card in front is the new ask's from now ("Thinking…"
         // replaces it): an approval there is no longer shown.
         self.unanswered.retain(|(o, _)| *o != CardOrigin::Ask);
+        self.begin_home()
+    }
+
+    /// A new ask on the home, as [`begin`](Self::begin), but its older
+    /// questions stay: the home's thread keeps their cards, which can still
+    /// be answered, so they still wait (the menu bar's mark).
+    pub fn begin_home(&mut self) -> u64 {
+        self.seq += 1;
+        self.settled = false;
         self.seq
     }
 
@@ -468,6 +475,17 @@ impl DockAgent {
         }
         self.settled = true;
         Some(self.settle(r))
+    }
+
+    /// Ask `seq` ended, in a conversation (the home), where every ask's
+    /// answer is shown: its card, even when a newer ask started since, so a
+    /// later question never makes an earlier one's answer, approval or Undo
+    /// disappear. Only the newest ask's end stops its `Working` lines.
+    pub fn finish_kept(&mut self, seq: u64, r: Result<Response, AgentDown>) -> AgentCard {
+        if seq == self.seq {
+            self.settled = true;
+        }
+        self.settle(r)
     }
 
     fn note_change(&mut self, r: &Result<Response, AgentDown>) {
@@ -536,6 +554,12 @@ impl DockAgent {
         self.unanswered
             .retain(|(_, c)| !matches!(c, AgentCard::NeedsApproval { id: i, .. } if *i == id));
         Ok(())
+    }
+
+    /// How many approvals wait for an answer (the menu bar's mark when the
+    /// home is covered).
+    pub fn waiting(&self) -> usize {
+        self.unanswered.len()
     }
 
     /// What a new dock page is given so that no question waiting for an
@@ -625,7 +649,12 @@ impl DockAgent {
                     _ => None,
                 }
             }
-            AgentSignal::Down => None,
+            // Its questions went with it: none can be answered any more, so
+            // none waits (the menu bar's mark) or is given to a dock again.
+            AgentSignal::Down => {
+                self.unanswered.clear();
+                None
+            }
             AgentSignal::TooOld => {
                 if std::mem::replace(&mut self.too_old, true) {
                     None

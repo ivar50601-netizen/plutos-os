@@ -80,7 +80,7 @@ pub struct PowerFlow {
 
 /// The name a window's app is listed under: the installed app's name, the
 /// app id's last part, else its title (all plain), else "An app".
-fn app_name(w: &Toplevel, apps: &[AppEntry]) -> String {
+pub(crate) fn app_name(w: &Toplevel, apps: &[AppEntry]) -> String {
     front_app(w, apps)
         .map(|f| f.name)
         .or_else(|| Some(plain_text(&w.title, MAX_APP_NAME)).filter(|t| !t.is_empty()))

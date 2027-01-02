@@ -167,3 +167,180 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, DataError> {
     }
     fs::read(path).map_err(|_| DataError::Io)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn data() -> (tempfile::TempDir, DataDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        (tmp, DataDir::new(dir))
+    }
+
+    #[test]
+    fn keys_allow_lowercase_digits_dash_and_underscore() {
+        for key in ["a", "todo-list", "list_2", "0", &"a".repeat(40)] {
+            assert!(valid_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn keys_refuse_everything_else() {
+        let too_long = "a".repeat(41);
+        for key in [
+            "", "A", "Todo", "a b", "a.b", "a/b", "..", "a\\b", "é", "a\0b", &too_long,
+        ] {
+            assert!(!valid_key(key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_bad_key_is_refused_by_get_and_set() {
+        let (_tmp, d) = data();
+        assert_eq!(d.get("../x"), Err(DataError::BadKey));
+        assert_eq!(d.set("../x", &json!(1)), Err(DataError::BadKey));
+    }
+
+    #[test]
+    fn saves_reads_replaces_and_lists_values() {
+        let (_tmp, d) = data();
+        assert_eq!(d.get("a").unwrap(), None);
+        d.set("b", &json!({"n": 1})).unwrap();
+        d.set("a", &json!([1, 2])).unwrap();
+        assert_eq!(d.get("b").unwrap(), Some(json!({"n": 1})));
+        d.set("b", &json!("new")).unwrap();
+        assert_eq!(d.get("b").unwrap(), Some(json!("new")));
+        assert_eq!(d.keys().unwrap(), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_write_leaves_no_temporary_file_behind() {
+        let (tmp, d) = data();
+        d.set("a", &json!(1)).unwrap();
+        let names: Vec<_> = fs::read_dir(tmp.path().join("data"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["a.json"]);
+    }
+
+    #[test]
+    fn listing_skips_odd_names_and_folders() {
+        let (tmp, d) = data();
+        let dir = tmp.path().join("data");
+        d.set("ok", &json!(1)).unwrap();
+        fs::write(dir.join("Bad.json"), "1").unwrap();
+        fs::write(dir.join("note.txt"), "1").unwrap();
+        fs::create_dir(dir.join("sub.json")).unwrap();
+        assert_eq!(d.keys().unwrap(), vec!["ok"]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_parse_reads_as_missing() {
+        let (tmp, d) = data();
+        fs::write(tmp.path().join("data/a.json"), "{ not json").unwrap();
+        assert_eq!(d.get("a").unwrap(), None);
+    }
+
+    #[test]
+    fn a_value_over_the_limit_is_too_big_and_one_at_it_is_kept() {
+        let (_tmp, d) = data();
+        // A JSON string takes its length plus two quotes.
+        let fits = Value::String("x".repeat(MAX_VALUE_BYTES - 2));
+        d.set("fits", &fits).unwrap();
+        assert_eq!(d.get("fits").unwrap(), Some(fits));
+        let big = Value::String("x".repeat(MAX_VALUE_BYTES - 1));
+        assert_eq!(d.set("big", &big), Err(DataError::TooBig));
+        assert_eq!(d.get("big").unwrap(), None);
+    }
+
+    #[test]
+    fn a_file_grown_past_the_limit_is_refused_on_read() {
+        let (tmp, d) = data();
+        fs::write(
+            tmp.path().join("data/a.json"),
+            vec![b' '; MAX_VALUE_BYTES + 1],
+        )
+        .unwrap();
+        assert_eq!(d.get("a"), Err(DataError::TooBig));
+    }
+
+    #[test]
+    fn a_new_key_past_the_limit_is_refused_but_an_old_one_can_change() {
+        let (_tmp, d) = data();
+        for i in 0..MAX_KEYS {
+            d.set(&format!("k{i}"), &json!(i)).unwrap();
+        }
+        assert_eq!(d.set("one-more", &json!(1)), Err(DataError::TooManyKeys));
+        d.set("k0", &json!("changed")).unwrap();
+        assert_eq!(d.get("k0").unwrap(), Some(json!("changed")));
+        assert_eq!(d.keys().unwrap().len(), MAX_KEYS);
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_io_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = DataDir::new(tmp.path().join("nope"));
+        assert_eq!(d.get("a"), Err(DataError::Io));
+        assert_eq!(d.set("a", &json!(1)), Err(DataError::Io));
+        assert_eq!(d.keys(), Err(DataError::Io));
+    }
+
+    #[test]
+    fn a_plain_file_in_place_of_the_folder_is_unsafe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("data");
+        fs::write(&path, "x").unwrap();
+        let d = DataDir::new(path);
+        assert_eq!(d.get("a"), Err(DataError::Unsafe));
+        assert_eq!(d.set("a", &json!(1)), Err(DataError::Unsafe));
+        assert_eq!(d.keys(), Err(DataError::Unsafe));
+    }
+
+    #[cfg(unix)]
+    mod links {
+        use super::*;
+        use std::os::unix::fs::symlink;
+
+        #[test]
+        fn a_link_in_place_of_the_folder_is_never_followed() {
+            let tmp = tempfile::tempdir().unwrap();
+            let elsewhere = tmp.path().join("elsewhere");
+            fs::create_dir(&elsewhere).unwrap();
+            fs::write(elsewhere.join("a.json"), "1").unwrap();
+            let link = tmp.path().join("data");
+            symlink(&elsewhere, &link).unwrap();
+            let d = DataDir::new(link);
+            assert_eq!(d.get("a"), Err(DataError::Unsafe));
+            assert_eq!(d.set("b", &json!(1)), Err(DataError::Unsafe));
+            assert_eq!(d.keys(), Err(DataError::Unsafe));
+            assert!(!elsewhere.join("b.json").exists());
+        }
+
+        #[test]
+        fn a_link_in_place_of_a_file_is_not_read_or_listed() {
+            let (tmp, d) = data();
+            let secret = tmp.path().join("secret.json");
+            fs::write(&secret, "\"secret\"").unwrap();
+            symlink(&secret, tmp.path().join("data/a.json")).unwrap();
+            assert_eq!(d.get("a"), Err(DataError::Unsafe));
+            assert_eq!(d.keys().unwrap(), Vec::<String>::new());
+        }
+
+        #[test]
+        fn a_write_replaces_a_link_instead_of_writing_through_it() {
+            let (tmp, d) = data();
+            let target = tmp.path().join("target.json");
+            fs::write(&target, "\"untouched\"").unwrap();
+            let file = tmp.path().join("data/a.json");
+            symlink(&target, &file).unwrap();
+            d.set("a", &json!("mine")).unwrap();
+            assert_eq!(fs::read_to_string(&target).unwrap(), "\"untouched\"");
+            assert!(fs::symlink_metadata(&file).unwrap().is_file());
+            assert_eq!(d.get("a").unwrap(), Some(json!("mine")));
+        }
+    }
+}

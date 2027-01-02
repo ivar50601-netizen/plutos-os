@@ -107,6 +107,8 @@ grep -q '202612131200' "$site/dists/testing/main/binary-amd64/Packages" && fail 
 # ---- testing-fetch.sh with a fake gh
 fix="$work/fix"
 mkdir -p "$fix" "$work/bin"
+# every fixture build carries the signed list of its debs, signed with the throwaway key
+export PIKKO_APT_KEYRING="$kr" PIKKO_EARLIER_DEBS="$work/no-earlier-builds"
 mkrel() { # tag prerelease archs...
     tag=$1 pre=$2
     shift 2
@@ -116,6 +118,9 @@ mkrel() { # tag prerelease archs...
         assets="$assets{\"name\":\"pikko_x_$a.deb\"},"
     done
     mkdir -p "$fix/$tag"
+    if ls "$fix/$tag"/*.deb >/dev/null 2>&1; then
+        PIKKO_APT_SIGNING_KEY=$KEY sh "$here/debs-list.sh" sign "$fix/$tag/SHA256SUMS-debs.asc" "$tag" "$fix/$tag"/*.deb >/dev/null
+    fi
     printf '{"assets":[%s{"name":"notes.txt"}]}\n' "$assets" > "$fix/$tag.json"
     echo "$tag $pre" >> "$fix/list"
 }
@@ -141,7 +146,7 @@ download)
     tag=$1
     shift
     while [ "$#" -gt 0 ]; do [ "$1" = --dir ] && dir=$2; shift; done
-    cp "$FIX/$tag"/*.deb "$dir/" ;;
+    cp "$FIX/$tag"/* "$dir/" ;;
 delete) echo "$1" >> "$FIX/deleted" ;;
 *) exit 2 ;;
 esac
@@ -154,6 +159,19 @@ n=$(find "$work/got" -name '*.deb' | wc -l | tr -d ' ')
 [ "$n" = 6 ] || fail "wanted the 3 newest complete builds (6 debs), got $n: $(find "$work/got" -name '*.deb')"
 [ -z "$(find "$work/got" -name '*202612131300*')" ] || fail "an incomplete build was fetched"
 [ -z "$(find "$work/got" -name '*202612130900*')" ] || fail "a build beyond KEEP was fetched"
+# a_build_whose_debs_it_did_not_make_stops_the_fetch
+cp -R "$fix/testing-202612131200" "$work/keep"
+make_deb "$work/elsewhere" pikko-other "0.4.0~202612131200" amd64
+cp "$work/elsewhere/pikko-other_0.4.0~202612131200_amd64.deb" "$fix/testing-202612131200/pikko_0.4.0~202612131200_amd64.deb"
+if sh "$here/testing-fetch.sh" "$work/got2" 3 >"$work/out" 2>&1; then fail "a test build with a deb from somewhere else was taken: $(cat "$work/out")"; fi
+grep -q "testing-202612131200's packages are not the ones its build made" "$work/out" || fail "no reason given: $(cat "$work/out")"
+# a_build_without_its_signed_list_is_left_out
+rm -rf "$fix/testing-202612131200"; cp -R "$work/keep" "$fix/testing-202612131200"
+rm "$fix/testing-202612131200/SHA256SUMS-debs.asc"
+sh "$here/testing-fetch.sh" "$work/got3" 3 >"$work/out" 2>&1 || fail "a build without a list stopped the fetch: $(cat "$work/out")"
+grep -q 'testing-202612131200 has no signed list' "$work/out" || fail "no warning for the missing list: $(cat "$work/out")"
+[ -z "$(find "$work/got3" -name '*202612131200*')" ] || fail "a build without a list was fetched"
+[ "$(find "$work/got3" -name '*.deb' | wc -l | tr -d ' ')" = 6 ] || fail "the next builds did not take its place: $(find "$work/got3" -name '*.deb')"
 sh "$here/testing-fetch.sh" --prune 3 >/dev/null || fail "prune failed"
 # the 3 newest tags (including the incomplete one, which is new) are kept; older ones go
 [ "$(sort "$fix/deleted" | tr '\n' ' ')" = "testing-202612130900 testing-202612131000 " ] || fail "pruned: $(tr '\n' ' ' < "$fix/deleted")"

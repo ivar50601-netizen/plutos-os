@@ -10,6 +10,7 @@ import { About } from "../About";
 import { Bookmarks } from "../Bookmarks";
 import { Downloads } from "../Downloads";
 import { Menu, menu } from "../Menu";
+import "../browser.css";
 import "../tools.css";
 
 function Popover() {
@@ -30,17 +31,24 @@ function Popover() {
         menu("close");
       }
     };
+    // The view is taller than a short card: a press under the card is a press
+    // beside it.
+    const onPress = (e: PointerEvent) => {
+      if (e.target instanceof Element && !e.target.closest(".bt-pop")) menu("close");
+    };
     window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPress);
     return () => {
       off();
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPress);
     };
   }, []);
 
   const tools = state?.tools;
   if (!tools?.popover) return null;
   return (
-    <div class="bt-pop">
+    <div class={state?.private ? "bt-pop browser-private" : "bt-pop"}>
       {tools.popover !== "menu" ? (
         <button type="button" class="bt-back" onClick={() => menu("show")}>
           ‹ Menu
@@ -54,4 +62,4 @@ function Popover() {
   );
 }
 
-startApp(() => <Popover />);
+startApp(() => <Popover />, { look: "light" });

@@ -3,6 +3,7 @@ pub mod backend;
 pub mod bootreport;
 pub mod chroot;
 pub mod entries;
+pub mod kept;
 pub mod modes;
 pub mod pikko_only;
 pub mod retention;

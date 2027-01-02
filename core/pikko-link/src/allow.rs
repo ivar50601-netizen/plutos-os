@@ -274,6 +274,8 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::GroupWindows { .. }
         | Request::Look { .. }
         | Request::QuestionDetails { .. }
+        // What the assistant holds is answered at the computer, or by `pending`'s own list.
+        | Request::PendingApprovals
         // The tree dump is a tool at the computer; the screen's text never goes to a phone.
         | Request::PapDump { .. }
         | Request::OnBehalf { .. }
@@ -289,6 +291,17 @@ pub fn is_phone_request(r: &Request) -> bool {
         | Request::ReviewUndo { .. }
         | Request::ReviewAccept { .. }
         // Stop all jobs from a phone comes with the phone's own review work.
-        | Request::StopAll => false,
+        | Request::StopAll
+        // What Plutos noticed stays at the computer and never reaches a phone.
+        | Request::OfferAnswer { .. }
+        | Request::Repeats
+        | Request::RepeatsSet { .. }
+        | Request::RepeatsClear
+        // Connectors (and their tokens) are added and removed at the computer.
+        | Request::ConnectorList
+        | Request::ConnectorAdd { .. }
+        | Request::ConnectorRemove { .. }
+        | Request::ConnectorAllowChanges { .. }
+        | Request::ConnectorRefresh { .. } => false,
     }
 }

@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use pikko_session::env::{
-    IMPORTED_NAMES, LABWC_BIN, apps_socket_candidates, imported_env, real_display_path,
-    session_env, trusted_env_contents, wl_dir,
+    IMPORTED_NAMES, LABWC_BIN, LAYOUT_SWITCH_OPTION, apps_socket_candidates, ensure_private_dir,
+    imported_env, real_display_path, rotated, session_env, trusted_env_contents, wl_dir,
+    write_private_file, xkb_options,
 };
 use pikko_shell_core::layout::XkbLayout;
 
@@ -195,4 +196,168 @@ fn dark_scheme_is_set_only_when_writable_and_never_chosen() {
     assert!(!wants_dark_scheme("false\n", "'default'\n"));
     assert!(!wants_dark_scheme("", ""));
     assert!(!wants_dark_scheme("true\n", "No such schema\n"));
+}
+
+fn xkb(layouts: &str, variants: &str) -> XkbLayout {
+    XkbLayout {
+        layouts: layouts.to_string(),
+        variants: variants.to_string(),
+    }
+}
+
+#[test]
+fn rotated_moves_the_chosen_layout_first_with_its_variant() {
+    let r = rotated(&xkb("us,in,ara", ",tam,"), 1);
+    assert_eq!(r.layouts, "in,ara,us");
+    assert_eq!(r.variants, "tam,,");
+    let r = rotated(&xkb("us,in,ara", ",tam,x"), 2);
+    assert_eq!(r.layouts, "ara,us,in");
+    assert_eq!(r.variants, "x,,tam");
+}
+
+#[test]
+fn rotated_leaves_the_list_alone_when_it_cannot_rotate() {
+    let x = xkb("us,in,ara", ",tam,");
+    // Zero, the last number plus one, and far past the end.
+    for first in [0, 3, 99] {
+        assert_eq!(rotated(&x, first), x, "first = {first}");
+    }
+    // The variants are not one per layout (too few, too many, none).
+    for variants in [",tam", ",tam,,", ""] {
+        let x = xkb("us,in,ara", variants);
+        assert_eq!(rotated(&x, 1), x, "variants {variants:?}");
+    }
+    // A single layout has nothing to rotate to.
+    let one = xkb("us", "");
+    assert_eq!(rotated(&one, 1), one);
+}
+
+#[test]
+fn xkb_options_is_none_for_one_layout_and_no_options() {
+    let one = xkb("us", "");
+    assert_eq!(xkb_options(&one, None), None);
+    assert_eq!(xkb_options(&one, Some("@as []\n")), None);
+    assert_eq!(xkb_options(&one, Some("")), None);
+}
+
+#[test]
+fn xkb_options_adds_the_layout_switch_for_two_layouts() {
+    let two = xkb("us,in", ",tam");
+    assert_eq!(LAYOUT_SWITCH_OPTION, "grp:alt_shift_toggle");
+    assert_eq!(
+        xkb_options(&two, None),
+        Some("grp:alt_shift_toggle".to_string())
+    );
+    assert_eq!(
+        xkb_options(&two, Some("['ctrl:nocaps']")),
+        Some("ctrl:nocaps,grp:alt_shift_toggle".to_string())
+    );
+}
+
+#[test]
+fn xkb_options_keeps_the_persons_own_group_switch_and_adds_no_second() {
+    let two = xkb("us,in", ",tam");
+    assert_eq!(
+        xkb_options(&two, Some("['grp:win_space_toggle', 'ctrl:nocaps']")),
+        Some("grp:win_space_toggle,ctrl:nocaps".to_string())
+    );
+    // Even with one layout the person's own options stay.
+    assert_eq!(
+        xkb_options(&xkb("us", ""), Some("['grp:caps_toggle']")),
+        Some("grp:caps_toggle".to_string())
+    );
+}
+
+#[test]
+fn xkb_options_drops_names_with_other_characters_and_repeats() {
+    let one = xkb("us", "");
+    assert_eq!(
+        xkb_options(
+            &one,
+            Some("['caps:escape;rm', 'ctrl nocaps', 'ok:one', '']")
+        ),
+        Some("ok:one".to_string())
+    );
+    assert_eq!(
+        xkb_options(
+            &one,
+            Some("['caps:escape', 'caps:escape', 'compose:ralt(x)']")
+        ),
+        Some("caps:escape,compose:ralt(x)".to_string())
+    );
+    // Every name dropped and one layout: nothing left, so labwc's default stays.
+    assert_eq!(xkb_options(&one, Some("['a;b', 'c d']")), None);
+}
+
+#[cfg(unix)]
+mod private_files {
+    use super::{ensure_private_dir, write_private_file};
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn mode(p: &std::path::Path) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_folder_is_0700() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("pikko");
+        ensure_private_dir(&d).unwrap();
+        assert!(d.is_dir());
+        assert_eq!(mode(&d), 0o700);
+    }
+
+    #[test]
+    fn an_existing_0755_folder_is_set_to_0700() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("pikko");
+        fs::create_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+        // Asking again changes nothing.
+        ensure_private_dir(&d).unwrap();
+        assert_eq!(mode(&d), 0o700);
+    }
+
+    #[test]
+    fn a_symlink_to_a_folder_and_a_plain_file_are_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let real = t.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = t.path().join("link");
+        symlink(&real, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err(), "symlink");
+        // The folder behind the link was not touched.
+        assert_eq!(mode(&real), 0o755);
+        let file = t.path().join("file");
+        fs::write(&file, "x").unwrap();
+        assert!(ensure_private_dir(&file).is_err(), "plain file");
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn write_private_file_is_0600_replaces_and_leaves_no_tmp() {
+        let t = tempfile::tempdir().unwrap();
+        let f = t.path().join("trusted.env");
+        write_private_file(&f, "one\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "one\n");
+        assert_eq!(mode(&f), 0o600);
+        // An existing file, even a loose one, is replaced by a 0600 file.
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&f, "two\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "two\n");
+        assert_eq!(mode(&f), 0o600);
+        // A leftover temporary file from a crashed write does not get in the way.
+        fs::write(t.path().join("trusted.tmp"), "stale").unwrap();
+        write_private_file(&f, "three\n").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "three\n");
+        let names: Vec<_> = fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(names, vec!["trusted.env".to_string()]);
+    }
 }

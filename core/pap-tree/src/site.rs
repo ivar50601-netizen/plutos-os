@@ -517,10 +517,26 @@ pub const BROWSERS: &[&str] = &[
     "com.opera.Opera",
     "org.gnome.Epiphany",
     // Plutos Browser (KB ADR-0041: every page needs its own yes). Its pages
-    // are WebKit's, in another process; until it names a page's site itself,
-    // its window's page area fails closed (only its own controls are used).
+    // are WebKit's, in another process: it stamps each page's site itself
+    // ([`SITE_READERS`]); a window read without its own tree fails closed
+    // (only its own controls are used).
     "org.pikkoos.Browser",
 ];
+
+/// The apps that name their pages' sites themselves (Task 45h): their own
+/// tree's page nodes carry the site, stamped from the view's own address,
+/// never from the page. The helper keeps `Node::site` only in trees from
+/// these apps' scenes (by the compositor's identity, exactly), and the shell
+/// tells them which sites the person allowed (`plutos_agent_admin_v1`'s
+/// `set_sites`). Plutos Browser's ordinary windows; its web apps have no
+/// tree of their own yet.
+pub const SITE_READERS: &[&str] = &["org.pikkoos.Browser"];
+
+/// Whether app `app_id` (a scene's identity) names its pages' sites itself
+/// ([`SITE_READERS`]).
+pub fn reads_sites(app_id: &str) -> bool {
+    SITE_READERS.contains(&app_id)
+}
 
 /// Plutos's ready-made web apps (`pikko-browser --web-app`), one website
 /// each: `org.pikkoos.WebApp.GitHub`. They are Plutos Browser's windows under
@@ -671,6 +687,27 @@ mod tests {
         assert!(!is_browser("org.pikkoos.Notes"));
         assert!(!is_browser("code"));
         assert!(!is_browser(""));
+    }
+
+    /// Only Plutos Browser's own windows name their pages' sites, by its
+    /// exact identity: not its private or fill windows, not a web app, not
+    /// another browser, not a look-alike.
+    #[test]
+    fn only_plutos_browser_names_its_sites() {
+        assert!(reads_sites("org.pikkoos.Browser"));
+        for other in [
+            "org.pikkoos.Browser.Private",
+            "org.pikkoos.Browser.Fill",
+            "org.pikkoos.browser",
+            "org.pikkoos.Browser.desktop",
+            " org.pikkoos.Browser",
+            "org.pikkoos.WebApp.GitHub",
+            "firefox",
+            "org.pikkoos.Notes",
+            "",
+        ] {
+            assert!(!reads_sites(other), "{other:?}");
+        }
     }
 
     #[test]

@@ -15,9 +15,11 @@ use pikko_shell_core::agent::AgentClient;
 use pikko_web_host::scheme::{Dynamic, Ranged};
 
 use crate::apps::calculator::Calculator;
-use crate::apps::clock::ClockApp;
+use crate::apps::calendar::CalendarApp;
+use crate::apps::contacts::ContactsApp;
 use crate::apps::convert::Convert;
 use crate::apps::docs::DocsApp;
+use crate::apps::editor::TextEditor;
 use crate::apps::files::Files;
 use crate::apps::hwcheck::HwCheck;
 use crate::apps::madeapp::MadeApp;
@@ -29,8 +31,9 @@ use crate::apps::settings::Settings;
 use crate::apps::sheets::SheetsApp;
 use crate::apps::slides::SlidesApp;
 use crate::apps::store::StoreApp;
+use crate::apps::video::VideoApp;
 use crate::apps::viewer::Viewer;
-use crate::window::{Launch, WindowHandle};
+use crate::window::{AppEnv, Launch, WindowHandle};
 
 /// Every app's policy unless its backend says otherwise: everything from
 /// `pikko:` only, and no fetch, XHR, WebSocket or EventSource at all.
@@ -175,19 +178,50 @@ pub trait AppBackend {
         None
     }
 
-    /// The tabs in the top of the app's window, which then is the window's
-    /// own (`crate::top`; `Some(&[])`: one without tabs). `None`, as for most
-    /// apps: the compositor draws its bar. An app that answers here also needs
-    /// its icon in `top.rs` and a rule in `desktop/session/data/labwc/rc.xml`.
-    fn top_tabs(&self) -> Option<&'static [&'static str]> {
+    /// The application runs now, for a backend that opens windows itself.
+    fn started(&self, _app: &gtk4::Application, _env: &Rc<AppEnv>) {}
+
+    /// Opens or shows the windows for a launch; `false`: the host opens the usual one.
+    fn launched(&self, _targets: &[TokenTarget]) -> bool {
+        false
+    }
+
+    /// Window `win` has unsaved text, so its page is asked before it closes.
+    fn unsaved(&self, _win: u32) -> bool {
+        false
+    }
+
+    /// The pages hold something that would be lost with them, so they stay when the app is hidden.
+    fn keeps_pages(&self) -> bool {
+        false
+    }
+
+    /// What the app draws itself, under its page (the Video player's picture).
+    fn stage(&self, _window: &gtk4::ApplicationWindow) -> Option<gtk4::Widget> {
         None
     }
+
+    /// A second launch asked for these files in the window there is.
+    fn relaunch(&self, _targets: &[TokenTarget]) {}
 
     /// Session `session` (an Office tab's, see `office::Tabs`) is over for good:
     /// the backend lets go of all it has for it, and a call for it that is
     /// still under way brings nothing back. `keep_draft`: nobody was asked
     /// about its unsaved text, so that is kept for a later run.
     fn forget(&self, _session: u32, _keep_draft: bool) {}
+
+    /// Whether the app keeps what the person has typed but not saved, so that
+    /// a later run offers it again. Only these may tell the person, on the
+    /// card shown after its page crashes, that their work is kept.
+    fn keeps_unsaved_work(&self) -> bool {
+        false
+    }
+
+    /// The app was started again, with these files, while `window` is open: whether
+    /// that one takes them. Files without a taker open a window of their own.
+    fn takes(&self, _targets: &[TokenTarget], _window: &WindowHandle) -> bool {
+        false
+    }
 
     /// The window is closing (`closing_last`: it is the last one) or the app
     /// is being hidden (`false`): keep what the person has typed.
@@ -223,7 +257,14 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             None => Rc::new(NoCalls(None)) as Rc<dyn AppBackend>,
         },
         AppId::Calculator => Rc::new(Calculator::new()),
-        AppId::Clock => Rc::new(ClockApp::new()),
+        AppId::Calendar => match CalendarApp::new() {
+            Ok(c) => Rc::new(c) as Rc<dyn AppBackend>,
+            Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
+        },
+        AppId::Contacts => match ContactsApp::new() {
+            Ok(c) => Rc::new(c) as Rc<dyn AppBackend>,
+            Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
+        },
         AppId::Notes => match Notes::new() {
             Ok(n) => Rc::<Notes>::new(n) as Rc<dyn AppBackend>,
             Err(e) => Rc::<NoCalls>::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
@@ -257,7 +298,9 @@ pub fn backend_for(app: AppId, made: Option<&str>) -> Rc<dyn AppBackend> {
             Err(e) => Rc::new(NoCalls::because(e)) as Rc<dyn AppBackend>,
         },
         AppId::Settings => Rc::new(Settings::new()),
+        AppId::Video => Rc::new(VideoApp::new()),
         AppId::Viewer => Rc::new(Viewer::new()),
+        AppId::Editor => Rc::new(TextEditor::new()),
         _ => Rc::new(NoCalls(None)),
     }
 }

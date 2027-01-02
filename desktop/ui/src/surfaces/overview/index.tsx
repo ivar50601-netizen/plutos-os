@@ -26,6 +26,7 @@ import type { AgentCard } from "../../gen/AgentCard";
 import type { SpaceTile } from "../../gen/SpaceTile";
 import type { SpaceWindow } from "../../gen/SpaceWindow";
 import type { TimelineEntry } from "../../gen/TimelineEntry";
+import { letterTile } from "@plutos/app/components/AppIcon";
 import { Button } from "@plutos/app/components/Button";
 
 export const GROUP_BY_APP = "Group my windows by app";
@@ -64,9 +65,11 @@ function undoWords(ok: unknown): string {
   }
 }
 
-/** The first letter of an app's name, for its icon tile. */
+/** The first letter of an app's name, for its icon tile: a whole letter,
+ * vowel signs and all (நிலா is நி, not ந). */
 function letter(app: string): string {
-  return Array.from(app.trim())[0]?.toUpperCase() ?? "•";
+  const name = app.trim();
+  return name ? letterTile(name).letter : "•";
 }
 
 function Overview() {
@@ -165,6 +168,13 @@ function Overview() {
 
   const go = (id: number) => {
     call({ call: "spaces_go", args: { id } }).catch((e: unknown) => setNotice(message(e)));
+  };
+
+  /** A window pressed: that window comes up (its space first, when it
+   * isn't the one showing); the space's other windows stay as they are. */
+  const bring = (id: number) => {
+    setNotice("");
+    call({ call: "windows_act", args: { id, action: "activate" } }).catch((e: unknown) => setNotice(message(e)));
   };
 
   const move = (window_: number, to: number) => {
@@ -363,7 +373,7 @@ function Overview() {
                           data-window={w.id}
                           draggable
                           aria-label={`${w.title}, ${w.app}. Press M to move it to another space.`}
-                          onClick={() => go(s.id)}
+                          onClick={() => bring(w.id)}
                           onDragStart={(e) => {
                             dragging.current = w.id;
                             if (e.dataTransfer) {

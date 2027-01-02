@@ -1,0 +1,5 @@
+# The Rust version this repository builds with: the same as the
+# dtolnay/rust-toolchain@1.93.1 steps in .github/workflows and the
+# --default-toolchain of every Docker image. Change them all together.
+[toolchain]
+channel = "1.93.1"

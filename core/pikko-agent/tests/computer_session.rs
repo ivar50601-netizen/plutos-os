@@ -674,6 +674,29 @@ async fn a_helper_that_is_gone_ends_the_session_in_words() {
     assert!(r.model.calls().is_empty());
 }
 
+/// The helper died, and the session's own step is what found out. Any call
+/// after that would start a new helper (`RemoteHelper` starts one on first
+/// use), so the step doesn't ask for the bar to be hidden: the shell's
+/// watchdog hides it. The fake answers again after the one failed call, as a
+/// new helper would.
+#[tokio::test]
+async fn a_step_that_finds_the_helper_gone_calls_no_new_one_to_hide_the_bar() {
+    let r = rig();
+    r.helper.push_step(vec![], cap());
+    r.model.push(SCROLL, scroll());
+    r.helper.fail_next_perform(HelperError::Unreachable);
+    let mut s = approved("Scroll");
+    let SessionState::GaveUp { reason } = s.step(&r.deps).await else {
+        panic!("expected to end")
+    };
+    assert_eq!(reason, "The screen helper stopped, so I stopped.");
+    assert!(
+        !r.helper.bar_states().contains(&BarState::Hidden),
+        "{:?}",
+        r.helper.bar_states()
+    );
+}
+
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }

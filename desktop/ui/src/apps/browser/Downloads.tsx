@@ -15,10 +15,17 @@ function size(n: number): string {
   return `${n} bytes`;
 }
 
+/** How far a running download is, 0 to 100; null when its size isn't known (no made-up percentage). */
+function percent(d: DownloadItem): number | null {
+  if (d.state !== "running" || !d.total) return null;
+  return Math.min(100, Math.max(0, Math.floor((d.received / d.total) * 100)));
+}
+
 function status(d: DownloadItem): string {
   if (d.state === "done") return d.total !== null ? `Done, ${size(d.total)}` : "Done";
   if (d.state === "failed") return "Stopped";
-  if (d.total) return `Downloading, ${Math.floor((d.received / d.total) * 100)}%`;
+  const p = percent(d);
+  if (p !== null) return `Downloading, ${p}%`;
   return `Downloading, ${size(d.received)}`;
 }
 
@@ -44,7 +51,21 @@ export function Downloads({ items }: { items: DownloadItem[] }) {
                 <span class="bt-name" dir="auto">
                   {d.name}
                 </span>
-                <span class="bt-sub">{status(d)}</span>
+                <span class="bt-sub" aria-hidden={percent(d) !== null ? "true" : undefined}>
+                  {status(d)}
+                </span>
+                {percent(d) !== null ? (
+                  <div
+                    class="bt-progress"
+                    role="progressbar"
+                    aria-label={d.name}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent(d) ?? 0}
+                  >
+                    <div class="bt-progress-fill" style={{ inlineSize: `${percent(d)}%` }} />
+                  </div>
+                ) : null}
                 {d.note ? <span class="bt-sub">{d.note}</span> : null}
               </div>
               <div class="bt-row-keys">

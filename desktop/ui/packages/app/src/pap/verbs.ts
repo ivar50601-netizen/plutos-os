@@ -48,7 +48,7 @@ export interface VerbResult {
 export type VerbRun = (params: Record<string, unknown>) => Promise<VerbResult>;
 
 /** The apps whose undo verbs Plutos calls (`doc.undo` …). */
-export const UNDO_NAMESPACES = ["doc", "sheet", "slides", "notes"] as const;
+export const UNDO_NAMESPACES = ["doc", "sheet", "slides", "notes", "browser"] as const;
 export type UndoNamespace = (typeof UNDO_NAMESPACES)[number];
 
 /** An undo token is at most this many bytes as UTF-8. */

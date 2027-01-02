@@ -154,7 +154,15 @@ pub fn pap_tool_schemas() -> Vec<Value> {
         tool(
             "computer.node.read_text",
             "Read part of a long value: up to len characters (at most 2000) from character from.",
-            json!({"node":node,"from":{"type":"integer","minimum":0},"len":{"type":"integer","minimum":1,"maximum":2000}}),
+            json!({"node":node.clone(),"from":{"type":"integer","minimum":0},"len":{"type":"integer","minimum":1,"maximum":2000}}),
+            &["node", "from", "len"],
+        ),
+        tool(
+            "computer.node.read_children",
+            "Read on in a long list, table or page: up to len of a node's children (at most 100) from child \
+             number from, counted from 0, as outline lines. A line such as … 1960 more rows in [#2] counts \
+             children the outline left out; read them from [#2].",
+            json!({"node":node,"from":{"type":"integer","minimum":0},"len":{"type":"integer","minimum":1,"maximum":100}}),
             &["node", "from", "len"],
         ),
     ]

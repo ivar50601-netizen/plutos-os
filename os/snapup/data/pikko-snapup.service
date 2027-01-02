@@ -1,5 +1,5 @@
 [Unit]
-Description=Prepare the next Pikko update in a snapshot
+Description=Prepare the next Plutos update in a snapshot
 Documentation=file:///usr/share/doc/pikko-os/README
 ConditionPathExists=/etc/apt/apt.conf.d/52pikko-auto-updates
 

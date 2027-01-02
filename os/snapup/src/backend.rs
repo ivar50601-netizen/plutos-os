@@ -5,13 +5,21 @@
 //! Order of a `prepare`, chosen so a kill at any point leaves the running root and the grub
 //! environment as they were: marker `<id>.incomplete`, snapshot, staging copy of this root's
 //! kernel folder, update in the snapshot, kernel folder renamed into place, history and menu file
-//! written, marker removed, and only then `next_root` set (last, as in Spike C).
+//! written, marker removed, and only then `ready_root` set (last, as in Spike C).
+//!
+//! `prepare` never names the next start. The boot loader starts whatever `next_root` names, so
+//! `next_root` is set only as the last step of an orderly shutdown (`drop_if_stale`), after the
+//! package and `/etc` checks and the carrying of saved files have all succeeded. A power cut, a
+//! crash or a shutdown step that is cut off leaves it unset: the system the person was using
+//! starts, and the update waits for the next orderly shutdown (plutos-os#743).
 use crate::chroot;
 use crate::entries::{self, BASE_ROOT, RootEntry};
+use crate::kept;
 use crate::retention::{self, HistoryRow};
 use crate::state::{Snap, SnapKind};
 use crate::status::{ENABLED_MARKER, Outcome, Safety, UpdateStatus};
 use pikko_os_core::Runner;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -20,6 +28,10 @@ use std::path::{Path, PathBuf};
 
 pub const APT_DROPIN: &str = "etc/apt/apt.conf.d/52pikko-auto-updates";
 pub const WORDS_OFF: &str = "Automatic updates are off. Turn them on with: sudo pikko updates on";
+/// On a computer that wasn't installed as Plutos OS, such as a standard Ubuntu with the
+/// pikko-os package (see [`installed_as_plutos`]).
+pub const WORDS_NOT_HERE: &str =
+    "Snapshot updates aren't available on this computer, because it wasn't installed as Plutos OS.";
 
 #[derive(Debug)]
 pub struct SnapError(pub String);
@@ -117,6 +129,21 @@ impl Ctx {
     fn legacy_snaps_file(&self) -> PathBuf {
         self.snapup_dir().join("snaps.json")
     }
+    /// What the folders outside `/etc` held when update `id` was prepared (`kept::list`). It
+    /// lives with the running root, which is the one that compares against it at shutdown.
+    pub fn kept_file(&self, id: &str) -> PathBuf {
+        self.snapup_dir().join(format!("kept-{id}.json"))
+    }
+    /// The words for after a rollback's restart, on the shared `/boot` so the root started
+    /// next can read them (`bootreport::take_left_behind`).
+    pub fn left_behind_file(&self) -> PathBuf {
+        self.boot().join("pikko-snapup/left-behind.json")
+    }
+    /// Since when an update has waited for an orderly shutdown (`WaitingSince`), on the shared
+    /// `/boot` so every root reads the same clock and a person's session can read it.
+    pub fn waiting_file(&self) -> PathBuf {
+        self.boot().join("pikko-snapup/waiting.json")
+    }
     pub fn dpkg_status(&self, root: &Path) -> PathBuf {
         root.join("var/lib/dpkg/status")
     }
@@ -146,6 +173,14 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 // ---- the grub environment -------------------------------------------------------------------
+
+/// The grub environment key for a prepared update that waits for an orderly shutdown. The boot
+/// loader never reads it; only `next_root` decides what starts.
+pub const READY_ROOT: &str = "ready_root";
+
+fn non_empty<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a String> {
+    env.get(key).filter(|v| !v.is_empty())
+}
 
 fn env_list(ctx: &Ctx, r: &dyn Runner) -> Result<BTreeMap<String, String>> {
     let f = ctx.grubenv();
@@ -217,6 +252,12 @@ fn sha256_file(p: &Path) -> Result<String> {
         .collect())
 }
 
+/// Whether this computer was installed as Plutos OS: its roots' kernels are kept in
+/// `/boot/roots`. Without it there is nothing a snapshot update could start.
+pub fn installed_as_plutos(ctx: &Ctx) -> bool {
+    ctx.boot().join("roots").is_dir()
+}
+
 /// The name of the root this system started from: `pikko.root=` on the kernel command line, or
 /// the install's own root.
 pub fn running_root(ctx: &Ctx) -> String {
@@ -286,6 +327,7 @@ fn delete_snapshot_files(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
             std::fs::remove_dir_all(d)?;
         }
     }
+    let _ = std::fs::remove_file(ctx.kept_file(id));
     Ok(())
 }
 
@@ -384,12 +426,61 @@ fn changed_since(dir: &Path, since: u64, top: bool) -> bool {
     false
 }
 
+/// Every name under `etc` (not following links), with its kind and, for a link, where it
+/// points, as one sha256. The top-level noise is left out. Renaming, deleting or adding a file
+/// or folder, and adding, removing or re-pointing a link, all change it; writing into a file
+/// does not (`changed_since` sees that).
+pub fn etc_names_sha(etc: &Path) -> String {
+    let mut names = Vec::new();
+    list_names(etc, Path::new(""), true, &mut names);
+    names.sort();
+    Sha256::digest(names.join("\0").as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn list_names(dir: &Path, rel: &Path, top: bool, out: &mut Vec<String>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        out.push(format!("? {}", rel.display()));
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        if top && ETC_NOISE.contains(&name.to_string_lossy().as_ref()) {
+            continue;
+        }
+        let rel = rel.join(&name);
+        let Ok(ft) = e.file_type() else {
+            out.push(format!("? {}", rel.display()));
+            continue;
+        };
+        if ft.is_symlink() {
+            let to = std::fs::read_link(e.path()).unwrap_or_default();
+            out.push(format!("l {} -> {}", rel.display(), to.display()));
+        } else if ft.is_dir() {
+            out.push(format!("d {}", rel.display()));
+            list_names(&e.path(), &rel, false, out);
+        } else if ft.is_file() {
+            out.push(format!("f {}", rel.display()));
+        } else {
+            out.push(format!("o {}", rel.display()));
+        }
+    }
+}
+
 /// A prepared root is stale when the running root changed after the snapshot was taken: the
-/// installed packages differ (dpkg status) or something under `/etc` was written (new Wi-Fi
-/// passwords, accounts, settings). Booting it would silently lose those changes.
+/// installed packages differ (dpkg status), something under `/etc` was written (new Wi-Fi
+/// passwords, accounts, settings), or something there was renamed, deleted or re-linked
+/// (automatic updates turned off, a Wi-Fi network forgotten, the time zone changed, a service
+/// turned off). Booting it would silently lose those changes. An update recorded without the
+/// names of `/etc` cannot be compared, so it counts as stale too: dropped, never booted.
 pub fn is_stale_now(ctx: &Ctx, snap: &Snap, current_sha: &str) -> bool {
+    let etc = ctx.root.join("etc");
     retention::is_stale(snap, current_sha)
-        || changed_since(&ctx.root.join("etc"), snap.created_unix, true)
+        || snap.etc_names_sha.is_empty()
+        || etc_names_sha(&etc) != snap.etc_names_sha
+        || changed_since(&etc, snap.created_unix, true)
 }
 
 /// What `drop_if_stale` found.
@@ -397,36 +488,183 @@ pub fn is_stale_now(ctx: &Ctx, snap: &Snap, current_sha: &str) -> bool {
 pub enum Waiting {
     /// No prepared update is waiting (or it is one the person chose with `rollback`).
     Nothing,
-    /// A prepared update is waiting and the root has not changed since.
+    /// A prepared update is waiting and the root has not changed since (at shutdown: it is now
+    /// the next start).
     Fresh,
-    /// A prepared update was out of date; it is dropped (`next_root` unset, snapshot deleted).
+    /// A prepared update was out of date; it is dropped (snapshot deleted, nothing to start).
     Dropped(String),
+    /// What the person saved outside `/etc` since the update was prepared (`count` paths
+    /// added, changed or deleted) was carried into it, and it is now the next start.
+    Carried { id: String, count: usize },
 }
 
-/// Drops a prepared update that the running root has outgrown, so a restart cannot boot it.
-/// Only an update that has not started (no tries) and is the kind `prepare` makes is touched;
-/// a rollback target is never dropped. The caller re-prepares when it wants a new one.
-pub fn drop_if_stale(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
-    let _lock = lock(ctx)?;
+/// What the grub environment says about the next start.
+enum Next {
+    /// Nothing waits.
+    Nothing,
+    /// `next_root` names a root that is being tried (`tries` set).
+    Trying,
+    /// `next_root` names a root the person chose (`rollback`): never touched here.
+    Chosen(String),
+    /// A prepared update waits for an orderly shutdown (`ready_root`).
+    Ready(String),
+}
+
+/// Reads what waits. A prepared update that an older `prepare` (or an earlier shutdown check
+/// that did not lead to a restart) named in `next_root` is taken back to `ready_root` first, so
+/// it is checked again before it can start. A `ready_root` that names nothing prepared any more
+/// is cleared.
+fn read_next(ctx: &Ctx, r: &dyn Runner, snaps: &[Snap]) -> Result<Next> {
     let env = env_list(ctx, r)?;
-    let Some(next) = env.get("next_root").filter(|n| !n.is_empty()).cloned() else {
-        return Ok(Waiting::Nothing);
-    };
-    if env.get("tries").is_some_and(|t| !t.is_empty()) {
-        return Ok(Waiting::Fresh); // it is already being tried
+    if let Some(next) = non_empty(&env, "next_root").cloned() {
+        if non_empty(&env, "tries").is_some() {
+            return Ok(Next::Trying);
+        }
+        if !is_prepared_update(ctx, snaps, &next) {
+            return Ok(Next::Chosen(next));
+        }
+        // `ready_root` first: a kill between the two leaves the update named twice, which the
+        // next run takes back the same way.
+        env_set(ctx, r, &[(READY_ROOT, &next)])?;
+        env_unset(ctx, r, &["next_root", "tries"])?;
+        return Ok(Next::Ready(next));
     }
-    let mut snaps = load_snaps(ctx);
-    if !is_prepared_update(ctx, &snaps, &next) {
-        return Ok(Waiting::Nothing);
+    let Some(ready) = non_empty(&env, READY_ROOT).cloned() else {
+        return Ok(Next::Nothing);
+    };
+    if !is_prepared_update(ctx, snaps, &ready) {
+        env_unset(ctx, r, &[READY_ROOT])?;
+        return Ok(Next::Nothing);
+    }
+    Ok(Next::Ready(ready))
+}
+
+/// Since when the update named in `ready_root` has waited for an orderly shutdown. `prepare`
+/// writes it; when it replaces an out-of-date waiting update the clock goes on, because the
+/// person has still not restarted. It is only believed for the update it names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WaitingSince {
+    id: String,
+    since: u64,
+}
+
+fn load_waiting(ctx: &Ctx) -> Option<WaitingSince> {
+    serde_json::from_slice(&std::fs::read(ctx.waiting_file()).ok()?).ok()
+}
+
+/// Since when an update has waited for an orderly shutdown to be installed, or `None` when
+/// none waits: nothing prepared, already named for the next start, or used. Only reads, so a
+/// person's session can call it (`pikko-snapup boot-note`).
+pub fn waiting_since(ctx: &Ctx, r: &dyn Runner) -> Option<u64> {
+    let env = env_list(ctx, r).ok()?;
+    if non_empty(&env, "next_root").is_some() {
+        return None; // it, or a version the person chose, starts next
+    }
+    let ready = non_empty(&env, READY_ROOT)?;
+    let snaps = load_snaps(ctx);
+    let snap = snaps
+        .iter()
+        .find(|s| &s.id == ready && s.kind == SnapKind::Update)?;
+    if *ready == running_root(ctx) {
+        return None; // it is the running root: used
+    }
+    Some(match load_waiting(ctx) {
+        Some(w) if &w.id == ready => w.since,
+        _ => snap.created_unix,
+    })
+}
+
+/// The shutdown step (`ExecStop` of pikko-clean-shutdown.service). Drops a prepared update that
+/// the running root has outgrown, or brings it up to date, and only then makes it the next
+/// start. Only an update that has not started and is the kind `prepare` makes is touched; a
+/// rollback target is never dropped. The caller re-prepares when it wants a new one.
+///
+/// Packages or `/etc` changed: dropped. Otherwise what the person saved in the folders `kept`
+/// covers (`/var/lib`, `/var/mail`, `/var/spool`, `/var/www`, `/opt`, `/usr/local`, `/root`,
+/// `/srv`) is carried into the update, so the next start has it. When the update changed one of
+/// those same paths too, neither copy can be kept whole, so the update is dropped instead and
+/// made again later; nothing is lost.
+///
+/// `next_root` is set as the very last step, in one write that also clears `ready_root`. If
+/// anything fails or the step is cut off before then, the running root starts next and the
+/// update waits for the next orderly shutdown (plutos-os#743).
+pub fn drop_if_stale(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
+    check_waiting(ctx, r, true)
+}
+
+/// The same checks as `drop_if_stale` without carrying files or naming the next start: for
+/// "restart tonight", which drops an out-of-date update and prepares it again before it asks
+/// for the restart. The restart's own shutdown step then does the rest.
+pub fn drop_if_outdated(ctx: &Ctx, r: &dyn Runner) -> Result<Waiting> {
+    check_waiting(ctx, r, false)
+}
+
+fn check_waiting(ctx: &Ctx, r: &dyn Runner, at_shutdown: bool) -> Result<Waiting> {
+    let _lock = lock(ctx)?;
+    let snaps = load_snaps(ctx);
+    let next = match read_next(ctx, r, &snaps)? {
+        Next::Nothing | Next::Chosen(_) => return Ok(Waiting::Nothing),
+        Next::Trying => return Ok(Waiting::Fresh), // it is already being tried
+        Next::Ready(id) => id,
+    };
+    // A shutdown step cut off while it carried files left a half-done copy: never start it.
+    if ctx.marker(&next).exists() {
+        return drop_prepared(ctx, r, snaps, next);
     }
     let sha = sha256_file(&ctx.dpkg_status(&ctx.root))?;
     let Some(snap) = snaps.iter().find(|s| s.id == next) else {
         return Ok(Waiting::Nothing);
     };
-    if !is_stale_now(ctx, snap, &sha) {
+    if is_stale_now(ctx, snap, &sha) {
+        return drop_prepared(ctx, r, snaps, next);
+    }
+    // Recorded before this check existed: it cannot be compared, so it is dropped.
+    let Some(then) = kept::load(&ctx.kept_file(&next)) else {
+        return drop_prepared(ctx, r, snaps, next);
+    };
+    let now = kept::list(&ctx.root);
+    let mine = kept::diff(&then, &now);
+    let copy = ctx.snapshot(&next);
+    if !mine.is_empty() {
+        let theirs = kept::diff(&then, &kept::list(&copy));
+        if kept::has_unreadable_names(&now) || !kept::conflicts(&mine, &theirs).is_empty() {
+            return drop_prepared(ctx, r, snaps, next);
+        }
+    }
+    if !at_shutdown {
         return Ok(Waiting::Fresh);
     }
-    env_unset(ctx, r, &["next_root", "tries"])?;
+    let mut count = 0;
+    if !mine.is_empty() {
+        // While the copy is being brought up to date it is marked unfinished: a cut here leaves
+        // it unstarted, and the next check or prepare drops it.
+        std::fs::write(ctx.marker(&next), format!("{}\n", ctx.now))?;
+        count = match kept::carry(r, &ctx.root, &copy, &now, &mine) {
+            Ok(n) => n,
+            Err(_) => {
+                let _ = std::fs::remove_file(ctx.marker(&next));
+                return drop_prepared(ctx, r, snaps, next);
+            }
+        };
+        run_ok(r, &["sync"])?;
+        // From now on the copy holds what the running root holds at these paths: compare from here.
+        kept::save(&ctx.kept_file(&next), &now)?;
+        std::fs::remove_file(ctx.marker(&next))?;
+        std::fs::File::open(ctx.roots_dir()).and_then(|d| d.sync_all())?;
+    }
+    // The last step: one write names the next start and clears the waiting record.
+    env_set(ctx, r, &[("next_root", &next), (READY_ROOT, "")])?;
+    Ok(if count == 0 {
+        Waiting::Fresh
+    } else {
+        Waiting::Carried { id: next, count }
+    })
+}
+
+/// Forgets a prepared update that never started: `ready_root` unset, its files deleted.
+fn drop_prepared(ctx: &Ctx, r: &dyn Runner, mut snaps: Vec<Snap>, next: String) -> Result<Waiting> {
+    env_unset(ctx, r, &[READY_ROOT])?;
+    let _ = std::fs::remove_file(ctx.marker(&next));
     delete_snapshot_files(ctx, r, &next)?;
     snaps.retain(|s| s.id != next);
     save_snaps(ctx, &snaps)?;
@@ -479,7 +717,7 @@ fn prune_boot(ctx: &Ctx, env: &BTreeMap<String, String>, snaps: &[Snap], running
     let mut owned: BTreeSet<String> = snaps.iter().map(|s| s.id.clone()).collect();
     owned.insert(BASE_ROOT.to_string());
     owned.insert(running.to_string());
-    for k in ["good_root", "prev_good_root", "next_root"] {
+    for k in ["good_root", "prev_good_root", "next_root", READY_ROOT] {
         if let Some(v) = env.get(k) {
             owned.insert(v.clone());
         }
@@ -598,6 +836,9 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
     if !ctx.root.join(APT_DROPIN).exists() {
         return Err(SnapError(WORDS_OFF.into()));
     }
+    if !installed_as_plutos(ctx) {
+        return Err(SnapError(WORDS_NOT_HERE.into()));
+    }
     let _lock = lock(ctx)?;
     env_list(ctx, r)?; // refuses before any change when the boot settings are missing
 
@@ -608,27 +849,40 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
 
     let current_sha = sha256_file(&ctx.dpkg_status(&ctx.root))?;
     let mut snaps = load_snaps(ctx);
-    let env = env_list(ctx, r)?;
-    if let Some(next) = env.get("next_root").filter(|n| !n.is_empty()) {
-        if env.get("tries").is_some_and(|t| !t.is_empty()) {
+    let mut waited_since = None;
+    match read_next(ctx, r, &snaps)? {
+        Next::Nothing => {}
+        Next::Trying => {
             return Err(SnapError(
                 "An update is waiting for the next restart.".into(),
             ));
         }
-        let fresh = snaps
-            .iter()
-            .find(|s| &s.id == next)
-            .is_some_and(|s| !is_stale_now(ctx, s, &current_sha));
-        if fresh || !is_prepared_update(ctx, &snaps, next) {
-            // A root the user chose with `rollback` is theirs to keep: leave it alone.
-            return Ok(Prepared::AlreadyPrepared(next.clone()));
+        // A root the user chose with `rollback` is theirs to keep: leave it alone.
+        Next::Chosen(next) => return Ok(Prepared::AlreadyPrepared(next)),
+        Next::Ready(next) => {
+            let fresh = snaps
+                .iter()
+                .find(|s| s.id == next)
+                .is_some_and(|s| !is_stale_now(ctx, s, &current_sha));
+            if fresh {
+                return Ok(Prepared::AlreadyPrepared(next));
+            }
+            // stale: it would drop packages installed since; replace it. The person has still
+            // not restarted, so the new one has waited as long as this one.
+            waited_since = Some(
+                load_waiting(ctx)
+                    .filter(|w| w.id == next)
+                    .map(|w| w.since)
+                    .or_else(|| snaps.iter().find(|s| s.id == next).map(|s| s.created_unix))
+                    .unwrap_or(ctx.now),
+            );
+            env_unset(ctx, r, &[READY_ROOT])?;
+            delete_snapshot_files(ctx, r, &next)?;
+            snaps.retain(|s| s.id != next);
+            save_snaps(ctx, &snaps)?;
         }
-        // stale: it would drop packages installed since; replace it
-        env_unset(ctx, r, &["next_root", "tries"])?;
-        delete_snapshot_files(ctx, r, next)?;
-        snaps.retain(|s| &s.id != next);
-        save_snaps(ctx, &snaps)?;
     }
+    let env = env_list(ctx, r)?;
 
     let running = running_root(ctx);
     if !ctx.kernel_dir(&running).is_dir() {
@@ -647,12 +901,22 @@ pub fn prepare(ctx: &Ctx, r: &dyn Runner) -> Result<Prepared> {
     match build(ctx, r, &id, &running, &current_sha) {
         Ok(Some(snap)) => {
             snaps.push(snap.clone());
-            // The history file and the menu come before the marker goes and `next_root` is set.
+            // The history file and the menu come before the marker goes and `ready_root` is
+            // set. It is not the next start yet: only an orderly shutdown makes it that
+            // (`drop_if_stale`), so a power cut before then starts the running root.
             let keep = retain_after(ctx, r, &mut snaps, &running, &id)?;
             save_snaps(ctx, &snaps)?;
             write_entries(ctx, r, &keep)?;
             std::fs::remove_file(ctx.marker(&id))?;
-            env_set(ctx, r, &[("next_root", &id)])?;
+            env_set(ctx, r, &[(READY_ROOT, &id)])?;
+            // Only for the notice after 3 days of waiting: a failure here changes nothing else.
+            let clock = WaitingSince {
+                id: id.clone(),
+                since: waited_since.unwrap_or(ctx.now),
+            };
+            if let Ok(b) = serde_json::to_vec(&clock) {
+                let _ = write_atomic(&ctx.waiting_file(), &b);
+            }
             save_status(ctx, Some(snap.clone()), last_outcome(ctx))?;
             Ok(Prepared::Ready(snap))
         }
@@ -702,6 +966,11 @@ fn build(
     before_sha: &str,
 ) -> Result<Option<Snap>> {
     let snap = ctx.snapshot(id);
+    // Just before the snapshot: a change made between the two then counts as one made after,
+    // which drops the update (never the other way round, which would lose the change).
+    let etc_names = etc_names_sha(&ctx.root.join("etc"));
+    // The same for what the person may save elsewhere (`kept`): compared at shutdown.
+    let kept_then = kept::list(&ctx.root);
     run_ok(
         r,
         &[
@@ -715,6 +984,7 @@ fn build(
     if !snap.join(APT_DROPIN).exists() {
         return Err(SnapError(WORDS_OFF.into()));
     }
+    kept::save(&ctx.kept_file(id), &kept_then)?;
     let stage = ctx.stage(id);
     run_ok(
         r,
@@ -762,6 +1032,7 @@ fn build(
         created_unix: ctx.now,
         kernel: newest,
         dpkg_status_sha: before_sha.to_string(),
+        etc_names_sha: etc_names,
         summary: match changed {
             0 => "Updated".to_string(),
             1 => "1 package updated".to_string(),
@@ -781,7 +1052,7 @@ fn retain_after(
 ) -> Result<Vec<Snap>> {
     let env = env_list(ctx, r)?;
     let mut pinned: BTreeSet<String> = [running.to_string(), new_id.to_string()].into();
-    for k in ["good_root", "prev_good_root", "next_root"] {
+    for k in ["good_root", "prev_good_root", "next_root", READY_ROOT] {
         if let Some(v) = env.get(k) {
             pinned.insert(v.clone());
         }
@@ -804,8 +1075,9 @@ pub fn list(ctx: &Ctx) -> Vec<HistoryRow> {
 pub fn status(ctx: &Ctx, r: &dyn Runner) -> Result<UpdateStatus> {
     let snaps = load_snaps(ctx);
     let env = env_list(ctx, r).unwrap_or_default();
-    let prepared = env
-        .get("next_root")
+    // What starts next, or else the update that waits for an orderly shutdown.
+    let prepared = non_empty(&env, "next_root")
+        .or_else(|| non_empty(&env, READY_ROOT))
         .and_then(|n| snaps.iter().find(|s| &s.id == n))
         .cloned();
     let outcome = match env.get("fell_back").filter(|v| !v.is_empty()) {
@@ -840,7 +1112,13 @@ pub fn confirm(ctx: &Ctx, r: &dyn Runner) -> Result<()> {
             &[("good_root", &running), ("prev_good_root", &old_good)],
         )?;
     }
-    env_unset(ctx, r, &["next_root", "tries", "fell_back"])?;
+    // A waiting update (`ready_root`) stays: this start may be the old root after a power cut,
+    // and the update still waits for an orderly shutdown. Once it is the running root it is done.
+    let mut done = vec!["next_root", "tries", "fell_back"];
+    if non_empty(&env, READY_ROOT).is_some_and(|n| n == &running) {
+        done.push(READY_ROOT);
+    }
+    env_unset(ctx, r, &done)?;
     let outcome = if let Some(failed) = env.get("fell_back").filter(|v| !v.is_empty()) {
         // GRUB gave up on `failed` and started this root: keep the words for the person
         // (cleared by the next confirm).
@@ -857,7 +1135,12 @@ pub fn confirm(ctx: &Ctx, r: &dyn Runner) -> Result<()> {
         Outcome::FellBack { .. } if !fell_back_now => Outcome::None,
         o => o,
     };
-    save_status(ctx, None, outcome)?;
+    // The waiting update stays in the status file too, which `pikko updates status` reads
+    // (plutos-os#751).
+    let waiting = non_empty(&env, READY_ROOT)
+        .filter(|n| **n != running)
+        .and_then(|n| load_snaps(ctx).into_iter().find(|s| &s.id == n));
+    save_status(ctx, waiting, outcome)?;
     Ok(())
 }
 
@@ -886,7 +1169,10 @@ pub fn fail_pending_try(ctx: &Ctx, r: &dyn Runner) -> Result<bool> {
 pub fn discard(ctx: &Ctx, r: &dyn Runner) -> Result<Option<String>> {
     let _lock = lock(ctx)?;
     let env = env_list(ctx, r)?;
-    let Some(next) = env.get("next_root").filter(|n| !n.is_empty()).cloned() else {
+    let Some(next) = non_empty(&env, "next_root")
+        .or_else(|| non_empty(&env, READY_ROOT))
+        .cloned()
+    else {
         return Ok(None);
     };
     if next == running_root(ctx) {
@@ -896,7 +1182,8 @@ pub fn discard(ctx: &Ctx, r: &dyn Runner) -> Result<Option<String>> {
     }
     let mut snaps = load_snaps(ctx);
     let delete = is_prepared_update(ctx, &snaps, &next);
-    env_unset(ctx, r, &["next_root", "tries"])?;
+    env_unset(ctx, r, &["next_root", "tries", READY_ROOT])?;
+    let _ = std::fs::remove_file(ctx.left_behind_file()); // a rollback taken back
     if delete {
         delete_snapshot_files(ctx, r, &next)?;
         snaps.retain(|s| s.id != next);
@@ -908,7 +1195,12 @@ pub fn discard(ctx: &Ctx, r: &dyn Runner) -> Result<Option<String>> {
 }
 
 /// Goes back: `id` is tried on the next start (once, with the same fall-back as an update).
-pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
+///
+/// Returns what the person saved outside `/etc` and `/home` that `id` does not hold
+/// (`kept::saved_since`), so they can be told it stays in the version they leave; `None` for
+/// the install's own root, which is not reachable from a saved version to compare. The same
+/// is written for the notification after the restart (`left_behind_file`).
+pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<Option<Vec<String>>> {
     if !valid_id(id) {
         return Err(SnapError(format!("{id:?} is not a version name")));
     }
@@ -926,9 +1218,24 @@ pub fn rollback(ctx: &Ctx, r: &dyn Runner, id: &str) -> Result<()> {
     if id == running_root(ctx) {
         return Err(SnapError("That version is the one running now.".into()));
     }
-    env_unset(ctx, r, &["tries"])?;
+    let names = (id != BASE_ROOT).then(|| kept::saved_since(&ctx.root, &ctx.snapshot(id)));
+    let note = crate::bootreport::LeftBehind {
+        to: id.to_string(),
+        names: names.clone(),
+    };
+    if names.as_ref().is_some_and(Vec::is_empty) {
+        let _ = std::fs::remove_file(ctx.left_behind_file());
+    } else {
+        write_atomic(
+            &ctx.left_behind_file(),
+            &serde_json::to_vec(&note).map_err(io::Error::other)?,
+        )?;
+    }
+    // The person's choice replaces a waiting update, as it did when that update was named in
+    // `next_root`; the update's files stay in the history.
+    env_unset(ctx, r, &["tries", READY_ROOT])?;
     env_set(ctx, r, &[("next_root", id)])?;
     let prepared = snaps.iter().find(|s| s.id == id).cloned();
     save_status(ctx, prepared, last_outcome(ctx))?;
-    Ok(())
+    Ok(names)
 }

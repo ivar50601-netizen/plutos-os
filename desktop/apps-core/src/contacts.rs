@@ -2,10 +2,12 @@
 //! in `<root>/deleted/`, search, and finding and merging duplicates with an exact undo.
 //! Reading and writing `.vcf` files is in [`crate::vcard`]. Times are Unix seconds.
 
-use crate::drafts::{sync_dir, write_atomic};
+use crate::drafts::{sync_dir, write_atomic, write_unsynced};
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -16,7 +18,7 @@ use uuid::Uuid;
 pub const MAX_CONTACT_BYTES: usize = 10_000_000;
 const BIN_DAYS: i64 = 30;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Name {
     pub family: String,
     pub given: String,
@@ -57,7 +59,7 @@ impl Name {
 
 /// A phone number, email address or web address, with its kinds (`cell`, `home`, `work`,
 /// `pref`, ...) in lower case.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Labeled {
     pub value: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -67,7 +69,7 @@ pub struct Labeled {
     pub group: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Address {
     pub po_box: String,
     pub extended: String,
@@ -103,7 +105,7 @@ impl Address {
 
 /// A line of a `.vcf` file that Contacts doesn't show (a photo, a nickname, a phone's own
 /// fields), kept so that exporting gives it back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Extra {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -198,6 +200,132 @@ impl Contact {
                 .iter()
                 .all(|x| ["UID", "KIND"].contains(&x.name.as_str()) || x.value.trim().is_empty())
     }
+
+    /// Everything but the id and the times, as one number. The name is the one shown, as in
+    /// a file: an exported person is the same person.
+    fn details(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        (self.display_name(), &self.name, &self.org, &self.title).hash(&mut h);
+        (&self.phones, &self.emails, &self.addresses, &self.urls).hash(&mut h);
+        (&self.birthday, &self.note, &self.extras).hash(&mut h);
+        h.finish()
+    }
+
+    /// Their name, for finding others called the same. Only a name the person was given,
+    /// never one made from an email or a number.
+    pub fn name_key(&self) -> Option<String> {
+        let name = if self.display.trim().is_empty() {
+            self.name.joined()
+        } else {
+            self.display.clone()
+        };
+        Some(fold(&name)).filter(|name| !name.is_empty())
+    }
+
+    /// Drops the labels whose number or address is gone.
+    pub fn drop_loose_labels(&mut self) {
+        let label =
+            |x: &Extra| x.group.is_some() && ["X-ABLABEL", "X-ABADR"].contains(&x.name.as_str());
+        let mut bare = self.clone();
+        bare.extras.retain(|x| !label(x));
+        let used = groups_of(&bare);
+        self.extras
+            .retain(|x| !label(x) || x.group.as_ref().is_some_and(|g| used.contains(g)));
+    }
+}
+
+/// What a number or an address is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    Mobile,
+    Home,
+    Work,
+    Other,
+    /// The person's own label, or several kinds at once: "Beach house", "Work fax".
+    Own(String),
+}
+
+/// The kind of a value with these `kinds` and `group`, in a person with these `extras`.
+pub fn kind_of(kinds: &[String], group: Option<&str>, extras: &[Extra]) -> Kind {
+    let label = extras
+        .iter()
+        .find(|x| x.name == "X-ABLABEL" && group.is_some() && x.group.as_deref() == group)
+        .map(|x| crate::vcard::unescape(&x.value));
+    if let Some(label) = &label {
+        // An iPhone writes its own words as `_$!<Home>!$_`.
+        let words = label
+            .trim()
+            .trim_start_matches("_$!<")
+            .trim_end_matches(">!$_")
+            .trim();
+        if !words.is_empty() {
+            return Kind::Own(words.to_string());
+        }
+    }
+    const WORDS: [(&str, &str); 8] = [
+        ("home", "home"),
+        ("work", "work"),
+        ("cell", "mobile"),
+        ("mobile", "mobile"),
+        ("main", "main"),
+        ("car", "car"),
+        ("fax", "fax"),
+        ("pager", "pager"),
+    ];
+    let mut words: Vec<&str> = WORDS
+        .iter()
+        .filter(|(kind, _)| kinds.iter().any(|k| k == kind))
+        .map(|(_, word)| *word)
+        .collect();
+    words.dedup();
+    match words[..] {
+        [] => Kind::Other,
+        ["mobile"] => Kind::Mobile,
+        ["home"] => Kind::Home,
+        ["work"] => Kind::Work,
+        _ => {
+            let mut said = words.join(" ");
+            said[..1].make_ascii_uppercase();
+            Kind::Own(said)
+        }
+    }
+}
+
+/// A birthday, with or without its year.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Day {
+    pub day: u32,
+    pub month: u32,
+    pub year: Option<i32>,
+}
+
+impl Day {
+    /// `None` for a day there never was, such as 31 April.
+    pub fn new(day: u32, month: u32, year: Option<i32>) -> Option<Day> {
+        // Without a year it can be 29 February, as in 2000.
+        NaiveDate::from_ymd_opt(year.unwrap_or(2000), month, day)?;
+        Some(Day { day, month, year })
+    }
+
+    /// What [`Contact::birthday`] says, if that is a date.
+    pub fn read(birthday: &str) -> Option<Day> {
+        let date = birthday.trim().split(['T', ' ']).next()?;
+        let digits: String = date.chars().filter(char::is_ascii_digit).collect();
+        let (year, rest) = match (date.starts_with("--"), digits.len()) {
+            (true, 4) => (None, &digits[..]),
+            (false, 8) => (Some(digits[..4].parse().ok()?), &digits[4..]),
+            _ => return None,
+        };
+        Day::new(rest[2..].parse().ok()?, rest[..2].parse().ok()?, year)
+    }
+
+    /// As [`Contact::birthday`] keeps it.
+    pub fn written(&self) -> String {
+        match self.year {
+            Some(year) => format!("{year:04}-{:02}-{:02}", self.month, self.day),
+            None => format!("--{:02}{:02}", self.month, self.day),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -240,11 +368,64 @@ pub fn phone_digits(s: &str) -> String {
     s.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Two numbers are the same when their last nine digits are, so "+971 50 123 4567" and
-/// "050 123 4567" match. Numbers shorter than seven digits never match anything.
-fn phone_key(s: &str) -> Option<String> {
+/// A number for comparing. Numbers shorter than seven digits have none: they never match
+/// anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PhoneKey {
+    /// Written with its country code, after a `+` or `00`: all its digits from there, without
+    /// the "(0)" some write before the area code. `tail` is the last nine of those.
+    Abroad { all: String, tail: String },
+    /// Without one: its digits, without the 0 some start with (a trunk prefix), and its last
+    /// nine digits.
+    Local { digits: String, tail: String },
+}
+
+impl PhoneKey {
+    fn tail(&self) -> &str {
+        match self {
+            PhoneKey::Abroad { tail, .. } | PhoneKey::Local { tail, .. } => tail,
+        }
+    }
+}
+
+fn phone_key(s: &str) -> Option<PhoneKey> {
     let d = phone_digits(s);
-    (d.len() >= 7).then(|| d[d.len().saturating_sub(9)..].to_string())
+    if d.len() < 7 {
+        return None;
+    }
+    let tail = |d: &str| d[d.len().saturating_sub(9)..].to_string();
+    let s = s.trim();
+    Some(match s.strip_prefix('+').or_else(|| s.strip_prefix("00")) {
+        Some(rest) => {
+            let all = phone_digits(&rest.replace("(0)", ""));
+            PhoneKey::Abroad {
+                tail: tail(&all),
+                all,
+            }
+        }
+        None => PhoneKey::Local {
+            digits: d.trim_start_matches('0').to_string(),
+            tail: tail(&d),
+        },
+    })
+}
+
+/// Two numbers with a country code are the same when all their digits are, so
+/// "+1 212 555 0123" and "001 (212) 555-0123" match but "+1 312 555 0123" doesn't. Otherwise
+/// the digits of one must end with the other's, a leading 0 left out: "050 123 4567" is
+/// "+971 50 123 4567" and "50 123 4567", "011 44 20 7946 0018" (dialled from the United States)
+/// is "+44 20 7946 0018", and "312 555 0123" is neither "+1 212 555 0123" nor "212 555 0123".
+/// Every match has the same last nine digits. Numbers shorter than seven digits never match
+/// anything.
+fn same_phone(a: &PhoneKey, b: &PhoneKey) -> bool {
+    let ends = |x: &str, y: &str| x.ends_with(y) || y.ends_with(x);
+    a.tail() == b.tail()
+        && match (a, b) {
+            (PhoneKey::Abroad { all: a, .. }, PhoneKey::Abroad { all: b, .. }) => a == b,
+            (PhoneKey::Abroad { all, .. }, PhoneKey::Local { digits, .. })
+            | (PhoneKey::Local { digits, .. }, PhoneKey::Abroad { all, .. }) => ends(all, digits),
+            (PhoneKey::Local { digits: a, .. }, PhoneKey::Local { digits: b, .. }) => ends(a, b),
+        }
 }
 
 fn email_key(s: &str) -> Option<String> {
@@ -300,7 +481,7 @@ pub struct Duplicates {
     pub because: Vec<SameBecause>,
 }
 
-/// Groups people who share an email address, a phone number (see `phone_key`) or a name.
+/// Groups people who share an email address, a phone number (see `same_phone`) or a name.
 /// The order of `people` is kept, inside groups and between them.
 pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
     // Union-find over indexes.
@@ -313,8 +494,28 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
         i
     }
     let mut first_with: BTreeMap<(SameBecause, String), usize> = BTreeMap::new();
+    // Who has which number with a country code, and which without, by the last nine digits: a
+    // number is compared (see `same_phone`) with every one without a country code and every one
+    // of the other kind. Numbers with one match only their exact `+` key.
+    let numbers: Vec<Vec<PhoneKey>> = people
+        .iter()
+        .map(|c| {
+            c.phones
+                .iter()
+                .filter_map(|p| phone_key(&p.value))
+                .collect()
+        })
+        .collect();
+    let mut abroad: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
+    let mut local: BTreeMap<String, Vec<(usize, &PhoneKey)>> = BTreeMap::new();
     let mut reasons: Vec<(usize, usize, SameBecause)> = Vec::new();
+    let mut join = |parent: &mut Vec<usize>, j: usize, i: usize, why| {
+        reasons.push((j, i, why));
+        let (a, b) = (root(parent, j), root(parent, i));
+        parent[a.max(b)] = a.min(b);
+    };
     for (i, c) in people.iter().enumerate() {
+        let phones = &numbers[i];
         let mut keys: BTreeSet<(SameBecause, String)> = BTreeSet::new();
         keys.extend(
             c.emails
@@ -322,33 +523,43 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
                 .filter_map(|e| email_key(&e.value))
                 .map(|k| (SameBecause::Email, k)),
         );
-        keys.extend(
-            c.phones
-                .iter()
-                .filter_map(|p| phone_key(&p.value))
-                .map(|k| (SameBecause::Phone, k)),
-        );
-        // Only a name the person was given, never one made from an email or a number.
-        let name = if c.display.trim().is_empty() {
-            c.name.joined()
-        } else {
-            c.display.clone()
-        };
-        let name = fold(&name);
-        if !name.is_empty() {
-            keys.insert((SameBecause::Name, name));
-        }
+        keys.extend(phones.iter().filter_map(|k| match k {
+            PhoneKey::Abroad { all, .. } => Some((SameBecause::Phone, format!("+{all}"))),
+            PhoneKey::Local { .. } => None,
+        }));
+        keys.extend(c.name_key().map(|k| (SameBecause::Name, k)));
         for key in keys {
             let why = key.0;
             match first_with.get(&key) {
-                Some(&j) => {
-                    reasons.push((j, i, why));
-                    let (a, b) = (root(&mut parent, j), root(&mut parent, i));
-                    parent[a.max(b)] = a.min(b);
-                }
+                Some(&j) => join(&mut parent, j, i, why),
                 None => {
                     first_with.insert(key, i);
                 }
+            }
+        }
+        for k in phones {
+            let mut seen = local
+                .get(k.tail())
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+            if let PhoneKey::Local { .. } = k {
+                seen.extend(abroad.get(k.tail()).into_iter().flatten());
+            }
+            for &(j, them) in seen {
+                if j != i && same_phone(k, them) {
+                    join(&mut parent, j, i, SameBecause::Phone);
+                }
+            }
+            let own = match k {
+                PhoneKey::Abroad { .. } => &mut abroad,
+                PhoneKey::Local { .. } => &mut local,
+            };
+            // A number once, for the first who has it: everyone else with it is joined to them, so
+            // one number that thousands share isn't compared for every two of them.
+            let own = own.entry(k.tail().to_string()).or_default();
+            if !own.iter().any(|(_, known)| *known == k) {
+                own.push((i, k));
             }
         }
     }
@@ -369,6 +580,61 @@ pub fn duplicates(people: &[Contact]) -> Vec<Duplicates> {
             because: because.into_iter().collect(),
         })
         .collect()
+}
+
+/// Each number once. One that is surely the same as another (see [`same_phone`]) goes into it,
+/// with its kinds: into the one that says more, which is kept. Numbers are looked at from the
+/// one that says most (with a country code, then with more digits), so that a short number
+/// two longer ones end with goes into one of them, and both are kept. No two kept numbers are
+/// the same, and every number is kept or the same as a kept one, in any order. The numbers
+/// stay in the order they first came in, a kept one where the first of its own came. A kept
+/// number without a group takes the group, and so the label, of the first that went into it.
+fn unique_phones(all: Vec<Labeled>) -> Vec<Labeled> {
+    let keys: Vec<Option<PhoneKey>> = all.iter().map(|l| phone_key(&l.value)).collect();
+    let same = |a: usize, b: usize| match (&keys[a], &keys[b]) {
+        (Some(x), Some(y)) => same_phone(x, y),
+        _ => phone_digits(&all[a].value) == phone_digits(&all[b].value),
+    };
+    let says = |i: usize| match &keys[i] {
+        Some(PhoneKey::Abroad { all, .. }) => (0, std::cmp::Reverse(all.len())),
+        Some(PhoneKey::Local { digits, .. }) => (1, std::cmp::Reverse(digits.len())),
+        None => (2, std::cmp::Reverse(phone_digits(&all[i].value).len())),
+    };
+    let mut most_first: Vec<usize> = (0..all.len()).collect();
+    most_first.sort_by_key(|&i| says(i));
+    let mut kept: Vec<usize> = Vec::new();
+    let mut into = vec![0; all.len()];
+    for i in most_first {
+        into[i] = match kept.iter().find(|&&k| same(k, i)) {
+            Some(&k) => k,
+            None => {
+                kept.push(i);
+                i
+            }
+        };
+    }
+    let mut out: Vec<Labeled> = Vec::new();
+    let mut at: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, l) in all.iter().enumerate() {
+        let k = into[i];
+        let slot = *at.entry(k).or_insert_with(|| {
+            out.push(Labeled {
+                kinds: Vec::new(),
+                ..all[k].clone()
+            });
+            out.len() - 1
+        });
+        for kind in &l.kinds {
+            if !out[slot].kinds.contains(kind) {
+                out[slot].kinds.push(kind.clone());
+            }
+        }
+        // Its label ("Office") goes with it to a kept number that has none.
+        if out[slot].group.is_none() {
+            out[slot].group.clone_from(&l.group);
+        }
+    }
+    out
 }
 
 fn push_unique(into: &mut Vec<Labeled>, add: &Labeled, key: impl Fn(&str) -> String) {
@@ -410,11 +676,8 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
     let mut notes: Vec<String> = Vec::new();
     for c in people {
         let c = &regrouped(c, &m);
-        for p in &c.phones {
-            push_unique(&mut m.phones, p, |v| {
-                phone_key(v).unwrap_or_else(|| phone_digits(v))
-            });
-        }
+        // All of them for now: which are the same is settled once every number is known.
+        m.phones.extend(c.phones.iter().cloned());
         for e in &c.emails {
             push_unique(&mut m.emails, e, |v| v.trim().to_lowercase());
         }
@@ -439,6 +702,9 @@ pub fn merged(people: &[Contact], now: i64) -> Contact {
         }
     }
     m.note = notes.join("\n\n");
+    m.phones = unique_phones(std::mem::take(&mut m.phones));
+    // The labels of numbers that went into one with a label of its own.
+    m.drop_loose_labels();
     m
 }
 
@@ -570,43 +836,93 @@ impl ContactsStore {
     }
 
     pub fn save(&self, c: &Contact) -> Result<(), ContactsError> {
-        let bytes = serde_json::to_vec(c).map_err(io::Error::other)?;
-        if bytes.len() > MAX_CONTACT_BYTES {
-            return Err(ContactsError::TooBig);
-        }
-        write_atomic(&self.path(c.id), &bytes)?;
-        Ok(())
+        self.save_unsynced(c)?;
+        Ok(sync_dir(&self.root)?)
     }
 
-    /// Reads a `.vcf` file and saves everyone in it as new people. Returns how many were
-    /// added, and how many cards couldn't be read or were too big to keep.
+    fn save_unsynced(&self, c: &Contact) -> Result<(), ContactsError> {
+        Ok(write_unsynced(&self.path(c.id), &to_keep(c)?)?)
+    }
+
+    /// Reads a `.vcf` file and saves everyone in it as new people, but nobody who is here
+    /// already, the same in every detail: a file that is read twice adds nothing.
     pub fn import_vcf(&self, bytes: &[u8], now: i64) -> io::Result<Imported> {
-        let read = crate::vcard::read(bytes, now);
-        let mut done = Imported {
-            added: Vec::new(),
-            skipped: read.skipped,
-        };
-        for c in read.people {
-            match self.save(&c) {
+        let mut found = self.find_new()?;
+        found.read(bytes, now);
+        let mut done = self.add_new(&found.people)?;
+        done.already += found.already;
+        done.skipped += found.skipped;
+        Ok(done)
+    }
+
+    /// For reading files and seeing who in them isn't here yet. Nothing is saved.
+    pub fn find_new(&self) -> io::Result<Found> {
+        Ok(Found {
+            here: self.all_details()?,
+            people: Vec::new(),
+            already: 0,
+            skipped: 0,
+        })
+    }
+
+    fn all_details(&self) -> io::Result<HashSet<u64>> {
+        Ok(self.list()?.iter().map(Contact::details).collect())
+    }
+
+    /// Saves `people`, but nobody who came in since they were found.
+    pub fn add_new(&self, people: &[Contact]) -> io::Result<Imported> {
+        let mut here = self.all_details()?;
+        let mut done = Imported::default();
+        for c in people {
+            if !here.insert(c.details()) {
+                done.already += 1;
+                continue;
+            }
+            match self.save_unsynced(c) {
                 Ok(()) => done.added.push(c.id),
                 Err(ContactsError::TooBig) => done.skipped += 1,
-                Err(ContactsError::Io(e)) => return Err(e),
+                Err(ContactsError::Io(e)) => {
+                    done.stopped = Some(e.kind());
+                    break;
+                }
             }
+        }
+        if !done.added.is_empty()
+            && let Err(e) = sync_dir(&self.root)
+        {
+            done.stopped.get_or_insert(e.kind());
         }
         Ok(done)
     }
 
     /// Moves the person to `deleted/`; the bin clock starts now.
     pub fn delete(&self, id: Uuid) -> io::Result<()> {
+        self.bin(id)?;
+        self.sync_bin()
+    }
+
+    /// Deletes those of `ids` who are still here.
+    pub fn delete_all(&self, ids: &[Uuid]) -> io::Result<()> {
+        let done = ids.iter().try_for_each(|id| match self.bin(*id) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        });
+        done.and(self.sync_bin())
+    }
+
+    fn sync_bin(&self) -> io::Result<()> {
+        sync_dir(&self.root.join("deleted"))?;
+        sync_dir(&self.root)
+    }
+
+    fn bin(&self, id: Uuid) -> io::Result<()> {
         let to = self.bin_path(id);
         fs::rename(self.path(id), &to)?;
         // The bin age is the file's modification time, so touch it at deletion.
         fs::OpenOptions::new()
             .write(true)
             .open(&to)?
-            .set_modified(std::time::SystemTime::now())?;
-        sync_dir(&self.root)?;
-        sync_dir(&self.root.join("deleted"))
+            .set_modified(std::time::SystemTime::now())
     }
 
     pub fn restore(&self, id: Uuid) -> io::Result<()> {
@@ -621,7 +937,7 @@ impl ContactsStore {
     }
 
     /// Saves one person made of `ids` (see [`merged`]) and moves the originals to the bin.
-    /// [`ContactsStore::unmerge`] undoes it.
+    /// [`ContactsStore::unmerge`] undoes it. One that fails changes nothing.
     pub fn merge(&self, ids: &[Uuid], now: i64) -> Result<Contact, ContactsError> {
         let mut unique: Vec<Uuid> = Vec::new();
         for id in ids {
@@ -641,18 +957,39 @@ impl ContactsStore {
             .map(|id| self.get(*id))
             .collect::<io::Result<Vec<_>>>()?;
         let m = merged(&people, now);
-        self.save(&m)?;
+        let done = self.replace(&unique, &m, now);
+        if done.is_err() {
+            self.put_back(&unique, m.id);
+        }
+        done.map(|()| m)
+    }
+
+    fn replace(&self, originals: &[Uuid], m: &Contact, now: i64) -> Result<(), ContactsError> {
         let record = MergeRecord {
             merged: m.id,
-            originals: unique.clone(),
+            originals: originals.to_vec(),
             at: now,
         };
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         write_atomic(&self.merge_path(m.id), &bytes)?;
-        for id in unique {
-            self.delete(id)?;
+        self.save(m)?;
+        for id in originals {
+            self.bin(*id)?;
         }
-        Ok(m)
+        Ok(self.sync_bin()?)
+    }
+
+    /// After a merge that failed. The merged person goes only once every original is back.
+    fn put_back(&self, originals: &[Uuid], merged: Uuid) {
+        for id in originals {
+            if !self.path(*id).exists() {
+                let _ = fs::rename(self.bin_path(*id), self.path(*id));
+            }
+        }
+        if sync_dir(&self.root).is_ok() && originals.iter().all(|id| self.get(*id).is_ok()) {
+            let _ = fs::remove_file(self.path(merged));
+            let _ = fs::remove_file(self.merge_path(merged));
+        }
     }
 
     /// Puts back the people a merge was made of, and moves the merged person to the bin
@@ -720,9 +1057,54 @@ impl ContactsStore {
     }
 }
 
-/// What [`ContactsStore::import_vcf`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A person as they are kept on the disk.
+fn to_keep(c: &Contact) -> Result<Vec<u8>, ContactsError> {
+    let bytes = serde_json::to_vec(c).map_err(io::Error::other)?;
+    if bytes.len() > MAX_CONTACT_BYTES {
+        return Err(ContactsError::TooBig);
+    }
+    Ok(bytes)
+}
+
+/// Who [`ContactsStore::find_new`] found in the files read so far.
+#[derive(Debug)]
+pub struct Found {
+    /// Everyone who is here or was found, by their details.
+    here: HashSet<u64>,
+    /// Who isn't here yet, in the files' order.
+    pub people: Vec<Contact>,
+    /// Who is here already, or was in an earlier file too.
+    pub already: usize,
+    /// Cards that couldn't be read, or are too big to keep.
+    pub skipped: usize,
+}
+
+impl Found {
+    /// Reads one more `.vcf` file.
+    pub fn read(&mut self, bytes: &[u8], now: i64) {
+        let read = crate::vcard::read(bytes, now);
+        self.skipped += read.skipped;
+        for c in read.people {
+            if self.here.contains(&c.details()) {
+                self.already += 1;
+            } else if to_keep(&c).is_err() {
+                self.skipped += 1;
+            } else {
+                self.here.insert(c.details());
+                self.people.push(c);
+            }
+        }
+    }
+}
+
+/// What [`ContactsStore::import_vcf`] or [`ContactsStore::add_new`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Imported {
     pub added: Vec<Uuid>,
+    /// Who was here already.
+    pub already: usize,
+    /// Cards that couldn't be read, or were too big to keep.
     pub skipped: usize,
+    /// Why the rest wasn't saved, when the disk stopped it half-way.
+    pub stopped: Option<io::ErrorKind>,
 }

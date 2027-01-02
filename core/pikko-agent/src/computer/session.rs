@@ -15,7 +15,7 @@ use super::helper::{
     BarState, HELPER_STOPPED, HelperError, HelperEvent, INPUT_CUT_SHORT, InputHelper,
 };
 use super::pap::ocr::{LabelCheck, LabelWords, label_words};
-use super::pap::read::{fence_from, read_window};
+use super::pap::read::{MAX_READ_CHILDREN, fence_from, read_window};
 use super::pap::rights::app_name;
 use super::pap::undo::{CANT_UNDO_THIS, NoChanges, ScreenChanges, ScreenStep, ScreenToken};
 use super::pap::wire::{CANT_WAIT_HERE, MAX_PRESS_WAIT_MS, MAX_WAIT_MS, NO_LESSON_HERE};
@@ -28,7 +28,7 @@ use super::pap::{
 use super::redact::{card_png, crop_redacted, is_notification_owner, ocr_png, redact};
 use super::rules::{
     Judging, LIMITED_UNDO, NO_ACT_SITE_WORDS, NO_ACT_WORDS, NeverShow, PagePress, PapPlan,
-    RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, UNPROVEN_WORDS, Verdict, changes,
+    RIGHTS_WORDS, SEE_ONLY_WORDS, SETTINGS_WORDS, SiteRights, UNPROVEN_WORDS, Verdict, changes,
     from_request_counted, input_refused, judge, judge_pap_with, judge_text, namespace, node_risk,
     page_press, path_at, path_to, plan_pap, read_mark_words, shown_site, site_of,
 };
@@ -39,7 +39,7 @@ use crate::model::{ModelError, Usage};
 use crate::tier::Policy;
 use pap_tree::{
     CANT_WAIT, Mirror, Refs, Risk, Role, States, UndoKind, WaitOutcome, compact_outline_finding,
-    is_element_id, outline_diff,
+    is_element_id, outline_children, outline_diff,
 };
 
 /// Picks the next on-screen action. Returns the wire tool name and its arguments.
@@ -302,6 +302,19 @@ pub const CANT_SHOW_BUTTON: &str = "I can't show the button here.";
 /// Why a card has no picture: the node wasn't where the model's tree has
 /// it, just before or just after the picture was taken.
 pub const BUTTON_MOVED: &str = "The button moved while I looked, so I can't show it here.";
+
+/// `card`, saying that only this computer may say yes to it when
+/// `only_here` (a card made for it when there was none).
+fn computer_only_card(card: Option<ApprovalCard>, only_here: bool) -> Option<ApprovalCard> {
+    if !only_here {
+        return card;
+    }
+    let mut c = card.unwrap_or_default();
+    if !c.notes.iter().any(|n| n == APPROVE_ON_COMPUTER) {
+        c.notes.push(APPROVE_ON_COMPUTER.to_string());
+    }
+    Some(c)
+}
 
 /// The card's first line for a press on a web page (Task 44f): the site,
 /// as its browser gives it, so a page can't pass for another.
@@ -795,12 +808,18 @@ impl Session {
             if self.lap.open {
                 self.bench_step(deps);
             }
+            let gone = matches!(e, HelperError::Unreachable);
             let reason = match e {
                 HelperError::PermissionMissing { which } => which.how_to_turn_on(),
                 HelperError::Unreachable => HELPER_STOPPED.into(),
                 other => other.to_string(),
             };
             self.end(SessionState::GaveUp { reason });
+            if gone {
+                // Asking to hide the bar would start a new helper just for
+                // that; the shell's watchdog hides it.
+                return self.state.clone();
+            }
         }
         // A lesson that waits for the person to resume it: their time.
         if self.show_me
@@ -1683,27 +1702,7 @@ impl Session {
 
     /// Secure stand-ins for the windows a picture must black out (Task 24).
     fn blackout_elements(&self) -> Vec<Element> {
-        self.text
-            .blackout
-            .iter()
-            .map(|b| Element {
-                id: super::action::ElementId(String::new()),
-                role: "AXWindow".into(),
-                name: String::new(),
-                frame: Rect {
-                    x: f64::from(b.x),
-                    y: f64::from(b.y),
-                    width: f64::from(b.w),
-                    height: f64::from(b.h),
-                },
-                secure: true,
-                enabled: false,
-                app_bundle: String::new(),
-                window_title: String::new(),
-                default_button: false,
-                default_button_unknown: false,
-            })
-            .collect()
+        blackout_elements(&self.text.blackout)
     }
 
     /// The never-show list with the apps the person said no to this
@@ -1725,6 +1724,7 @@ impl Session {
             read: &self.text.read_sites,
             typed: &self.text.typed,
             hidden: &self.text.hidden,
+            sites: None,
         }
     }
 
@@ -1849,11 +1849,15 @@ impl Session {
         let asked = self.wait_for.take();
         let cond = asked.clone().unwrap_or_else(|| settled.clone());
         let mut out = self.wait(deps, &cond, most).await;
-        if asked.is_some() && matches!(&out, Err(HelperError::Failed(w)) if w == CANT_WAIT) {
-            self.log(format!(
-                "Didn't wait for \"{}\": {CANT_WAIT}",
-                capped(&cond)
-            ));
+        // The helper's refusal starts with `CANT_WAIT` and may say why after it.
+        let refusal = match &out {
+            Err(HelperError::Failed(w)) if asked.is_some() && w.starts_with(CANT_WAIT) => {
+                Some(capped(w))
+            }
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            self.log(format!("Didn't wait for \"{}\": {refusal}", capped(&cond)));
             out = self.wait(deps, &settled, most).await;
         }
         match out {
@@ -2123,7 +2127,7 @@ impl Session {
                     self.pause(SHOW_ME_PAUSED);
                 }
             }
-            Err(HelperError::Failed(w)) if w == CANT_WAIT || w == CANT_WAIT_HERE => {
+            Err(HelperError::Failed(w)) if w.starts_with(CANT_WAIT) || w == CANT_WAIT_HERE => {
                 self.log(format!(
                     "I can't tell when you've done this step: {}",
                     capped(cond)
@@ -2225,6 +2229,7 @@ impl Session {
             ComputerAction::Act { .. }
                 | ComputerAction::Verb { .. }
                 | ComputerAction::ReadText { .. }
+                | ComputerAction::ReadChildren { .. }
         ) {
             return self
                 .act_by_name(deps, action, approved, step_start, converted)
@@ -2359,13 +2364,18 @@ impl Session {
         // On a web page, typing asks, and after reading one a change
         // elsewhere asks (Task 44f).
         if let Some(v) = &self.pap {
+            let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            let judging = Judging {
+                sites: Some(&*rights as &dyn SiteRights),
+                ..self.judging()
+            };
             extra.push(judge_pap_with(
                 &action,
                 &v.mirror,
                 &v.refs,
                 &never_show,
                 &deps.policy,
-                &self.judging(),
+                &judging,
             ));
         }
         // A picture step can't tell where an action lands: after reading a
@@ -2553,32 +2563,44 @@ impl Session {
             self.log(format!("Skipped: {NO_TREE}"));
             return Ok(());
         };
-        let verdict = judge_pap_with(
-            &action,
-            &view.mirror,
-            &view.refs,
-            &never_show,
-            &deps.policy,
-            &self.judging(),
-        );
+        let verdict = {
+            let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
+            let judging = Judging {
+                sites: Some(&*rights as &dyn SiteRights),
+                ..self.judging()
+            };
+            judge_pap_with(
+                &action,
+                &view.mirror,
+                &view.refs,
+                &never_show,
+                &deps.policy,
+                &judging,
+            )
+        };
         // The tree judged: the helper acts only while the node is as it was.
         let pap_seq = view.mirror.seq();
         // Undo (Task 17a): the files a change may touch go into the task's
         // copy before any question, so one question says all of it.
         let plan = match &verdict {
             Verdict::Allow | Verdict::AskFirst { .. }
-                if !matches!(action, ComputerAction::ReadText { .. }) =>
+                if !matches!(
+                    action,
+                    ComputerAction::ReadText { .. } | ComputerAction::ReadChildren { .. }
+                ) =>
             {
                 plan_pap(&action, &view.mirror, &view.refs, &never_show).ok()
             }
             _ => None,
         };
         let mut undo = StepUndo::default();
-        // A web page's change has no files to copy (Task 44f).
+        // A web page's change has no files to copy (Task 44f), nor has
+        // opening an address in Plutos Browser (Task 45m).
         if let Some(p) = &plan
             && p.risk >= Risk::Change
             && !p.cant_undo
             && p.site.is_none()
+            && !super::rules::opens_a_page(p)
         {
             undo = self.step_undo(deps, p, pap_seq).await?;
         }
@@ -2647,6 +2669,10 @@ impl Session {
                     }
                     c
                 });
+                // A spend is said yes to on this computer only, in an app
+                // as on a page (D6): a phone's yes never pays for anything.
+                let spend = plan.as_ref().is_some_and(|p| p.risk >= Risk::Spend);
+                let card = computer_only_card(card, spend);
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));
@@ -2691,6 +2717,45 @@ impl Session {
                     format!("Read {n} {unit} of {name}")
                 }
                 Err(why) => format!("Skipped: {why}"),
+            };
+            self.log(text);
+            return Ok(());
+        }
+        if let ComputerAction::ReadChildren { node, from, len } = &action {
+            // Allowed (or said yes to): read from agentd's copy, shaped as
+            // the outline the model was shown.
+            let read = view.refs.resolve(node).and_then(|id| {
+                outline_children(
+                    &view.mirror,
+                    &deps.pap.shape(),
+                    &view.refs,
+                    id,
+                    *from as usize,
+                    (*len).min(MAX_READ_CHILDREN) as usize,
+                )
+                .map(|r| (id, r))
+            });
+            let text = match read {
+                Some((id, r)) => {
+                    let name = view
+                        .mirror
+                        .node(id)
+                        .map(|n| n.name.trim())
+                        .filter(|n| !n.is_empty())
+                        .map_or_else(|| node.clone(), |n| format!("\"{}\"", capped(n)));
+                    let path = path_to(&view.mirror, id);
+                    self.read_out = Some(fence_from(&r.text, site_of(&path)));
+                    let word = r.word;
+                    match r.read {
+                        0 => format!("Read none of the {} {word} in {name}", r.total),
+                        n => {
+                            let first = (*from as usize).min(r.total) + 1;
+                            let last = first + n - 1;
+                            format!("Read {word} {first} to {last} of {} in {name}", r.total)
+                        }
+                    }
+                }
+                None => format!("Skipped: {}", super::pap::read::NOT_THERE),
             };
             self.log(text);
             return Ok(());
@@ -2814,6 +2879,11 @@ impl Session {
                     && !approved.iter().any(|p| p.ends_with(CANT_CHECK_TOP)) =>
             {
                 let preview = format!("{}. {CANT_CHECK_TOP}", plan.preview);
+                // Asked again: a send or more on a page, and any spend, is
+                // still this computer's to say yes to.
+                let only_here =
+                    plan.risk >= Risk::Spend || (plan.site.is_some() && plan.risk >= Risk::Send);
+                self.card = computer_only_card(self.card.take(), only_here);
                 let id = self.next_id;
                 self.next_id += 1;
                 self.log(format!("Asked you first: {preview}"));
@@ -3292,19 +3362,39 @@ fn card_target(m: &Mirror, p: &PapPlan) -> Option<CardTarget> {
     })
 }
 
+/// Secure stand-ins for the windows (or parts) `rects` a picture must black
+/// out (Task 24): `redact` always hides them.
+pub(crate) fn blackout_elements(rects: &[pap_tree::RectI]) -> Vec<Element> {
+    rects
+        .iter()
+        .map(|b| Element {
+            id: super::action::ElementId(String::new()),
+            role: "AXWindow".into(),
+            name: String::new(),
+            frame: Rect {
+                x: f64::from(b.x),
+                y: f64::from(b.y),
+                width: f64::from(b.w),
+                height: f64::from(b.h),
+            },
+            secure: true,
+            enabled: false,
+            app_bundle: String::new(),
+            window_title: String::new(),
+            default_button: false,
+            default_button_unknown: false,
+        })
+        .collect()
+}
+
 /// True when this session's rights let `app` be seen (and its text read).
 /// A browser isn't, with a gate (Task 44a): without a read, nobody knows
 /// which site its page is.
 fn may_see(deps: &SessionDeps, app: &str) -> bool {
-    use pikko_ipc::pap_rights::Rights;
-    let rights = deps.rights.lock().unwrap_or_else(|e| e.into_inner());
-    match rights.decision(app) {
-        super::pap::Decision::Decided(r) => {
-            r.contains(Rights::SEE | Rights::SEE_TEXT)
-                && (rights.is_open() || !pap_tree::is_browser(app))
-        }
-        super::pap::Decision::Undecided => false,
-    }
+    deps.rights
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .may_show_unread(app)
 }
 
 /// A look's answer (one snapshot, kept nowhere) as a tree of its own.
@@ -3548,6 +3638,7 @@ fn describe(action: &ComputerAction, target: Option<&Element>) -> String {
         ComputerAction::Act { node, action, .. } => format!("Did {action} on {node}"),
         ComputerAction::Verb { verb, .. } => format!("Did {verb}"),
         ComputerAction::ReadText { node, .. } => format!("Read {node}"),
+        ComputerAction::ReadChildren { node, .. } => format!("Read on in {node}"),
         ComputerAction::TeachShow { marks } => {
             let n = marks.iter().map(Mark::drawn).sum::<usize>();
             format!("Showed {n} teaching marks")

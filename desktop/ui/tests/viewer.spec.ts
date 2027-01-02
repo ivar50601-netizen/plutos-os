@@ -4,7 +4,7 @@
 // (src/lib/mock-appbridge.ts replies); the real host is Rust.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { mountApp } from "./harness";
+import { appCalls, mountApp, setReply } from "./harness";
 
 const TEXT = [
   "Oven guide",
@@ -94,9 +94,43 @@ test("find and Show more sit in white bars, Show more the one blue button", asyn
   expect(await serious(page)).toEqual([]);
 });
 
+test("the find bar has a Close button that does what Esc does", async ({ page }) => {
+  await open(page);
+  const text = page.getByRole("region", { name: "File text" });
+  await text.focus();
+  await page.keyboard.press("Control+f");
+  await page.getByLabel("Find in this page").fill("oven");
+  await expect(page.getByRole("status").filter({ hasText: /^1 of / })).toBeVisible();
+  await page.getByRole("button", { name: "Close find" }).click();
+  await expect(page.getByRole("search")).toHaveCount(0);
+  await expect(text).toBeFocused();
+  // The search was cleared.
+  await page.keyboard.press("Control+f");
+  await expect(page.getByLabel("Find in this page")).toHaveValue("");
+});
+
 test("viewer golden", async ({ page }) => {
   await open(page);
   await page.mouse.move(0, 0);
   await expect(page).toHaveScreenshot("viewer.png");
   expect(await serious(page)).toEqual([]);
 });
+
+test("Edit opens this file in the text editor, or says why not", async ({ page }) => {
+  await open(page);
+  await setReply(page, "viewer_edit", null);
+  const edit = page.getByRole("button", { name: "Edit" });
+  await edit.click();
+  await expect.poll(async () => (await appCalls(page)).filter((c) => c.call === "viewer_edit")).toEqual([{ call: "viewer_edit" }]);
+  await setReply(page, "viewer_edit", { err: "The text editor didn't start, so this file can't be edited now." });
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toHaveText("The text editor didn't start, so this file can't be edited now.");
+});
+
+test("a file that isn't text has no Edit", async ({ page }) => {
+  await mountApp(page, "viewer", { replies: { viewer_info: { ...INFO, binary: true } } });
+  await expect(page.getByText("This file isn't text")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit" })).toHaveCount(0);
+});
+

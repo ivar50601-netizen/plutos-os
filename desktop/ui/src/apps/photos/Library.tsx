@@ -1,15 +1,19 @@
-// The library grid. It is virtualised: only the rows in view (and one
+// The library: a heading (the group shown; for all photos, the month of the
+// first ones in view, which changes on the way down) over the grid. It is virtualised: only the rows in view (and one
 // either side) are in the page, so 20,000 photos cost the same few dozen
 // elements. Photos arrive from the host 200 at a time as they are needed, and
 // each thumbnail is an <img> of a pikko:// address the host serves from its
 // cache. A file name is drawn as a text node, never as markup.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
-import { type Item, type ListReply, PAGE, words } from "./types";
+import { type Item, type ListReply, monthOf, PAGE, words } from "./types";
 
-const CELL = 148;
-const GAP = 6;
-const ROW = CELL + GAP;
+// A photo as drawn: 160 by 110, 10 apart.
+const WIDTH = 160;
+const HEIGHT = 110;
+const GAP = 10;
+const COL = WIDTH + GAP;
+const ROW = HEIGHT + GAP;
 const OVERSCAN = 1;
 
 export interface Pages {
@@ -24,6 +28,8 @@ export interface Pages {
 
 interface Props {
   group: string;
+  /** What is over the photos; null: the month of the first ones in view. */
+  heading: string | null;
   /** Changes when the scan has found more, so the loaded pages are fetched again. */
   generation: number;
   focusIndex: number;
@@ -34,8 +40,9 @@ interface Props {
   onError(text: string): void;
 }
 
-export function Library({ group, generation, focusIndex, onOpen, onFocusIndex, onTotal, pagesRef, onError }: Props) {
+export function Library({ group, heading, generation, focusIndex, onOpen, onFocusIndex, onTotal, pagesRef, onError }: Props) {
   const box = useRef<HTMLDivElement>(null);
+  const sizer = useRef<HTMLDivElement>(null);
   const items = useRef(new Map<number, Item>());
   const asked = useRef(new Set<number>());
   const inflight = useRef(new Map<number, Promise<void>>());
@@ -46,7 +53,7 @@ export function Library({ group, generation, focusIndex, onOpen, onFocusIndex, o
   current.current = group;
   const [view, setView] = useState({ top: 0, width: 600, height: 400 });
 
-  const cols = Math.max(1, Math.floor((view.width + GAP) / ROW));
+  const cols = Math.max(1, Math.floor((view.width + GAP) / COL));
   const rows = Math.ceil(total / cols);
 
 
@@ -110,7 +117,7 @@ export function Library({ group, generation, focusIndex, onOpen, onFocusIndex, o
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    const measure = () => setView((v) => ({ ...v, width: el.clientWidth, height: el.clientHeight }));
+    const measure = () => setView((v) => ({ ...v, width: sizer.current?.clientWidth ?? el.clientWidth, height: el.clientHeight }));
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -175,7 +182,7 @@ export function Library({ group, generation, focusIndex, onOpen, onFocusIndex, o
           key={i}
           data-i={i}
           class="ph-cell"
-          style={{ top: `${r * ROW}px`, left: `${c * ROW}px`, width: `${CELL}px`, height: `${CELL}px` }}
+          style={{ top: `${r * ROW}px`, left: `${c * COL}px`, width: `${WIDTH}px`, height: `${HEIGHT}px` }}
           tabIndex={i === focusIndex ? 0 : -1}
           aria-label={it ? it.name : "Photo"}
           onClick={() => {
@@ -184,25 +191,45 @@ export function Library({ group, generation, focusIndex, onOpen, onFocusIndex, o
           }}
           onKeyDown={onKeyDown}
         >
-          {it ? <img src={it.thumb} alt="" width={CELL} height={CELL} decoding="async" /> : null}
+          {it ? <img src={it.thumb} alt="" width={WIDTH} height={HEIGHT} decoding="async" /> : null}
         </button>,
       );
     }
   }
 
+  // The month at the top: of the first photo with a date, from the first row
+  // that is at least half in view.
+  let title = heading;
+  if (title === null) {
+    title = "All photos";
+    for (let i = Math.round(view.top / ROW) * cols; i < Math.min(total, (last + 1) * cols); i++) {
+      const taken = items.current.get(i)?.taken;
+      if (taken === undefined || taken === null) continue;
+      title = monthOf(taken);
+      break;
+    }
+  }
+
   return (
-    <div
-      class="ph-grid"
-      ref={box}
-      role="region"
-      aria-label="Photos"
-      onScroll={(e) => {
-        const top = (e.currentTarget as HTMLDivElement).scrollTop;
-        setView((v) => (Math.abs(v.top - top) >= ROW / 2 ? { ...v, top } : v));
-      }}
-    >
-      <div class="ph-sizer" style={{ height: `${Math.max(0, rows * ROW)}px` }}>
-        {cells}
+    <div class="ph-library">
+      {total > 0 ? (
+        <h2 class="ph-heading" dir="auto">
+          {title}
+        </h2>
+      ) : null}
+      <div
+        class="ph-grid"
+        ref={box}
+        role="region"
+        aria-label="Photos"
+        onScroll={(e) => {
+          const top = (e.currentTarget as HTMLDivElement).scrollTop;
+          setView((v) => (Math.abs(v.top - top) >= ROW / 2 ? { ...v, top } : v));
+        }}
+      >
+        <div class="ph-sizer" ref={sizer} style={{ height: `${Math.max(0, rows * ROW)}px` }}>
+          {cells}
+        </div>
       </div>
     </div>
   );

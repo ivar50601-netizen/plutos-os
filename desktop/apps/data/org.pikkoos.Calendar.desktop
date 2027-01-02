@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Comment=Your events, and a reminder before they start
+Exec=pikko-app calendar %U
+Icon=org.pikkoos.Calendar
+Terminal=false
+Categories=Office;Calendar;
+X-Pikko-Builtin=true
+Keywords=event;appointment;date;reminder;month;ics;
+MimeType=text/calendar;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Calendar
+DBusActivatable=false

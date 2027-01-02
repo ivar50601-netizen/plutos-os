@@ -1,10 +1,12 @@
-// Music (board: "Music: mixes and now playing"). Local files in the Music folder only: no
+// Music (board: PvMusic). The pages are in the middle at the top; looking through the Music
+// folder again is under "More". Local files in the Music folder only: no
 // streaming and no accounts. The engine lives in the host process, so playback carries on
 // while this window is hidden (the page is gone then and comes back asking where things are).
 // Mixes are made on this device. Nothing here is sent anywhere.
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
+import { MoreMenu } from "../../lib/MoreMenu";
 import { Library } from "./Library";
 import { Mixes } from "./Mixes";
 import { NowPlaying } from "./NowPlaying";
@@ -78,7 +80,6 @@ function Music({ app }: { app: AppApi }) {
   return (
     <div class="music">
       <div class="mu-bar">
-        <span class="mu-title">Music</span>
         <div class="mu-tabs" role="tablist" aria-label="Music" onKeyDown={onKeys}>
           {TABS.map((t) => (
             <button
@@ -97,6 +98,12 @@ function Music({ app }: { app: AppApi }) {
           ))}
         </div>
         <span class="mu-device">On this device only</span>
+        <MoreMenu
+          id="music-more"
+          label="More"
+          busy={player.scan.running}
+          items={[{ label: "Look through the Music folder again", onSelect: rescan }]}
+        />
       </div>
       {notice ? (
         <p class="mu-notice" role="alert">
@@ -108,15 +115,11 @@ function Music({ app }: { app: AppApi }) {
       ) : null}
       {player.scan.running ? (
         <p class="mu-scan" role="status">
-          {player.scan.seen > 0 ? `Looking through ${player.scan.seen.toLocaleString()} songs…` : "Looking for music…"}
+          {player.scan.seen > 0
+            ? `Looking through ${player.scan.seen === 1 ? "1 song" : `${player.scan.seen.toLocaleString()} songs`}…`
+            : "Looking for music…"}
         </p>
-      ) : (
-        <p class="mu-scan">
-          <button type="button" class="mu-key" onClick={rescan}>
-            Look through the Music folder again
-          </button>
-        </p>
-      )}
+      ) : null}
       <div class="mu-panel" id="mu-panel" role="tabpanel" aria-labelledby={`mu-tab-${tab}`}>
         {tab === "mixes" ? <Mixes generation={generation} onPlayer={onPlayer} onError={fail} /> : null}
         {tab === "library" ? (

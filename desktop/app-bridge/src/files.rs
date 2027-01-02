@@ -73,6 +73,9 @@ pub struct Entry {
     pub hidden: bool,
     /// A link whose target is outside home and drives.
     pub link_outside: bool,
+    /// How many things a folder holds (hidden ones not counted); none for a
+    /// file, and when it wasn't counted.
+    pub items: Option<u32>,
 }
 
 /// One page of a folder (500 entries), or the matches of a search.
@@ -83,6 +86,25 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// The `offset` to ask for the next page with, when there is one.
     pub next_offset: Option<u32>,
+    /// A search or smart folder that stopped before it looked everywhere:
+    /// which limit it reached. Then something not on the list may still be
+    /// there. Always none for a folder's page.
+    pub stopped: Option<SearchStop>,
+}
+
+/// Why a search or smart folder stopped early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub enum SearchStop {
+    /// It took as long as a search may.
+    Time,
+    /// It looked at as many items as a search may.
+    Items,
+    /// There were folders deeper than a search goes.
+    Depth,
+    /// It found more than a list shows.
+    Results,
 }
 
 /// The reply to `FilesOpen`.
@@ -117,6 +139,26 @@ pub struct FilesDone {
     /// How many could not be done (their reasons are in `message`).
     pub failed: u32,
     pub undoable: bool,
+}
+
+/// The reply to `FilesTrash`: a [`FilesDone`], and the items that stayed
+/// where they are because their drive has no Bin. The page may offer to
+/// delete exactly those for good (`FilesDeleteForever`), after asking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../ui/src/gen/apps/")]
+pub struct TrashDone {
+    /// What went to the Bin, and why others couldn't; not a word about those
+    /// in `no_bin`, which the page asks about itself.
+    pub message: String,
+    /// How many items went to the Bin.
+    pub count: u32,
+    /// How many did not (those in `no_bin` among them).
+    pub failed: u32,
+    pub undoable: bool,
+    /// The tokens, as they were sent, of the items whose drive has no Bin.
+    pub no_bin: Vec<String>,
+    /// How many drives those are on ("This drive has no Bin" is for one).
+    pub no_bin_drives: u32,
 }
 
 /// One item in the Bin.

@@ -11,6 +11,10 @@
 //!   for `ApprovalSettled`. The page only ever sees text and ids.
 //! - Store listings (names, summaries, publishers) are data: they are cleaned
 //!   and shown as text, and never trigger anything.
+//! - Updating asks the same way (`apps.update`). Opening an app is asked of the
+//!   shell (`Shell1.LaunchApp`), which starts it as the dock does, so an app is
+//!   never part of the store's own unit.
+//! - "Saved for later" is a file on this computer ([`saved`]).
 //! - Pinned websites only write or delete a launcher file carrying
 //!   `X-Pikko-WebApp`, so they need no approval and never touch other files.
 //!   Taking a ready-made web app out of the launcher, or putting it back, is
@@ -23,8 +27,11 @@
 
 pub mod helper;
 pub mod icons;
+pub mod open;
+pub mod saved;
+mod shelf;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,6 +44,7 @@ use pikko_appsrc::{AppEntry, AppRef, Level, Source, merge};
 use pikko_genapp::Store as MadeStore;
 use pikko_ipc::{Request, Settled};
 use pikko_shell_core::agent::AgentClient;
+use pikko_shell_core::shellctl;
 use pikko_webapps::WebAppError;
 use pikko_webapps::ready::{self, READY};
 use serde_json::{Value, json};
@@ -44,6 +52,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::helper::{Helper, LIST_TIMEOUT, Output, PLAN_TIMEOUT, REFRESH_TIMEOUT, SEARCH_TIMEOUT};
 use crate::icons::{GENERIC_SVG, GENERIC_URL, Icons};
+use crate::open::AppDirs;
+use crate::saved::Saved;
 
 /// The most rows a search returns.
 pub const MAX_ROWS: usize = 30;
@@ -59,6 +69,9 @@ pub const SNAP_DOWN_LINE: &str = "The Snap Store can't be reached right now.";
 pub const WAITING: &str = "Waiting for your OK in the dock";
 pub const NOT_ALLOWED: &str = "This app can't do that.";
 const NO_APP: &str = "I can't find that app.";
+const CANT_OPEN: &str = "That app didn't open. Try again.";
+/// How many apps the module remembers having shown, for Save.
+const SEEN_MAX: usize = 1000;
 
 /// Where the module keeps and finds things.
 pub struct StorePaths {
@@ -69,12 +82,19 @@ pub struct StorePaths {
     /// The browser a pinned website opens in; `None` looks for Firefox when a
     /// website is added.
     pub browser: Option<PathBuf>,
+    /// Where installed apps' launchers are.
+    pub apps: AppDirs,
+    /// The "Saved for later" file.
+    pub saved: PathBuf,
 }
 
 pub struct StoreModule {
     helper: Helper,
     paths: StorePaths,
     icons: Mutex<Icons>,
+    /// The listings shown so far: what Save keeps, so the page only names an app.
+    seen: Mutex<HashMap<AppRef, AppEntry>>,
+    saved: Mutex<Saved>,
     /// Set while one approval is waiting on the dock.
     waiting: Mutex<bool>,
     /// Events for the open page, as JSON text (`{"event": …, "data": …}`).
@@ -96,6 +116,7 @@ impl Drop for Waiting {
 #[derive(Clone)]
 enum Action {
     Install(AppRef),
+    Update(AppRef),
     Remove(AppRef),
     RemoveMade(String),
 }
@@ -104,6 +125,7 @@ impl Action {
     fn tool(&self) -> &'static str {
         match self {
             Action::Install(_) => "apps.install",
+            Action::Update(_) => "apps.update",
             Action::Remove(_) => "apps.uninstall",
             Action::RemoveMade(_) => "apps.remove_made",
         }
@@ -112,6 +134,7 @@ impl Action {
     fn word(&self) -> &'static str {
         match self {
             Action::Install(_) => "install",
+            Action::Update(_) => "update",
             Action::Remove(_) => "remove",
             Action::RemoveMade(_) => "remove_made",
         }
@@ -119,14 +142,16 @@ impl Action {
 
     fn id(&self) -> &str {
         match self {
-            Action::Install(a) | Action::Remove(a) => &a.id,
+            Action::Install(a) | Action::Update(a) | Action::Remove(a) => &a.id,
             Action::RemoveMade(id) => id,
         }
     }
 
     fn source(&self) -> Value {
         match self {
-            Action::Install(a) | Action::Remove(a) => json!(source_word(a.source)),
+            Action::Install(a) | Action::Update(a) | Action::Remove(a) => {
+                json!(source_word(a.source))
+            }
             Action::RemoveMade(_) => Value::Null,
         }
     }
@@ -134,6 +159,7 @@ impl Action {
     fn done_words(&self) -> &'static str {
         match self {
             Action::Install(_) => "Installed.",
+            Action::Update(_) => "Updated.",
             _ => "Removed.",
         }
     }
@@ -141,6 +167,7 @@ impl Action {
     fn declined_words(&self) -> &'static str {
         match self {
             Action::Install(_) => "Not installed.",
+            Action::Update(_) => "Not updated.",
             _ => "Not removed.",
         }
     }
@@ -200,10 +227,13 @@ impl StoreModule {
         paths: StorePaths,
         events: UnboundedSender<String>,
     ) -> Arc<StoreModule> {
+        let saved = Mutex::new(Saved::read(&paths.saved));
         Arc::new(StoreModule {
             helper,
             paths,
             icons: Mutex::new(Icons::default()),
+            seen: Mutex::default(),
+            saved,
             waiting: Mutex::new(false),
             events,
         })
@@ -231,9 +261,39 @@ impl StoreModule {
                 let app = parse(source, &id)?;
                 self.detail(&app).await
             }
+            AppCall::StoreToday => self.today().await,
+            AppCall::StoreCategory { category } => self.category(&category).await,
+            AppCall::StorePage { source, id } => {
+                let app = parse(source, &id)?;
+                self.page(&app).await
+            }
+            AppCall::StorePictures { source, id } => {
+                let app = parse(source, &id)?;
+                self.pictures(&app).await
+            }
             AppCall::StoreInstall { source, id } => {
                 let app = parse(source, &id)?;
                 self.approve(agent, Action::Install(app)).await
+            }
+            AppCall::StoreUpdate { source, id } => {
+                let app = parse(source, &id)?;
+                self.approve(agent, Action::Update(app)).await
+            }
+            AppCall::StoreUpdates => self.updates().await,
+            AppCall::StorePicked => self.picked().await,
+            AppCall::StoreCharts { kind } => self.charts(&kind).await,
+            AppCall::StoreRating { source, id } => {
+                let app = parse(source, &id)?;
+                self.rating(&app).await
+            }
+            AppCall::StoreEvents => self.events().await,
+            AppCall::StoreOpen { source, id } => {
+                let app = parse(source, &id)?;
+                self.open(&app).await
+            }
+            AppCall::StoreSave { source, id, on } => {
+                let app = parse(source, &id)?;
+                self.save(app, on).await
             }
             AppCall::StoreRemove { source, id } => {
                 let app = parse(source, &id)?;
@@ -259,7 +319,14 @@ impl StoreModule {
         }
     }
 
+    /// A listing as the page gets it. It is remembered for Save.
     fn entry_json(&self, e: &AppEntry) -> Value {
+        if let Ok(mut seen) = self.seen.lock() {
+            if seen.len() >= SEEN_MAX {
+                seen.clear();
+            }
+            seen.insert(e.app.clone(), e.clone());
+        }
         json!({
             "source": source_word(e.app.source),
             "source_label": e.app.source.label(),
@@ -486,14 +553,9 @@ impl StoreModule {
                     if AppRef::parse(app.source, &app.id).is_err() {
                         continue;
                     }
-                    let name = v.get("name").and_then(Value::as_str).unwrap_or(&app.id);
-                    apps.push(json!({
-                        "source": source_word(app.source),
-                        "source_label": app.source.label(),
-                        "id": app.id,
-                        "name": clean(name, 100),
-                        "icon": GENERIC_URL,
-                    }));
+                    let mut row = self.row(&app, v);
+                    row["can_open"] = json!(self.paths.apps.desktop_id(&app).is_some());
+                    apps.push(row);
                 }
                 failed.extend(out.source_errors.into_iter().map(|(s, _)| s));
                 if out.error.is_some() {
@@ -504,9 +566,80 @@ impl StoreModule {
         }
         apps.truncate(500);
         json!({
-            "apps": apps, "failed": failed,
+            "apps": apps, "failed": failed, "saved": self.saved_list(),
             "web_apps": self.web_list(), "ready_apps": self.ready_list(),
         })
+    }
+
+    /// What every row about an installed app has, from the helper's words.
+    fn row(&self, app: &AppRef, v: &Value) -> Value {
+        let name = v.get("name").and_then(Value::as_str).unwrap_or(&app.id);
+        let icon = v.get("icon").and_then(Value::as_str).map(PathBuf::from);
+        json!({
+            "source": source_word(app.source),
+            "source_label": app.source.label(),
+            "id": app.id,
+            "name": clean(name, 100),
+            "icon": self.icon_url(icon.as_deref()),
+        })
+    }
+
+    /// Asks the shell to start an installed app, by the launcher found for it
+    /// here; the shell checks it is one it shows.
+    async fn open(&self, app: &AppRef) -> Result<Value, String> {
+        let id = self
+            .paths
+            .apps
+            .desktop_id(app)
+            .ok_or("That app has nothing to open.")?;
+        let conn = zbus::Connection::session()
+            .await
+            .map_err(|_| CANT_OPEN.to_owned())?;
+        conn.call_method(
+            Some(shellctl::BUS_NAME),
+            shellctl::PATH,
+            Some(shellctl::INTERFACE),
+            shellctl::LAUNCH_APP,
+            &(id,),
+        )
+        .await
+        .map_err(|_| CANT_OPEN.to_owned())?;
+        Ok(json!({ "opened": true }))
+    }
+
+    fn saved_list(&self) -> Vec<Value> {
+        let list = self
+            .saved
+            .lock()
+            .map(|s| s.list().to_vec())
+            .unwrap_or_default();
+        list.iter().map(|e| self.entry_json(e)).collect()
+    }
+
+    /// Keeps an app for later, or takes it out. The words kept are the ones
+    /// the store showed, never ones the page sent.
+    async fn save(&self, app: AppRef, on: bool) -> Result<Value, String> {
+        let entry = if on {
+            let seen = self.seen.lock().ok().and_then(|s| s.get(&app).cloned());
+            match seen {
+                Some(e) => Some(e),
+                None => {
+                    self.page(&app).await?;
+                    self.seen.lock().ok().and_then(|s| s.get(&app).cloned())
+                }
+            }
+        } else {
+            None
+        };
+        {
+            let mut saved = self.saved.lock().map_err(|_| saved::CANT.to_owned())?;
+            match entry {
+                Some(e) => saved.add(e)?,
+                None if on => return Err(NO_APP.into()),
+                None => saved.remove(&app)?,
+            }
+        }
+        Ok(json!({ "saved": self.saved_list() }))
     }
 
     /// The websites tab's two lists.
@@ -623,7 +756,7 @@ impl StoreModule {
         action: Action,
     ) -> Result<Value, String> {
         let args = match &action {
-            Action::Install(a) | Action::Remove(a) => app_ref_args(a),
+            Action::Install(a) | Action::Update(a) | Action::Remove(a) => app_ref_args(a),
             Action::RemoveMade(id) => remove_made_args(id)?,
         };
         let guard = self.take_waiting()?;
@@ -649,8 +782,10 @@ impl StoreModule {
                 let me = self.clone();
                 let agent = agent.clone();
                 tokio::spawn(async move {
-                    let _guard = guard;
                     let data = me.settle(&agent, &mut events, na.id, &action).await;
+                    // Free first: the page may ask the next question (Update
+                    // all) as soon as it hears how this one ended.
+                    drop(guard);
                     me.push("settled", data);
                 });
                 Ok(json!({ "state": "waiting", "message": WAITING }))
@@ -678,6 +813,9 @@ impl StoreModule {
                     match action {
                         Action::Install(_) => {
                             "That wasn't answered in time, so nothing was installed.".to_owned()
+                        }
+                        Action::Update(_) => {
+                            "That wasn't answered in time, so nothing was updated.".to_owned()
                         }
                         _ => "That wasn't answered in time, so nothing was removed.".to_owned(),
                     },

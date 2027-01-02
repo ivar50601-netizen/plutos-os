@@ -719,7 +719,9 @@ impl Jobs {
     pub fn taken_back(&self, step: &UndoStep) {
         let mut made = self.made.borrow_mut();
         match step {
-            UndoStep::TrashCopies { paths } => made.retain(|m| !paths.contains(&m.at)),
+            UndoStep::TrashCopies { copies } => {
+                made.retain(|m| copies.iter().all(|c| c.path != m.at))
+            }
             UndoStep::TrashMade { path, .. } => made.retain(|m| m.at != *path),
             _ => {}
         }
@@ -1201,4 +1203,4 @@ impl Parts {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

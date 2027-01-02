@@ -4,7 +4,7 @@
 // takes it away when the screen goes.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { call } from "../../../lib/bridge";
-import { arrowTarget, type StepProps } from "./types";
+import { arrowTarget, inRtl, type StepProps } from "./types";
 
 export const KEY_TITLE = "Add a cloud key (optional)";
 const CAPS = [2, 5, 10] as const;
@@ -88,7 +88,7 @@ export function Key({ view, run }: StepProps) {
             tabIndex={usd === cap ? 0 : -1}
             onClick={() => setCap(i, false)}
             onKeyDown={(e) => {
-              const next = arrowTarget(e.key, i, CAPS.length);
+              const next = arrowTarget(e.key, i, CAPS.length, inRtl(e.currentTarget));
               if (next !== null) {
                 e.preventDefault();
                 setCap(next, true);

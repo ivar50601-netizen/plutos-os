@@ -157,12 +157,13 @@ pub fn parse(json: &str) -> Result<Vec<MenuGroup>, MenuError> {
 }
 
 /// The app ids that may publish a menu: the built-in apps that have one.
-pub const APP_IDS: [&str; 6] = [
+pub const APP_IDS: [&str; 7] = [
     "org.pikkoos.Calculator",
     "org.pikkoos.Clock",
     "org.pikkoos.Notes",
     "org.pikkoos.Files",
     "org.pikkoos.Viewer",
+    "org.pikkoos.Editor",
     "org.pikkoos.Terminal",
 ];
 
@@ -174,6 +175,7 @@ pub fn builtin(app_id: &str) -> Option<Vec<MenuGroup>> {
         "org.pikkoos.Notes" => include_str!("../../apps/data/menus/notes.json"),
         "org.pikkoos.Files" => include_str!("../../apps/data/menus/files.json"),
         "org.pikkoos.Viewer" => include_str!("../../apps/data/menus/viewer.json"),
+        "org.pikkoos.Editor" => include_str!("../../apps/data/menus/editor.json"),
         "org.pikkoos.Terminal" => include_str!("../../apps/data/menus/terminal.json"),
         _ => return None,
     };

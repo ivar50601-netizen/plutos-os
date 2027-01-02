@@ -1,3 +1,16 @@
+# actionlint's settings (https://github.com/rhysd/actionlint), for running it
+# from the repository root: actionlint
 self-hosted-runner:
+  # The labels of the project's own runners that the workflows' runs-on lines
+  # ask for (grep -h runs-on .github/workflows/*.yml), next to self-hosted.
   labels:
+    # The Hetzner computer's runners: ci.yml's unit jobs, for this
+    # repository's own branches and pull requests.
+    - hetzner
+    # The runners for pushes to release/* and integration-* branches (ci.yml).
+    - integration
+    # The first free slot on the project's computers (remote-test.yml).
+    - remote
+    # An old name that remote-test.yml's runner input still accepts; the
+    # workflow sends it to the remote runners.
     - pikko-box

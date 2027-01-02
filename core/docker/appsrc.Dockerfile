@@ -12,7 +12,7 @@ RUN apt-get update \
       flatpak libflatpak-dev ostree appstream appstream-compose \
       python3 time libglib2.0-bin dbus \
  && rm -rf /var/lib/apt/lists/*
-RUN curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs -o /tmp/rustup.sh && sh /tmp/rustup.sh -y --profile minimal --default-toolchain stable
+RUN curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-all-errors --connect-timeout 30 https://sh.rustup.rs -o /tmp/rustup.sh && sh /tmp/rustup.sh -y --profile minimal --default-toolchain 1.93.1
 
 WORKDIR /src
 COPY core/Cargo.toml core/Cargo.lock core/

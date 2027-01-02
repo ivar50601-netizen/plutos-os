@@ -20,8 +20,20 @@ ExecStart=/usr/bin/pikko-snapup boot-report
 # Shutdown (and only an orderly one reaches here): write the marker.
 ExecStop=/usr/bin/pikko-snapup mark-clean-shutdown
 # A prepared update the root has outgrown (packages or /etc changed since the snapshot) is dropped
-# now, so the next start cannot boot it and lose those changes. A failure here never blocks a shutdown.
+# now, so the next start cannot boot it and lose those changes. What was saved since in /var/lib,
+# /var/mail, /var/spool, /var/www, /opt, /usr/local, /root or /srv is carried into it instead,
+# or, when the update changed the same place, the update is dropped. Only then, as its last
+# step, does it make the update the next start: a power cut, a crash or this step being cut
+# off leaves the system that was in use as the next start, and the update waits for the next
+# orderly shutdown (plutos-os#743). After 3 days of waiting, the person is told once a day to
+# restart (pikko-boot-note.timer).
+# A failure here never blocks a shutdown.
 ExecStop=-/usr/bin/pikko-snapup drop-stale
+# Measured on btrfs: nothing saved 0.05 s; 100,000 files present and nothing saved 3 s;
+# 50,000 new files in a new folder 10 s; one 2 GB file 6 s. Copies go in batches, so 50,000 new
+# files in an existing folder no longer take one program each (146 s before). 3 minutes leaves
+# room for slower disks. Cut off, the step is safe (see above): the update waits.
+TimeoutStopSec=3min
 
 [Install]
 WantedBy=sysinit.target

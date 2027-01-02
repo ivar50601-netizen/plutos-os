@@ -18,6 +18,8 @@ const OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
 pub const REFRESH_TIMEOUT: Duration = Duration::from_secs(180);
 pub const SEARCH_TIMEOUT: Duration = Duration::from_secs(45);
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
+/// Longer than the helper's own limit on asking the web (25 s and one request).
+pub const SHELF_TIMEOUT: Duration = Duration::from_secs(45);
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(45);
 
 const GENERIC: &str = "Something went wrong with the app list. Please try again.";

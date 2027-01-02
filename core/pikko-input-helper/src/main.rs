@@ -118,12 +118,14 @@ mod linux {
     const USAGE: &str = "I'm started by the Plutos service (agentd), not by hand. \
 To check the desktop session, run: pikko-input-helper --selftest";
 
+    #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
     enum Mode {
         Serve(i32),
         Selftest,
         Help,
     }
 
+    #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
     struct Args {
         mode: Mode,
         /// Where the frames of app trees go (`--pap-fd`).
@@ -132,7 +134,13 @@ To check the desktop session, run: pikko-input-helper --selftest";
         fake_guard: Option<std::path::PathBuf>,
     }
 
-    fn parse(args: &[String]) -> Option<Args> {
+    fn parse_fd(flag: &str, value: Option<&str>) -> Result<i32, String> {
+        let raw = value.ok_or_else(|| format!("{flag} needs a file descriptor number."))?;
+        raw.parse::<i32>()
+            .map_err(|_| format!("{flag} must be a number, not '{raw}'."))
+    }
+
+    fn parse(args: &[String]) -> Result<Args, String> {
         let mut mode = None;
         let mut pap_fd = None;
         #[cfg(feature = "test-hooks")]
@@ -140,17 +148,63 @@ To check the desktop session, run: pikko-input-helper --selftest";
         let mut it = args.iter().map(String::as_str);
         while let Some(a) = it.next() {
             match a {
-                "--fd" if mode.is_none() => mode = Some(Mode::Serve(it.next()?.parse().ok()?)),
-                "--pap-fd" if pap_fd.is_none() => pap_fd = Some(it.next()?.parse().ok()?),
-                "--selftest" if mode.is_none() => mode = Some(Mode::Selftest),
-                "--help" | "-h" if mode.is_none() => mode = Some(Mode::Help),
+                "--fd" => {
+                    if matches!(mode, Some(Mode::Serve(_))) {
+                        return Err("--fd was given more than once.".into());
+                    }
+                    if mode.is_some() {
+                        return Err("--fd can't be combined with another mode.".into());
+                    }
+                    mode = Some(Mode::Serve(parse_fd("--fd", it.next())?));
+                }
+                "--pap-fd" => {
+                    if pap_fd.is_some() {
+                        return Err("--pap-fd was given more than once.".into());
+                    }
+                    pap_fd = Some(parse_fd("--pap-fd", it.next())?);
+                }
+                "--selftest" => {
+                    if matches!(mode, Some(Mode::Selftest)) {
+                        return Err("--selftest was given more than once.".into());
+                    }
+                    if mode.is_some() {
+                        return Err("--selftest can't be combined with another mode.".into());
+                    }
+                    mode = Some(Mode::Selftest);
+                }
+                "--help" | "-h" => {
+                    if matches!(mode, Some(Mode::Help)) {
+                        return Err(format!("{a} was given more than once."));
+                    }
+                    if mode.is_some() {
+                        return Err(format!("{a} can't be combined with another mode."));
+                    }
+                    mode = Some(Mode::Help);
+                }
                 #[cfg(feature = "test-hooks")]
-                "--fake-guard" if fake_guard.is_none() => fake_guard = Some(it.next()?.into()),
-                _ => return None,
+                "--fake-guard" => {
+                    if fake_guard.is_some() {
+                        return Err("--fake-guard was given more than once.".into());
+                    }
+                    let path = it
+                        .next()
+                        .ok_or_else(|| "--fake-guard needs a path.".to_string())?;
+                    fake_guard = Some(path.into());
+                }
+                _ => return Err(format!("Unknown argument: {a}.")),
             }
         }
-        Some(Args {
-            mode: mode?,
+        let mode = mode.ok_or_else(|| "Missing --fd <n>.".to_string())?;
+        // Taking the line's own fd twice would close it twice.
+        if let (Mode::Serve(fd), Some(pap)) = (&mode, pap_fd)
+            && pap == *fd
+        {
+            return Err(format!(
+                "--pap-fd ({pap}) must be different from --fd ({fd})."
+            ));
+        }
+        Ok(Args {
+            mode,
             pap_fd,
             #[cfg(feature = "test-hooks")]
             fake_guard,
@@ -179,9 +233,13 @@ To check the desktop session, run: pikko-input-helper --selftest";
 
     pub fn main() -> ExitCode {
         let argv: Vec<String> = std::env::args().skip(1).collect();
-        let Some(args) = parse(&argv) else {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+        let args = match parse(&argv) {
+            Ok(args) => args,
+            Err(reason) => {
+                eprintln!("{reason}");
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
         };
         match args.mode {
             Mode::Help => {
@@ -200,15 +258,16 @@ To check the desktop session, run: pikko-input-helper --selftest";
                     }
                 };
                 let Some(stream) = crate::server::take_socket(fd) else {
+                    eprintln!("--fd {fd} is not an open socket.");
                     eprintln!("{USAGE}");
                     return ExitCode::from(2);
                 };
                 let pap = match args.pap_fd {
                     None => None,
-                    // Taking the line's own fd twice would close it twice.
-                    Some(n) => match (n != fd).then(|| crate::server::take_socket(n)).flatten() {
+                    Some(n) => match crate::server::take_socket(n) {
                         Some(s) => Some(s),
                         None => {
+                            eprintln!("--pap-fd {n} is not an open socket.");
                             eprintln!("{USAGE}");
                             return ExitCode::from(2);
                         }
@@ -265,5 +324,102 @@ To check the desktop session, run: pikko-input-helper --selftest";
             crate::server::run(stream, pap, &helper).await;
         });
         ExitCode::SUCCESS
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn argv(items: &[&str]) -> Vec<String> {
+            items.iter().map(|s| (*s).to_string()).collect()
+        }
+
+        #[test]
+        fn parses_fd_only() {
+            let args = parse(&argv(&["--fd", "3"])).unwrap();
+            assert_eq!(args.mode, Mode::Serve(3));
+            assert_eq!(args.pap_fd, None);
+        }
+
+        #[test]
+        fn parses_fd_and_pap_fd() {
+            let args = parse(&argv(&["--fd", "3", "--pap-fd", "4"])).unwrap();
+            assert_eq!(args.mode, Mode::Serve(3));
+            assert_eq!(args.pap_fd, Some(4));
+        }
+
+        #[test]
+        fn parses_help() {
+            assert_eq!(parse(&argv(&["--help"])).unwrap().mode, Mode::Help);
+            assert_eq!(parse(&argv(&["-h"])).unwrap().mode, Mode::Help);
+        }
+
+        #[test]
+        fn rejects_missing_value() {
+            let err = parse(&argv(&["--fd"])).unwrap_err();
+            assert!(err.contains("--fd"), "unexpected error: {err}");
+            let err = parse(&argv(&["--fd", "3", "--pap-fd"])).unwrap_err();
+            assert!(err.contains("--pap-fd"), "unexpected error: {err}");
+        }
+
+        #[test]
+        fn rejects_non_number_fd() {
+            let err = parse(&argv(&["--fd", "abc"])).unwrap_err();
+            assert!(
+                err.contains("--fd") && err.contains("abc"),
+                "unexpected error: {err}"
+            );
+            let err = parse(&argv(&["--fd", "3", "--pap-fd", "xyz"])).unwrap_err();
+            assert!(
+                err.contains("--pap-fd") && err.contains("xyz"),
+                "unexpected error: {err}"
+            );
+        }
+
+        #[test]
+        fn rejects_repeated_flags() {
+            let err = parse(&argv(&["--fd", "3", "--fd", "4"])).unwrap_err();
+            assert!(err.contains("--fd"), "unexpected error: {err}");
+            let err = parse(&argv(&["--fd", "3", "--pap-fd", "4", "--pap-fd", "5"])).unwrap_err();
+            assert!(err.contains("--pap-fd"), "unexpected error: {err}");
+        }
+
+        #[test]
+        fn rejects_pap_fd_alone() {
+            let err = parse(&argv(&["--pap-fd", "4"])).unwrap_err();
+            assert!(err.contains("--fd"), "unexpected error: {err}");
+        }
+
+        #[test]
+        fn rejects_unknown_flag() {
+            let err = parse(&argv(&["--nope"])).unwrap_err();
+            assert!(err.contains("--nope"), "unexpected error: {err}");
+        }
+
+        #[test]
+        fn rejects_equal_fd_and_pap_fd() {
+            let err = parse(&argv(&["--fd", "3", "--pap-fd", "3"])).unwrap_err();
+            assert!(
+                err.contains("--pap-fd") && err.contains("--fd"),
+                "unexpected error: {err}"
+            );
+        }
+
+        #[cfg(feature = "test-hooks")]
+        #[test]
+        fn parses_fake_guard_with_test_hooks() {
+            let args = parse(&argv(&["--fd", "3", "--fake-guard", "/tmp/guard"])).unwrap();
+            assert_eq!(
+                args.fake_guard,
+                Some(std::path::PathBuf::from("/tmp/guard"))
+            );
+        }
+
+        #[cfg(not(feature = "test-hooks"))]
+        #[test]
+        fn rejects_fake_guard_without_test_hooks() {
+            let err = parse(&argv(&["--fd", "3", "--fake-guard", "/tmp/guard"])).unwrap_err();
+            assert!(err.contains("--fake-guard"), "unexpected error: {err}");
+        }
     }
 }

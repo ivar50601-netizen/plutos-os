@@ -4,10 +4,11 @@
 # The image is built once and rebuilt only when rig.Dockerfile changes. The
 # repository is mounted at /src; Linux build output lives in named volumes so
 # it never mixes with a macOS target/ directory.
+# desktop/docker/rig-prune.sh removes the build volumes of deleted worktrees.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$HERE/../.." && pwd)"
+REPO="$(cd "$HERE/../.." && pwd -P)"
 # RIG_IMAGE and RIG_VOLUME_PREFIX let parallel work use its own image and
 # build volumes (e.g. RIG_IMAGE=pikko-rig-sp3 RIG_VOLUME_PREFIX=pikko-rig-sp3);
 # the volumes are also keyed by this checkout's path (below).
@@ -30,9 +31,9 @@ hash_of() { sha256 "$1" | cut -d' ' -f1; }
 # from this one) never shares, or reuses, this one's build output. The
 # cargo registry (downloaded crates, keyed by version and checksum) is
 # shared by every checkout with the same prefix.
-# A removed worktree leaves its two target volumes behind; to prune them:
+# A removed worktree leaves its three target volumes behind; to prune them:
 #   h="$(printf '%s' /path/of/that/worktree | shasum -a 256 | cut -c1-10)"
-#   docker volume rm "<prefix>-$h-desktop-target" "<prefix>-$h-core-target"
+#   docker volume rm "<prefix>-$h-desktop-target" "<prefix>-$h-core-target" "<prefix>-$h-os-target"
 # (`docker volume ls --filter name=<prefix>-` lists them all.)
 ROOT_HASH="$(printf '%s' "$REPO" | sha256 | cut -c1-10)"
 TARGETS="$VOLP-$ROOT_HASH"
@@ -40,13 +41,15 @@ TARGETS="$VOLP-$ROOT_HASH"
 # under it on the host instead of named volumes, so actions/cache can keep
 # them between runs.
 if [ -n "${RIG_CACHE_DIR:-}" ]; then
-  mkdir -p "$RIG_CACHE_DIR/desktop-target" "$RIG_CACHE_DIR/core-target" "$RIG_CACHE_DIR/cargo-registry"
+  mkdir -p "$RIG_CACHE_DIR/desktop-target" "$RIG_CACHE_DIR/core-target" "$RIG_CACHE_DIR/os-target" "$RIG_CACHE_DIR/cargo-registry"
   DESKTOP_TARGET="$RIG_CACHE_DIR/desktop-target"
   CORE_TARGET="$RIG_CACHE_DIR/core-target"
+  OS_TARGET="$RIG_CACHE_DIR/os-target"
   REGISTRY="$RIG_CACHE_DIR/cargo-registry"
 else
   DESKTOP_TARGET="$TARGETS-desktop-target"
   CORE_TARGET="$TARGETS-core-target"
+  OS_TARGET="$TARGETS-os-target"
   REGISTRY="$VOLP-cargo-registry"
 fi
 
@@ -162,10 +165,11 @@ exec docker run --rm ${MEM[@]+"${MEM[@]}"} ${NET[@]+"${NET[@]}"} ${TTY[@]+"${TTY
   -v "$REPO:/src" \
   -v "$DESKTOP_TARGET":/src/desktop/target \
   -v "$CORE_TARGET":/src/core/target \
+  -v "$OS_TARGET":/src/os/target \
   -v "$REGISTRY":/usr/local/cargo/registry \
   -w /src \
   "$IMAGE" bash -c '
-    for d in /src/desktop/target /src/core/target /usr/local/cargo/registry; do
+    for d in /src/desktop/target /src/core/target /src/os/target /usr/local/cargo/registry; do
       [ "$(stat -c %U "$d")" = ubuntu ] || chown -R ubuntu:ubuntu "$d"
     done
     if [ -e /run/rig-model-key ]; then

@@ -1,0 +1,20 @@
+# Shows Calendar's reminders, with no window open. It sleeps until the next one.
+[Unit]
+Description=Plutos calendar reminders
+PartOf=pikko-session.target
+After=pikko-shell.service
+# Tomorrow's reminder must not depend on a bad minute today.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/libexec/pikko/pikko-reminders
+Restart=always
+RestartSec=1
+RestartSteps=6
+RestartMaxDelaySec=60
+Slice=session.slice
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=pikko-session.target

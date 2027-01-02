@@ -7,6 +7,8 @@
 #   crash_restores_tabs
 #   suggestions_never_leave_the_computer
 #   link_with_target_opens_a_tab_not_a_window
+#   new_tab_page_is_seen (the chrome's own page, with the sites opened often,
+#     is on the screen until the tab opens a page)
 #   library_change_shows_restart_bar
 #   crash_never_resends_a_form (the session file keeps addresses, never what
 #     a page was sent, and a restored tab loads its address with a GET)
@@ -207,6 +209,37 @@ rig_wait "[ \"\$(state '.tabs | length')\" = $((n + 1)) ]" 20 || { echo "no tab 
 rig_wait "[ \"\$(state '.tabs[$((at + 1))].url')\" = \"$BASE/child.html\" ]" 20 \
   || { echo "the new tab is not right after its opener: $(state '[.tabs[].url]')" >&2; exit 1; }
 rig_assert_eq "$(state '.windows')" 1 "still one window"
+stop_browser
+
+# ---- new_tab_page_is_seen
+# Two sites, each opened twice: the second one's tile is orange, a colour
+# nothing else on the screen has.
+fresh_profile
+start_browser
+LOCAL="http://localhost:$(cat "$TMP/pages.port")"
+for _ in 1 2; do
+  for page in "$BASE/one.html|Page one" "$LOCAL/two.html|Page two"; do
+    navigate "${page%|*}"
+    wait_front_title "${page#*|}"
+  done
+done
+start="$(ok '{"call":"browser_start"}')"
+rig_assert_eq "$(jq '.sites | length' <<<"$start")" 2 "two sites opened often: $start"
+tiles() { # NAME: how many pixels of the second tile's orange (#C6540A) are seen
+  rig_shot "$1"
+  python3 -I - "$RIG_OUT/$1.png" <<'PY'
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+print(sum(n for n, c in im.getcolors(1 << 24) if c == (0xC6, 0x54, 0x0A)))
+PY
+}
+rig_assert_eq "$(tiles browser-over-page)" 0 "a page covers the new tab page"
+new_tab
+rig_wait '[ "$(tiles browser-new-tab)" -gt 500 ]' 20 || { echo "the new tab page is not on the screen" >&2; exit 1; }
+navigate "$BASE/three.html"
+wait_front_title "Page three"
+rig_wait '[ "$(tiles browser-after-new-tab)" = 0 ]' 10 || { echo "the new tab page is still over the page" >&2; exit 1; }
 stop_browser
 
 # ---- library_change_shows_restart_bar

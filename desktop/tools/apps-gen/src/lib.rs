@@ -18,6 +18,7 @@ pub use plutos_app::rights::Grants;
 const APPS_DIR: &str = "desktop/apps";
 const DATA_DIR: &str = "desktop/apps/data";
 const HOST_TOML: &str = "desktop/app-host/Cargo.toml";
+const RC_XML: &str = "desktop/session/data/labwc/rc.xml";
 const APP_NS_TS: &str = "desktop/ui/src/gen/apps/AppNs.ts";
 const APP_CALL_TS: &str = "desktop/ui/src/gen/apps/AppCall.ts";
 
@@ -43,6 +44,8 @@ struct Backend {
     lib: String,
     /// Whether it has a `test-hooks` feature, which the app host's turns on.
     test_hooks: bool,
+    /// Whether its library has `pub fn parse_launch(`, for its flags.
+    parse_launch: bool,
 }
 
 /// Every output, by its path under `root`; `None` deletes the file. Nothing
@@ -79,6 +82,19 @@ pub fn generate(
             None
         }
     };
+    let rc = match fs::read_to_string(root.join(RC_XML)) {
+        Ok(text) => match outputs::rc_xml(&text, &apps) {
+            Ok(text) => Some(text),
+            Err(e) => {
+                errors.push(format!("{RC_XML}: {e}"));
+                None
+            }
+        },
+        Err(e) => {
+            errors.push(format!("{RC_XML}: can't read it: {e}"));
+            None
+        }
+    };
     let stale = stale_entries(root, &apps, &mut errors);
     check_hand_written(root, &apps, &mut errors);
     if !errors.is_empty() {
@@ -100,6 +116,7 @@ pub fn generate(
     }
     out.extend(stale.into_iter().map(|path| (path, None)));
     out.push((PathBuf::from(HOST_TOML), host));
+    out.push((PathBuf::from(RC_XML), rc));
     out.push((PathBuf::from(outputs::JSON), Some(outputs::json(&apps))));
     out.push((PathBuf::from(outputs::SH), Some(outputs::sh(&apps))));
     Ok(out)
@@ -266,9 +283,7 @@ fn read_apps(root: &Path, builtin: &[&str], errors: &mut Vec<String>) -> (Vec<Ap
 
         // Ruling 6: what the host can't honour yet.
         let phase_two = [
-            ("flags", !manifest.flags.is_empty()),
             ("framed_pages", manifest.framed_pages),
-            ("top_tabs", manifest.top_tabs),
             ("csp", manifest.csp != "default"),
             // The host has no way yet to hand the files to the app.
             ("targets", manifest.targets),
@@ -276,7 +291,8 @@ fn read_apps(root: &Path, builtin: &[&str], errors: &mut Vec<String>) -> (Vec<Ap
         for (field, set) in phase_two {
             if set {
                 errors.push(format!(
-                    "{at}: {field}: not supported in phase 1; leave it out"
+                    "{at}: {field}: this key isn't supported yet; leave it out. \
+                     See \"Not supported yet\" in desktop/apps/README.md"
                 ));
             }
         }
@@ -308,6 +324,24 @@ fn read_apps(root: &Path, builtin: &[&str], errors: &mut Vec<String>) -> (Vec<Ap
         } else {
             None
         };
+        // The backend reads the flags, and names the tabs.
+        if !manifest.flags.is_empty() {
+            match &backend {
+                None => errors.push(format!(
+                    "{at}: flags: only a backend ({base}/backend) can read them"
+                )),
+                Some(b) if !b.parse_launch => errors.push(format!(
+                    "{base}/backend: needs `pub fn parse_launch(flags: &[(String, String)]) -> \
+                     Result<serde_json::Value, String>` in its library, for its flags"
+                )),
+                Some(_) => {}
+            }
+        }
+        if manifest.top_tabs && backend.is_none() {
+            errors.push(format!(
+                "{at}: top_tabs: only a backend ({base}/backend) can name the tabs (App::top_tabs)"
+            ));
+        }
         let owns = manifest.owns_resolved(backend.is_some());
         if backend.is_none() && !owns.is_empty() {
             errors.push(format!(
@@ -370,8 +404,8 @@ fn read_backend(root: &Path, base: &str, errors: &mut Vec<String>) -> Backend {
         "{base}/backend/{}",
         string_at(&table, &["lib", "path"]).unwrap_or_else(|| "src/lib.rs".into())
     );
-    let has_new =
-        fs::read_to_string(root.join(&lib_rs)).is_ok_and(|text| text.contains("pub fn new("));
+    let lib_text = fs::read_to_string(root.join(&lib_rs)).unwrap_or_default();
+    let has_new = lib_text.contains("pub fn new(");
     if !has_new {
         errors.push(format!(
             "{lib_rs}: needs `pub fn new()`, which the registry calls to make the app"
@@ -381,6 +415,7 @@ fn read_backend(root: &Path, base: &str, errors: &mut Vec<String>) -> Backend {
         package,
         lib,
         test_hooks,
+        parse_launch: lib_text.contains("pub fn parse_launch("),
     }
 }
 

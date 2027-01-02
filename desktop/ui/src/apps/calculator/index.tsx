@@ -287,8 +287,9 @@ function Calculator({ boot }: { boot: Boot }) {
   }, []);
 
   const copy = () => {
+    // On Convert the result is the converted value the person sees.
     const e = model.current;
-    const text = e.result ?? (e.error === null ? groupExpr(e.expr, grouping) : "");
+    const text = tab === "convert" ? toText : (e.result ?? (e.error === null ? groupExpr(e.expr, grouping) : ""));
     if (text !== "") copyText(text);
   };
 

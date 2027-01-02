@@ -15,6 +15,7 @@ fn top(id: u32, app_id: &str, title: &str) -> Toplevel {
         activated: false,
         minimised: false,
         maximised: false,
+        fullscreen: false,
         outputs: Vec::new(),
     }
 }

@@ -16,8 +16,13 @@ use serde_json::{Value, json};
 use crate::approval::NeedsApproval;
 use crate::tokens::{PathCtx, resolve_path};
 
-/// Store: install, remove, and remove a made app.
-pub const STORE_TOOLS: &[&str] = &["apps.install", "apps.uninstall", "apps.remove_made"];
+/// Store: install, update, remove, and remove a made app.
+pub const STORE_TOOLS: &[&str] = &[
+    "apps.install",
+    "apps.update",
+    "apps.uninstall",
+    "apps.remove_made",
+];
 /// Docs, Sheets and Slides: make a document, rewrite a selection.
 pub const DOCS_TOOLS: &[&str] = &["docs.create", "docs.rewrite"];
 
@@ -190,7 +195,7 @@ pub fn docs_rewrite_args(
     Ok(json!({ "kind": kind.as_str(), "selection": selection, "instruction": instruction }))
 }
 
-/// `apps.install` / `apps.uninstall` take `{ source, id }`; `AppRef::parse`
+/// `apps.install`, `apps.update` and `apps.uninstall` take `{ source, id }`; `AppRef::parse`
 /// has already passed.
 pub fn app_ref_args(app: &AppRef) -> Value {
     json!({ "source": app.source, "id": app.id })

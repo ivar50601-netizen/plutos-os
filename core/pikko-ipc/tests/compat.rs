@@ -1629,3 +1629,124 @@ fn status_says_a_screen_session_runs() {
     s.screen_session = true;
     assert!(json(&s).contains(r#""screen_session":true"#));
 }
+
+#[test]
+fn repeat_offers_are_new_types_an_old_agentd_rejects() {
+    let id = Uuid::nil();
+    let answer = Request::OfferAnswer {
+        id,
+        answer: OfferChoice::NotNow,
+    };
+    assert_eq!(
+        json(&answer),
+        r#"{"type":"offer_answer","id":"00000000-0000-0000-0000-000000000000","answer":"not_now"}"#
+    );
+    for (r, line) in [
+        (Request::Repeats, r#"{"type":"repeats"}"#),
+        (
+            Request::RepeatsSet { on: true },
+            r#"{"type":"repeats_set","on":true}"#,
+        ),
+        (Request::RepeatsClear, r#"{"type":"repeats_clear"}"#),
+    ] {
+        assert_eq!(json(&r), line);
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), r);
+        assert!(serde_json::from_str::<v030::Request>(line).is_err());
+    }
+    let offer = Response::Offer(OfferView {
+        id,
+        job: id,
+        kind: OfferKind::App,
+        text: "Want a small app?".into(),
+        make_label: "Make it".into(),
+    });
+    let line = json(&offer);
+    assert!(line.starts_with(r#"{"type":"offer","data":{"#), "{line}");
+    assert!(line.contains(r#""kind":"app""#), "{line}");
+    assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), offer);
+    // An empty view is just the switch.
+    let view = Response::Repeats(RepeatsView {
+        on: false,
+        note: String::new(),
+        noticed: vec![],
+        feeds: vec![],
+    });
+    assert_eq!(json(&view), r#"{"type":"repeats","data":{"on":false}}"#);
+}
+
+#[test]
+fn connector_requests_have_their_wire_names_and_an_old_agentd_rejects_them() {
+    assert_eq!(
+        json(&Request::ConnectorList),
+        r#"{"type":"connector_list"}"#
+    );
+    assert_eq!(
+        json(&Request::ConnectorAdd {
+            address: "https://example.com/mcp".into(),
+            token: None,
+        }),
+        r#"{"type":"connector_add","address":"https://example.com/mcp"}"#
+    );
+    assert_eq!(
+        json(&Request::ConnectorAllowChanges {
+            id: "example".into(),
+            on: true,
+        }),
+        r#"{"type":"connector_allow_changes","id":"example","on":true}"#
+    );
+    let with_token = Request::ConnectorAdd {
+        address: "https://example.com/mcp".into(),
+        token: Some(SecretString::new("t")),
+    };
+    assert!(!format!("{with_token:?}").contains("\"t\""));
+    assert_eq!(
+        serde_json::from_str::<Request>(&json(&with_token)).unwrap(),
+        with_token
+    );
+    assert!(serde_json::from_str::<v030::Request>(r#"{"type":"connector_list"}"#).is_err());
+    let r = Response::Connectors(ConnectorsView {
+        connectors: vec![ConnectorView {
+            id: "example".into(),
+            name: "Example".into(),
+            address: "https://example.com/mcp".into(),
+            has_token: false,
+            changes_allowed: false,
+            added_unix: 1,
+            changed: false,
+            tools: vec![ConnectorToolView {
+                name: "list_events".into(),
+                title: None,
+                kind: ConnectorKind::Read,
+                usable: true,
+                note: None,
+            }],
+        }],
+        device_only: false,
+        message: None,
+    });
+    let text = json(&r);
+    assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), r);
+    assert!(
+        text.starts_with(r#"{"type":"connectors","data":{"connectors":[{"id":"example""#),
+        "{text}"
+    );
+    assert!(!text.contains("changed"), "false is left out: {text}");
+}
+
+/// `pending_approvals` lists the questions the assistant itself holds (a
+/// cleanup, an install), which `pending` does not. It is a separate request so
+/// that `pending`, which a phone and the desktop use, answers what it always did.
+#[test]
+fn pending_approvals_is_its_own_request_and_pending_is_unchanged() {
+    assert_eq!(json(&Request::Pending), r#"{"type":"pending"}"#);
+    assert_eq!(
+        json(&Request::PendingApprovals),
+        r#"{"type":"pending_approvals"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#"{"type":"pending_approvals"}"#).unwrap(),
+        Request::PendingApprovals
+    );
+    // An older agentd doesn't know it, and says so with an error.
+    assert!(serde_json::from_str::<v030::Request>(r#"{"type":"pending_approvals"}"#).is_err());
+}

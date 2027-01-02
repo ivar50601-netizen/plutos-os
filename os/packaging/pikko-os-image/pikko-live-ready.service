@@ -1,5 +1,5 @@
 [Unit]
-Description=Pikko OS live session: say the system has started (tests watch for this line)
+Description=Plutos OS live session: say the system has started (tests watch for this line)
 ConditionKernelCommandLine=boot=casper
 After=multi-user.target
 

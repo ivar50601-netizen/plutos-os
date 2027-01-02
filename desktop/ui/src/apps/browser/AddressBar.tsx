@@ -16,6 +16,7 @@ import { SUGGESTIONS_ID, Suggestions, inputOf, optionId, useSuggestions } from "
 
 const LOCK = "M6.5 9V7a3.5 3.5 0 0 1 7 0v2M5.5 9h9v7h-9z";
 const WARN = "M10 3.5 17 16H3zM10 8.5v3.5M10 14v.01";
+const FIND = "M9 4a5 5 0 1 0 0 10A5 5 0 0 0 9 4zM12.7 12.7 16.5 16.5";
 const KEY = "M12.5 8.5a3 3 0 1 0-2.9 3H11l1 1h1.5v1.5H15V16h1.5v-2.2l-3.1-3.1a3 3 0 0 0-.9-2.2z";
 
 const SECURITY: Record<Security, { label: string; text: string | null; d: string }> = {
@@ -66,8 +67,34 @@ export function AddressBar({
 }) {
   const url = tab?.url ?? "";
   const input = useRef<HTMLInputElement>(null);
-  // What is being typed; null while the bar shows the page's address.
-  const [draft, setDraft] = useState<string | null>(null);
+  // True when the press that is about to give the bar its focus is a mouse press.
+  const pressFocus = useRef(false);
+  const pressedAt = useRef({ x: 0, y: 0, click: false });
+  // The release of a press that gave the bar its focus, wherever it lands. A click
+  // (left button, hardly moved) selects the address, because the caret would
+  // otherwise collapse the focus selection and typing would be appended to the
+  // address; a drag keeps its own selection. Any release ends the press.
+  const release = useRef((e: MouseEvent) => {
+    pressFocus.current = false;
+    const p = pressedAt.current;
+    if (!p.click || Math.hypot(e.clientX - p.x, e.clientY - p.y) > 3) return;
+    e.preventDefault();
+    input.current?.select();
+  }).current;
+  useEffect(() => () => window.removeEventListener("mouseup", release, true), [release]);
+  // What is being typed; null while the bar shows the page's address. The text
+  // belongs to the tab it was typed in: another tab in front drops it. While the
+  // bar has the focus it also survives the page's own address changing (a
+  // redirect, a #hash, pushState), as "a new state never overwrites what they
+  // type" says; a bar nobody is typing in follows the page.
+  const tabId = tab?.id ?? null;
+  const [typed, setTyped] = useState<{ tab: number | null; url: string; text: string } | null>(null);
+  const focused = () => input.current !== null && input.current === document.activeElement;
+  const draft = typed && typed.tab === tabId && (typed.url === url || focused()) ? typed.text : null;
+  const setDraft = (text: string | null) => setTyped(text === null ? null : { tab: tabId, url, text });
+  // The tab in front now, for answers that arrive later.
+  const front = useRef(tabId);
+  front.current = tabId;
   const text = draft ?? url;
   const [problem, setProblem] = useState<string | null>(null);
   const items = useSuggestions(draft);
@@ -75,6 +102,15 @@ export function AddressBar({
   const open = draft !== null && items.length > 0;
 
   useLayoutEffect(() => setActive(-1), [items]);
+
+  // `draft` is null for text typed in another tab or over another address; this
+  // also forgets it, so coming back doesn't bring it back. A focused bar keeps
+  // its text and moves it to the page's new address.
+  useLayoutEffect(() => {
+    setTyped((t) => (!t || t.tab !== tabId ? null : t.url === url ? t : focused() ? { ...t, url } : null));
+    setProblem(null);
+    setActive(-1);
+  }, [tabId, url]);
 
   // A new window waits for an address; the window's own keys (Ctrl+L) ask
   // for the bar too.
@@ -93,12 +129,17 @@ export function AddressBar({
     if (typed === "") return;
     setProblem(null);
     setActive(-1);
+    const from = tabId;
     appCall({ call: "browser_navigate", args: { input: typed } }).then(
       () => {
-        setDraft(null);
-        input.current?.blur();
+        // Only the tab it was typed in is cleared, or blurred.
+        setTyped((t) => (t && t.tab === from ? null : t));
+        if (front.current === from) input.current?.blur();
       },
-      (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)),
+      // A refusal for another tab's text says nothing about this tab.
+      (e: unknown) => {
+        if (front.current === from) setProblem(e instanceof Error ? e.message : String(e));
+      },
     );
   };
   const pick = (s: Suggestion) => go(inputOf(s));
@@ -111,7 +152,13 @@ export function AddressBar({
   return (
     <div class="br-address">
       <div class="br-field" data-problem={problem ? "" : undefined}>
-        {url !== "" && tab ? <SecurityBadge security={tab.security} /> : null}
+        {url !== "" && tab ? (
+          <SecurityBadge security={tab.security} />
+        ) : (
+          <svg class="br-icon br-find" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+            <path d={FIND} />
+          </svg>
+        )}
         <input
           ref={input}
           type="text"
@@ -119,6 +166,7 @@ export function AddressBar({
           class="br-input"
           role="combobox"
           aria-label="Address"
+          data-pap-key="browser.address"
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={open ? SUGGESTIONS_ID : undefined}
@@ -131,7 +179,20 @@ export function AddressBar({
           dir="ltr"
           disabled={disabled}
           value={text}
-          onFocus={() => input.current?.select()}
+          onFocus={() => {
+            // Keyboard focus selects the address. A mouse press that gives the focus
+            // doesn't: its release does (a click), or the drag selects for itself.
+            const byMouse = pressFocus.current;
+            pressFocus.current = false;
+            if (!byMouse) input.current?.select();
+          }}
+          onMouseDown={(e) => {
+            if (e.currentTarget === document.activeElement) return;
+            pressFocus.current = true;
+            pressedAt.current = { x: e.clientX, y: e.clientY, click: e.button === 0 };
+            // The release can land anywhere, outside the bar too.
+            window.addEventListener("mouseup", release, { capture: true, once: true });
+          }}
           onInput={(e) => {
             setDraft(e.currentTarget.value);
             setProblem(null);
@@ -153,6 +214,7 @@ export function AddressBar({
             }
           }}
           onBlur={() => {
+            pressFocus.current = false;
             if (draft === url) setDraft(null);
           }}
         />

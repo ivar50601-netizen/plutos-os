@@ -109,18 +109,33 @@ pub fn set_model(file: &Path, key: ModelKey, id: &str) -> Result<(), String> {
     parse_text(file, &existing)?;
     let name = key.name();
     let new_line = format!("{name} = {}", toml::Value::String(id.to_string()));
+    // Only the top of the file, above the first [section], holds the keys
+    // `read_models` reads; the same name further down is another setting.
+    let is_header = |line: &str| line.trim_start().starts_with('[');
     let mut replaced = false;
+    let mut in_top = true;
     let mut out = String::new();
     for line in existing.split_inclusive('\n') {
+        if is_header(line) {
+            if in_top && !replaced {
+                out.push_str(&new_line);
+                out.push('\n');
+                replaced = true;
+            }
+            in_top = false;
+        }
         let t = line.trim_start();
-        let is_key = t
-            .strip_prefix(name)
-            .is_some_and(|rest| rest.trim_start().starts_with('='));
+        let is_key = in_top
+            && t.strip_prefix(name)
+                .is_some_and(|rest| rest.trim_start().starts_with('='));
         if is_key && !replaced {
             out.push_str(&new_line);
             out.push('\n');
             replaced = true;
         } else if !is_key {
+            if in_top && !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
             out.push_str(line);
         }
     }
@@ -131,7 +146,17 @@ pub fn set_model(file: &Path, key: ModelKey, id: &str) -> Result<(), String> {
         out.push_str(&new_line);
         out.push('\n');
     }
-    parse_text(file, &out)?;
+    // Whatever the layout, never say Okay for a key that isn't read back.
+    let top_level = parse_text(file, &out)?
+        .get(name)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if top_level.as_deref() != Some(id) {
+        return Err(format!(
+            "I couldn't find a safe place for that in {}. Add the line {new_line} above any [section] yourself.",
+            file.display()
+        ));
+    }
     write_atomic(file, out.as_bytes()).map_err(|_| format!("I couldn't save {}.", file.display()))
 }
 

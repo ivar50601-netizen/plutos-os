@@ -18,15 +18,15 @@ out="$(grep -vxF "$E: error: file contains key \"DesktopNames\" in group \"Deskt
 rig_assert_eq "$out" "" "desktop-file-validate has nothing else to say"
 
 # The units verify (syntax, the ordering of the whole transaction). The rig
-# has no pikko-shell (built later), so the scratch copies
+# has no pikko-shell (built later) and no fcitx5, so the scratch copies
 # run /usr/bin/true instead; nothing else in them changes.
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -m 700 "$TMP/run-user" "$TMP/units"
 cp "$D"/units/*.service "$D"/units/*.target "$TMP/units/"
-sed -i 's#^ExecStart=/usr/\(bin/pikko-shell\|libexec/pikko/pikko-safe\)$#ExecStart=/usr/bin/true#' "$TMP"/units/*.service
+sed -i 's#^ExecStart=/usr/\(bin/pikko-shell\|libexec/pikko/pikko-safe\|bin/fcitx5 --replace\)$#ExecStart=/usr/bin/true#' "$TMP"/units/*.service
 out="$(cd "$TMP/units" && XDG_RUNTIME_DIR="$TMP/run-user" systemd-analyze verify --user \
-  pikko-session.target pikko-shell.service pikko-safe.service 2>&1)" ||
+  pikko-session.target pikko-shell.service pikko-safe.service pikko-fcitx5.service 2>&1)" ||
   { echo "$out"; exit 1; }
 rig_assert_eq "$out" "" "systemd-analyze verify is silent"
 
@@ -38,7 +38,8 @@ rig_assert_eq "$(key "$S" PartOf)" graphical-session.target "shell PartOf"
 rig_assert_eq "$(key "$S" EnvironmentFile)" "%t/pikko/trusted.env" "shell gets the real socket"
 rig_assert_eq "$(key "$S" Restart)" on-failure "shell Restart"
 rig_assert_eq "$(key "$S" RestartSec)" 1 "shell RestartSec"
-rig_assert_eq "$(key "$S" StartLimitIntervalSec)" 60 "shell StartLimitIntervalSec"
+rig_assert_eq "$(key "$S" StartLimitIntervalSec)" 300 "shell StartLimitIntervalSec"
+rig_assert_eq "$(key "$S" RestartMode)" direct "shell RestartMode"
 rig_assert_eq "$(key "$S" StartLimitBurst)" 3 "shell StartLimitBurst"
 rig_assert_eq "$(key "$S" OnFailure)" pikko-safe.service "shell gives way to the safe desktop"
 rig_assert_eq "$(key "$D/units/xdg-desktop-portal-wlr.service.d/pikko-trusted.conf" EnvironmentFile)" \
@@ -114,7 +115,7 @@ for b in 'W-n:toggle-notifications' 'XF86AudioRaiseVolume:volume-up' 'XF86AudioL
   'XF86AudioMute:mute-toggle' 'XF86MonBrightnessUp:brightness-up' 'XF86MonBrightnessDown:brightness-down' \
   'W-space:toggle-command-bar' 'W-m:focus-menu-bar' 'W-d:focus-dock' 'W-e:open-home' \
   'C-A-t:open-terminal' 'Print:screenshot' 'W-l:lock' 'W-S-d:focus-desktop' 'W-p:focus-card' \
-  'C-comma:open-settings' 'C-A-Escape:force-quit'; do
+  'C-comma:open-settings' 'C-A-Escape:force-quit' 'W-Tab:toggle-overview' 'S-Print:screenshot-bar'; do
   grep -q "<keybind key=\"${b%%:*}\"><action name=\"Execute\" command=\"/usr/bin/pikko-shellctl ${b#*:}\" /></keybind>" "$D/labwc/rc.xml" ||
     rig_assert_eq "missing" "${b%%:*}" "rc.xml binds ${b#*:}"
 done
@@ -122,7 +123,8 @@ glib-compile-schemas --strict --dry-run "$D/schemas" ||
   rig_assert_eq "invalid" "valid" "the shell's schema compiles"
 grep -q "<default>\['org.pikkoos.Files.desktop', 'org.pikkoos.Terminal.desktop', 'firefox_firefox.desktop', 'firefox.desktop', 'org.pikkoos.Notes.desktop', 'org.pikkoos.Office.desktop', 'org.pikkoos.Calculator.desktop'\]</default>" \
   "$D/schemas/org.pikkoos.shell.gschema.xml" || rig_assert_eq "missing" "pinned-apps" "the dock's default pins"
-for b in A-Tab A-S-Tab A-F4 W-Left W-Right W-Up W-S-Left W-S-Right W-h W-plus W-minus; do
+for b in A-Tab A-S-Tab A-F4 W-Left W-Right W-Up W-S-Left W-S-Right W-h W-plus W-equal W-S-plus W-KP_Add \
+  W-minus W-S-underscore W-KP_Subtract; do
   grep -q "<keybind key=\"$b\">" "$D/labwc/rc.xml" || rig_assert_eq "missing" "$b" "rc.xml lists the window keybinds"
 done
 # Super+D is Pikko's (keyboard into the dock): labwc's own show-desktop

@@ -11,11 +11,11 @@ import * as pap from "@plutos/app/pap/types";
 import type { PapPageFrame, PapPageNode, PapPageResult } from "@plutos/app/pap/types";
 import { hasRowRange, insertRowPlan, namesSheet, parseA1, sheetNamesIn, shiftRefs } from "../src/apps/sheets/pap";
 
-// A document's Export is a menu (as drawn in PvOffice); its items carry
-// "export" and "export.pdf" while it is open.
+// Export is a menu in all three (one shared bar); its items carry "export"
+// and "export.pdf" while it is open.
 const DOC_KEYS = ["save", "undo", "redo", "bold", "italic", "export.menu"];
-const SHEET_KEYS = ["save", "export", "export.pdf"];
-const SLIDES_KEYS = ["save", "export", "export.pdf", "slide.1"];
+const SHEET_KEYS = ["save", "undo", "redo", "export.menu"];
+const SLIDES_KEYS = ["save", "undo", "redo", "export.menu", "slide.1"];
 
 /** The deck a new presentation opens with, served as the host serves one. */
 const DECK_URL = "/__fixture/deck.js";
@@ -86,6 +86,12 @@ function treeOf(frames: PapPageFrame[]): PapPageNode[] {
     } else if (f.kind === "diff") {
       for (const u of f.upserts) nodes.set(u.id, { ...nodes.get(u.id), ...u });
       for (const id of f.removed) nodes.delete(id);
+    } else if (f.kind === "text_delta") {
+      const n = nodes.get(f.node);
+      if (!n) continue;
+      const text = [...(n.value && "text" in n.value ? (n.value.text ?? "") : "")];
+      text.splice(f.start, f.deleteLen, ...f.insert);
+      nodes.set(f.node, { ...n, value: { text: text.join("") } });
     }
   }
   const out: PapPageNode[] = [];
@@ -221,20 +227,26 @@ test("keys_are_the_same_in_tamil_and_english", async ({ browser }) => {
   expect(en.office.get("tab.close")).toBe("Close tab");
 });
 
-test("a_documents_export_menu_shows_its_two_keys_when_open", async ({ page }) => {
-  await mount(page);
-  await newTab(page, "document");
-  await waitKeys(page, 0, DOC_KEYS);
-  const frame = page.frameLocator('iframe[title^="Document"]');
-  await frame.getByRole("button", { name: "Export", exact: true }).click();
-  const keys = await waitKeys(page, 0, ["export", "export.pdf"]);
-  expect(keys.get("export")).toBe("Export Word");
-  expect(keys.get("export.pdf")).toBe("Export PDF");
-  // Escape closes it and gives the focus back to Export.
-  await page.keyboard.press("Escape");
-  await expect(frame.getByRole("menu")).toHaveCount(0);
-  await expect(frame.getByRole("button", { name: "Export", exact: true })).toBeFocused();
-});
+for (const e of [
+  { kind: "document", frame: "Document", keys: DOC_KEYS, first: "Export Word" },
+  { kind: "spreadsheet", frame: "Spreadsheet", keys: SHEET_KEYS, first: "Export Excel" },
+  { kind: "presentation", frame: "Presentation", keys: SLIDES_KEYS, first: "Export PowerPoint" },
+] as const) {
+  test(`a_${e.kind}s_export_menu_shows_its_two_keys_when_open`, async ({ page }) => {
+    await mount(page);
+    await newTab(page, e.kind);
+    await waitKeys(page, 0, [...e.keys]);
+    const frame = page.frameLocator(`iframe[title^="${e.frame}"]`);
+    await frame.getByRole("button", { name: "Export", exact: true }).click();
+    const keys = await waitKeys(page, 0, ["export", "export.pdf"]);
+    expect(keys.get("export")).toBe(e.first);
+    expect(keys.get("export.pdf")).toBe("Export PDF");
+    // Escape closes it and gives the focus back to Export.
+    await page.keyboard.press("Escape");
+    await expect(frame.getByRole("menu")).toHaveCount(0);
+    await expect(frame.getByRole("button", { name: "Export", exact: true })).toBeFocused();
+  });
+}
 
 test("a_tabs_nodes_are_where_its_frame_shows_them_and_its_root_offers_its_verbs", async ({ page }) => {
   await mount(page);
@@ -462,6 +474,50 @@ test("slides.add_slide adds one and its token takes it away; the tab's close is 
   await expect
     .poll(async () => page.evaluate(() => window.__mockApp!.calls.flatMap((c, i) => (c.call === "pap_close" ? [window.__mockApp!.tabs[i]] : []))))
     .toEqual([0]);
+});
+
+test("the texts on a slide are read as they are on it, and set a line a point", async ({ page }) => {
+  await mount(page);
+  await newTab(page, "presentation");
+  const frame = page.frameLocator('iframe[title^="Presentation"]');
+  await expect(frame.locator(".sorter-item")).toHaveCount(1);
+  const text = async (name: string) => treeOf(await framesOf(page, 0)).find((n) => n.name === name && n.value !== undefined);
+  const says = async (name: string) => JSON.stringify((await text(name))?.value ?? null);
+  await expect.poll(() => says("Title")).toContain('"Hello"');
+  // The layout is set by its value or its words, and nothing else is taken.
+  const layout = async () => treeOf(await framesOf(page, 0)).find((n) => n.name === "Layout" && n.role === "ComboBox");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Title" });
+  const choose = async (value: string) => (await invoke(page, 0, pap.STANDARD_VERBS.set_value, { value }, (await layout())!.id)).status;
+  expect(await choose("Poster")).toBe("refused");
+  expect(await choose("Two columns")).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Two columns" });
+  expect(await choose("TitleBody")).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Title and text" });
+  // Opened, its choices are there to select.
+  await invoke(page, 0, pap.STANDARD_VERBS.expand, {}, (await layout())!.id);
+  const section = async () => treeOf(await framesOf(page, 0)).find((n) => n.role === "ListBoxOption" && n.name === "Section");
+  await expect.poll(async () => (await section()) !== undefined).toBe(true);
+  expect((await invoke(page, 0, pap.STANDARD_VERBS.select, {}, (await section())!.id)).status).toBe("done");
+  await expect.poll(async () => (await layout())?.value).toEqual({ text: "Section" });
+  expect(await choose("TitleBody")).toBe("done");
+  await expect.poll(async () => (await text("Text")) !== undefined).toBe(true);
+  expect((await text("Text"))!.value).toMatchObject({ text: "" });
+  const set = async (name: string, value: string) => invoke(page, 0, pap.STANDARD_VERBS.set_value, { value }, (await text(name))!.id);
+  expect((await set("Text", "Rye\nOats <b>and nuts</b>")).status).toBe("done");
+  await expect(frame.getByRole("textbox", { name: "Text" }).locator("li")).toHaveText(["Rye", "Oats <b>and nuts</b>"]);
+  await expect.poll(() => says("Text")).toContain('"Rye\\nOats <b>and nuts</b>"');
+  expect((await set("Title", "Breads")).status).toBe("done");
+  await expect(frame.locator(".sorter-item")).toHaveAccessibleName("Slide 1: Breads");
+  expect((await set("Notes", "Slowly")).status).toBe("done");
+  await expect(frame.getByRole("textbox", { name: "Notes" })).toHaveValue("Slowly");
+  // Each was one step, and typing on from what was set works.
+  await frame.getByRole("textbox", { name: "Text" }).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("!");
+  await expect.poll(() => says("Text")).toContain("nuts</b>!");
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Control+z");
+  await expect(frame.getByRole("textbox", { name: "Text" })).toHaveText("");
+  await expect(frame.getByRole("textbox", { name: "Title" })).toHaveText("Hello");
 });
 
 test("an inserted row moves the references below it, and never a format", () => {

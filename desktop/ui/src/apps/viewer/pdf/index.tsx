@@ -17,8 +17,7 @@ import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ViewerPdfInfoReply } from "../../../gen/apps/ViewerPdfInfoReply";
-import { followContrast } from "../../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { type AppApi, startApp } from "@plutos/app";
 import "./pdf.css";
 
@@ -408,6 +407,13 @@ function Pdf({ app }: { app: AppApi }) {
   }, [matches]);
   const none = useMemo(() => new Set<number>(), []);
 
+  // Esc and the Close button: clear the search and give the page the focus.
+  const closeFind = (): void => {
+    setFinding(false);
+    setQuery("");
+    scroller.current?.focus();
+  };
+
   const step = (by: number): void => {
     if (matches.length > 0) setAt((i) => (i + by + matches.length) % matches.length);
   };
@@ -444,9 +450,7 @@ function Pdf({ app }: { app: AppApi }) {
         zoomTo("fit");
       } else if (e.key === "Escape" && finding) {
         e.preventDefault();
-        setFinding(false);
-        setQuery("");
-        scroller.current?.focus();
+        closeFind();
       } else if (!typing && !ctrl && !e.altKey) {
         if (e.key === "PageDown") {
           e.preventDefault();
@@ -570,6 +574,9 @@ function Pdf({ app }: { app: AppApi }) {
           <button type="submit" aria-label="Next match">
             Next
           </button>
+          <button type="button" aria-label="Close find" onClick={closeFind}>
+            Close
+          </button>
         </form>
       ) : null}
       <div class="scroll" ref={scroller} tabIndex={0} role="region" aria-label="PDF pages" onScroll={onScroll}>
@@ -596,12 +603,4 @@ function Pdf({ app }: { app: AppApi }) {
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
-// lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Pdf app={app} />, { look: "light" });

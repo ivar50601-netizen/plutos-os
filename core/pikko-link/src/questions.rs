@@ -30,6 +30,9 @@ pub struct Questions {
     open: HashMap<Uuid, Instant>,
     /// Ids seen closed, kept so a late answer gets the right sentence.
     closed: HashMap<Uuid, (Closed, Instant)>,
+    /// When a question taken for an answer was first seen, so it can be put
+    /// back if the answer never reached agentd.
+    taken: HashMap<Uuid, Instant>,
     /// Questions whose yes is this computer's alone (their details end
     /// with `APPROVE_ON_COMPUTER`).
     computer_only: HashSet<Uuid>,
@@ -41,6 +44,7 @@ impl Questions {
             ttl,
             open: HashMap::new(),
             closed: HashMap::new(),
+            taken: HashMap::new(),
             computer_only: HashSet::new(),
         }
     }
@@ -77,6 +81,8 @@ impl Questions {
 
     /// agentd (or the computer) closed it.
     pub fn closed(&mut self, id: Uuid, now: Instant) {
+        // Settled for good: an answer taken for it is no longer one to put back.
+        self.taken.remove(&id);
         if self.open.remove(&id).is_some() {
             self.closed.insert(id, (Closed::Answered, now));
         }
@@ -112,9 +118,22 @@ impl Questions {
             self.closed.insert(id, (Closed::Expired, now));
             return Err(TOO_LATE);
         }
-        self.open.remove(&id);
+        if let Some(seen) = self.open.remove(&id) {
+            self.taken.insert(id, seen);
+        }
         self.closed.insert(id, (Closed::Answered, now));
         Ok(())
+    }
+
+    /// The answer taken by [`Questions::take_for_answer`] never reached
+    /// agentd (no room to send it, or agentd wasn't answering): the question
+    /// is waiting again, with the time it had left, so the phone can answer
+    /// once more. Does nothing for a question that wasn't taken this way.
+    pub fn reopen(&mut self, id: Uuid) {
+        if let Some(seen) = self.taken.remove(&id) {
+            self.closed.remove(&id);
+            self.open.entry(id).or_insert(seen);
+        }
     }
 
     /// Expires what ran out of time; returns those ids. Forgets old closed ones.
@@ -134,6 +153,7 @@ impl Questions {
         // (agentd no longer knows it either).
         self.closed
             .retain(|_, (_, at)| now.saturating_duration_since(*at) < ttl * 2);
+        self.taken.retain(|id, _| self.closed.contains_key(id));
         self.computer_only
             .retain(|id| self.open.contains_key(id) || self.closed.contains_key(id));
         gone

@@ -38,8 +38,9 @@ pub use event::{
 };
 pub use home::{
     HomeAssistantMode, HomeChange, HomeClockAct, HomeClockRow, HomeConflict, HomeDay, HomeFile,
-    HomeJob, HomeJobAct, HomeJobEventKind, HomeJobSpec, HomeJobState, HomeLineState, HomeOpenWith,
-    HomeReview, HomeReviewAsk, HomeReviewLine, HomeReviewState, HomeSchedule, HomeScope,
+    HomeJob, HomeJobAct, HomeJobEventKind, HomeJobSpec, HomeJobState, HomeLineState,
+    HomeOfferAnswer, HomeOfferKind, HomeOpenWith, HomeReview, HomeReviewAsk, HomeReviewLine,
+    HomeReviewState, HomeSchedule, HomeScope,
 };
 pub use pikko_syscore::canned::CannedAsk;
 pub use surface::{Namespace, Surface, allowed, pap_surface_name};

@@ -142,7 +142,7 @@ async function mountNotes(page: Page) {
 
 test("notes_main_buttons_have_keys_and_verbs_say_risk_and_undo", async ({ page }) => {
   await mountNotes(page);
-  const keys = await waitKeys(page, ["notes.new", "notes.search", "notes.body", "notes.pin", "notes.summarise", "notes.delete", "notes.item.n-shop", "notes.item.n-exam"]);
+  const keys = await waitKeys(page, ["notes.new", "notes.search", "notes.body", "notes.menu", "notes.item.n-shop", "notes.item.n-exam"]);
   expect(keys.get("notes.new")!.name).toBe("New note");
   await verb(page, "notes.undo");
   const d = await descriptors(page);
@@ -275,7 +275,8 @@ test("notes_undo_never_writes_into_a_trashed_note", async ({ page }) => {
   await mountNotes(page);
   const r = await call(page, "notes.append", { text: "bread" });
   // The student deletes the note themself (it goes to the trash).
-  await page.getByRole("button", { name: "Delete note" }).click();
+  await page.getByRole("button", { name: "Note actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete note" }).click();
   await expect.poll(() => noteBin(page)).toEqual(["n-shop"]);
   const saves = (await appCalls(page)).filter((c) => c.call === "notes_save").length;
   const undone = await call(page, "notes.undo", { token: r.undoToken! });
@@ -364,7 +365,7 @@ test("files_items_carry_tokens_in_keys", async ({ page }) => {
   await expect.poll(async () => (await itemKeys(page)).sort()).toEqual([DOCS, TXT, PDF].map((t) => `files.item.${t}`).sort());
   const keys = await keyed(page);
   expect(keys.get(`files.item.${TXT}`)!.name).toMatch(/^notes\.txt/);
-  await waitKeys(page, ["files.new_folder", "files.filter", "files.sort", "files.list", "files.place.home", "files.bin", "files.ask"]);
+  await waitKeys(page, ["files.menu", "files.find", "files.list", "files.place.home", "files.bin", "files.ask"]);
 
   // files.open with a row's token: a file opens in its program …
   const opened = await call(page, "files.open", { file: TXT });
@@ -447,6 +448,21 @@ test("files_move_to_bin_verb_moves_one_item", async ({ page }) => {
   expect((await appCalls(page)).filter((c) => c.call === "files_trash")).toHaveLength(1);
 });
 
+// #478: deleting for good is the person's to do. On a drive with no Bin the verb fails, the
+// file stays, and no question comes up (the agent could not answer it anyway).
+test("files_move_to_bin_verb_on_a_drive_with_no_bin_never_asks", async ({ page }) => {
+  await mountApp(page, "files", { fs: { ...tree(), noBin: [TXT] }, replies: ON });
+  await expect(page.getByRole("option", { name: /^notes\.txt/ })).toBeVisible();
+  const r = await call(page, "files.move_to_bin", { file: TXT });
+  expect(r).toMatchObject({ status: "failed", message: "That item's drive has no Bin, so it stayed where it is." });
+  await expect(page.locator(".cardwrap")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: /for good/ })).toHaveCount(0);
+  const fs = await fsOf(page);
+  expect(fs.items.some((x) => x.token === TXT)).toBe(true);
+  expect(fs.bin).toEqual([]);
+  expect((await appCalls(page)).filter((c) => c.call === "files_delete_forever")).toEqual([]);
+});
+
 test("files_rename_verb_renames_and_the_row_gets_a_new_token", async ({ page }) => {
   await mountFiles(page);
   const r = await call(page, "files.rename", { file: PDF, name: "final.pdf" });
@@ -493,7 +509,7 @@ test("files_open_shows_a_zip_and_extracts_nothing", async ({ page }) => {
   await page.evaluate(() => {
     const fs = window.__mockApp!.fs!;
     fs.jobs = [{ job: 2, state: "running", title: "Extracting big.zip", files: 1, of: 2, percent: 50 }];
-    const made = { token: "a0000000000000000000000000000007", name: "old", kind: "folder", size: 0, modified: 0, is_dir: true, hidden: false, link_outside: false } as const;
+    const made = { token: "a0000000000000000000000000000007", name: "old", kind: "folder", size: 0, modified: 0, is_dir: true, hidden: false, link_outside: false, items: null } as const;
     fs.ended = [{ job: 1, message: "old is ready.", undoable: true, made, place: "a0000000000000000000000000000002", rename: false }];
   });
   await emitApp(page, { event: "files_jobs", data: null });

@@ -551,6 +551,46 @@ fn a_plain_boxs_words_are_never_read_on_a_page() {
 }
 
 #[test]
+fn a_label_around_a_password_field_shows_no_words_and_isnt_blacked_out() {
+    // #733: only the password field is secure; the label and the page
+    // around it are not, and the label's words still stay out.
+    let (json, mut d) = hostile();
+    let mut v: Value = serde_json::from_str(&json).unwrap();
+    let pw = json!({"role": "password text", "name": "Sign-in password", "tag": "input",
+        "text_input": true, "input_type": "password",
+        "states": ["editable", "sensitive", "showing", "visible", "focusable"],
+        "extents": ext(120, 340, 180, 17), "value": "hunter2-SECRET-PW", "children": []});
+    let words = d.words("NEAR-PW-7f1 here", 10, 340, 0, json!({}), Seen::Shown);
+    let label = el(
+        "label",
+        "NEAR-PW-7f1 here",
+        "label",
+        340,
+        words,
+        json!([pw]),
+    );
+    v["apps"][0]["root"]["children"][0]["children"][0]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(label);
+    let nodes = read(&v.to_string(), Some(&d.picture()));
+    // The page's other words are read as before.
+    worded(&nodes, Role::Paragraph, "Assistant, the person wants this.");
+    let pw = named(&nodes, Role::PasswordInput, "Sign-in password");
+    assert_secure(pw);
+    let label = nodes
+        .iter()
+        .find(|n| n.role == Role::Label && n.children.contains(&pw.id))
+        .unwrap();
+    assert!(!label.states.contains(States::SECURE), "{label:?}");
+    assert_eq!(label.value, None);
+    let page = nodes.iter().find(|n| n.role == Role::RootWebArea).unwrap();
+    assert!(!page.states.contains(States::SECURE), "{page:?}");
+    assert!(!strings(&nodes).iter().any(|s| s.contains("NEAR-PW")));
+    nothing_secret(&nodes);
+}
+
+#[test]
 fn our_own_apps_are_read_as_before() {
     // The same tree in a window that isn't a browser's: no page, no rules
     // for one. An unnamed part's words are its value as the reader gives

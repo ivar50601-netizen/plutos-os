@@ -1,6 +1,8 @@
 name: Image
 # Builds the Plutos OS live ISO with stub packages (--stub-pikko) and boots it under UEFI with
-# Secure Boot to PIKKO LIVE READY (os/docker/image-tests/t_boot.sh), and reports whole-system memory (t_memory.sh). Uploads nothing and signs
+# Secure Boot to PIKKO LIVE READY (os/docker/image-tests/t_boot.sh), boots the live menu with and
+# without Secure Boot (t_grub_menu.sh), checks what Plutos Browser's sandbox and video need from the
+# booted image (t_browser_sandbox.sh), and reports whole-system memory (t_memory.sh). Uploads nothing and signs
 # nothing: a pull request only has to prove that the image still builds and boots.
 on:
   # Not for drafts: it runs once the pull request is marked ready (see ci.yml).
@@ -11,6 +13,7 @@ on:
       - 'os/docker/image-tests/**'
       - 'os/docker/qemu.sh'
       - 'os/packaging/pikko-os-image/**'
+      - 'desktop/apps/data/apparmor/**'
       - '.github/workflows/image.yml'
 permissions:
   contents: read
@@ -26,15 +29,31 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the stub ISO, then boot it with Secure Boot
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_boot.sh
+  grub-menu:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The live menu under Secure Boot (plain text, no errors) and without it (the theme)
+        run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_grub_menu.sh
+  browser-sandbox:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Boot the stub ISO and check the browser's sandbox and codecs
+        run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_browser_sandbox.sh
   memory:
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Reports the whole-system memory figure; it does not gate (the 1024 MB gate is the reference laptop's, Task 47).
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Boot the stub ISO with 8 GB and report whole-system memory
         run: os/docker/os-run.sh --privileged --both os/docker/image-tests/t_memory.sh

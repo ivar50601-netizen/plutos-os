@@ -18,6 +18,7 @@ import type { UpdateMode } from "../../../gen/apps/UpdateMode";
 import type { UpdateRecordView } from "../../../gen/apps/UpdateRecordView";
 import type { UpdatesReply } from "../../../gen/apps/UpdatesReply";
 import { appCall } from "@plutos/app/appbridge";
+import { useAskFocus } from "./ask";
 import "./small.css";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -103,7 +104,11 @@ export function Updates() {
   const [ask, setAsk] = useState<UpdateRecordView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const keep = useRef<HTMLButtonElement>(null);
+  const box = useAskFocus(ask !== null);
+  const dismiss = () => {
+    box.returning();
+    setAsk(null);
+  };
   const [chan, setChan] = useState<UpdateChannelReply | null>(null);
   // What the person is waiting for, and what the host said last.
   const [working, setWorking] = useState<"channel" | "now" | null>(null);
@@ -153,10 +158,6 @@ export function Updates() {
         appCall({ call: "updates_info" }).then((r) => setInfo(r as UpdatesReply), () => undefined);
       });
   };
-
-  useEffect(() => {
-    if (ask) keep.current?.focus();
-  }, [ask]);
 
   const step = (which: "from" | "to", d: 1 | -1) => {
     if (!info) return;
@@ -310,7 +311,10 @@ export function Updates() {
                           type="button"
                           class="small-button"
                           disabled={busy}
-                          onClick={() => setAsk(r)}
+                          onClick={(e) => {
+                            box.openedBy(e.currentTarget);
+                            setAsk(r);
+                          }}
                         >
                           Go back to before this update
                         </button>
@@ -326,6 +330,7 @@ export function Updates() {
                 role="alertdialog"
                 aria-labelledby="updates-ask-h"
                 aria-describedby="updates-ask-d"
+                onKeyDown={box.escape(dismiss)}
               >
                 <p id="updates-ask-h" class="small-ask-h">
                   Go back to before {ask.name}?
@@ -337,7 +342,7 @@ export function Updates() {
                   <button type="button" class="small-button" onClick={confirmRollback}>
                     Go back and restart
                   </button>
-                  <button type="button" class="small-button" ref={keep} onClick={() => setAsk(null)}>
+                  <button type="button" class="small-button" ref={box.cancel} onClick={dismiss}>
                     Keep things as they are
                   </button>
                 </div>

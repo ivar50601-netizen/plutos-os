@@ -1,12 +1,15 @@
 // The Files app (board: PvFiles, a white window): places, devices and the Bin on the left;
-// breadcrumbs, a filter, a sort menu and a grid or list in the middle; a
-// preview pane; and "Ask Files" with agentd's answer drawn as the dock draws
+// breadcrumbs, a search (it filters the folder shown; Enter looks further in)
+// and a grid or list in the middle, with New folder, the sorting and the
+// folders that gather files from everywhere under "More"; a preview pane; and "Ask Files" with agentd's answer drawn as the dock draws
 // it. The page holds tokens only: every path stays in the host, and every name
 // the host or a folder gives is drawn as a text node, never as markup.
 //
 // Nothing here decides what is allowed. A drop, a paste, a rename and a delete
 // are requests; the host checks each one and says in words why it refused.
-// Delete forever exists only in the Bin and asks first.
+// Delete forever exists only in the Bin, and for what Delete left where it was
+// because its drive has no Bin (#478, only when the person pressed Delete, never
+// for the agent's files.move_to_bin). It always asks first.
 //
 // The agent reads Files by its keys (PAP): each row carries its file token in
 // its key (`files.item.<token>`), and the verbs take those tokens, never a
@@ -22,7 +25,7 @@
 // it is only shown. Compress, in the side panel and the menu, makes a zip of
 // what is chosen; the new one is chosen then, with its name open for changing.
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard } from "../../gen/AgentCard";
 import type { AppAgentReply } from "../../gen/apps/AppAgentReply";
 import type { BinEmptyAsk } from "../../gen/apps/BinEmptyAsk";
@@ -40,17 +43,21 @@ import type { PasteMode } from "../../gen/apps/PasteMode";
 import type { Place } from "../../gen/apps/Place";
 import type { PlaceKind } from "../../gen/apps/PlaceKind";
 import type { Preview } from "../../gen/apps/Preview";
+import type { SearchStop } from "../../gen/apps/SearchStop";
 import type { SmartFolder } from "../../gen/apps/SmartFolder";
+import type { TrashDone } from "../../gen/apps/TrashDone";
 import type { Where } from "../../gen/Where";
-import { followContrast } from "../../lib/a11y";
-import { appCall, onAppMenu, onHostEvent } from "@plutos/app/appbridge";
+import { appCall, onAppMenu } from "@plutos/app/appbridge";
 import { registerVerb, type VerbResult } from "@plutos/app/pap/verbs";
 import { Button } from "@plutos/app/components/Button";
 import { LogoMark } from "@plutos/app/components/Logo";
 import { Card } from "@plutos/app/components/Card";
-import { Menu } from "@plutos/app/components/Menu";
+import type { MenuItem } from "@plutos/app/components/Menu";
 import { type AppApi, startApp } from "@plutos/app";
 import { documentsChanged, failed, refused, startPap, useSettle } from "@plutos/app/frame/pap";
+import { LineIcon } from "../../lib/LineIcon";
+import { MoreMenu } from "../../lib/MoreMenu";
+import { exact, near } from "../../lib/when";
 import { fmtSize, words } from "./words";
 import { ZipLines, ZipPanel, type Zips } from "./zip";
 import "./files.css";
@@ -83,16 +90,7 @@ function report(what: string, e: unknown): void {
 
 // ---- small helpers ---------------------------------------------------------
 
-const two = (n: number): string => String(n).padStart(2, "0");
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** The time today, the date otherwise (Unix seconds, the person's clock). */
-export function when(at: number): string {
-  const d = new Date(at * 1000);
-  const now = new Date();
-  const today = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-  return today ? `${two(d.getHours())}:${two(d.getMinutes())}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
-}
+const countWords = (n: number): string => (n === 1 ? "1 item" : `${n.toLocaleString("en")} items`);
 
 const KIND_WORDS: Record<Entry["kind"], string> = {
   folder: "Folder",
@@ -148,6 +146,15 @@ export function sortRows(rows: Row[], key: SortKey, descending: boolean): Row[] 
     return d !== 0 ? dir * d : byName(a, b);
   });
 }
+
+/** The folders that gather files from everywhere. Recent is a place too, so
+ * the side bar has it. */
+const SMART_WORDS: Record<SmartFolder, string> = {
+  recent: "Recent",
+  pictures: "All pictures",
+  documents: "All documents",
+  large_files: "Large files",
+};
 
 function Glyph({ kind }: { kind: Entry["kind"] }) {
   const folder = kind === "folder";
@@ -238,6 +245,12 @@ interface Kept {
   zip_done?: boolean;
 }
 
+/** The question for what couldn't go to the Bin because its drive has none (#478): the only
+ * place this is said. `drives`: how many drives those items are on. */
+const noBinForever = (n: number, drives: number): string =>
+  `${drives > 1 ? "These drives have no Bin." : "This drive has no Bin."} Delete ${n === 1 ? "1 item" : `${n} items`} for good? This can't be undone.`;
+/** What the agent hears when the item it chose has no Bin: it stays, and only the person can delete it. */
+const NO_BIN_FOR_AGENT = "That item's drive has no Bin, so it stayed where it is.";
 const forever = (n: number): string =>
   n === 1
     ? "Delete 1 item forever? Snapshots don't cover the bin, so this can't be undone."
@@ -255,6 +268,8 @@ function Files({ app }: { app: AppApi }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [moved, setMoved] = useState<MovedItem[]>([]);
   const [next, setNext] = useState<number | null>(null);
+  /** The search or smart folder shown stopped before it looked everywhere (#480). */
+  const [stopped, setStopped] = useState<SearchStop | null>(null);
   const [listToken, setListToken] = useState("");
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string[]>([]);
@@ -264,7 +279,8 @@ function Files({ app }: { app: AppApi }) {
   const [filter, setFilter] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [showPreview, setShowPreview] = useState(true);
-  const [sortOpen, setSortOpen] = useState(false);
+  /** The search field is open (it is a button until then, as drawn). */
+  const [finding, setFinding] = useState(false);
   const [renaming, setRenaming] = useState<{ token: string; value: string } | null>(null);
   const [card, setCard] = useState<CardState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -282,12 +298,21 @@ function Files({ app }: { app: AppApi }) {
   const filterRef = useRef<HTMLInputElement>(null);
   const askRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const sortBtn = useRef<HTMLButtonElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
+  const connectRef = useRef<HTMLInputElement>(null);
+  const connectButtonRef = useRef<HTMLButtonElement>(null);
+  /** The server address box was closed with Esc: its button gets the keyboard back. */
+  const connectBack = useRef(false);
   const loadSeq = useRef(0);
   const previewSeq = useRef(0);
   const statusTimer = useRef<number | undefined>(undefined);
   const answering = useRef(false);
+  /** A delete for good is under way (the ref for the handlers, the state for the buttons). */
+  const forgetting = useRef(false);
+  const [forgettingShown, setForgettingShown] = useState(false);
+  /** The card shown now, for what ends after an await. */
+  const cardNow = useRef<CardState | null>(null);
+  cardNow.current = card;
   const dragging = useRef<string[]>([]);
   const selectAfter = useRef<string | null>(null);
   /** A new name that is on its way, and the token of what gets it. */
@@ -357,6 +382,7 @@ function Files({ app }: { app: AppApi }) {
       setCrumbs([{ label: "Bin", token: "" }]);
       setListToken("");
       setNext(null);
+      setStopped(null);
       setMoved(l.moved);
       setRows(
         l.items.map((i) => ({
@@ -368,6 +394,7 @@ function Files({ app }: { app: AppApi }) {
           is_dir: false,
           hidden: false,
           link_outside: false,
+          items: null,
           sub: [i.original_dir, days(i.goes_in_days)].filter((x) => x !== "").join(" · "),
         })),
       );
@@ -390,6 +417,8 @@ function Files({ app }: { app: AppApi }) {
     const here = l.crumbs.length > 0 ? l.crumbs[l.crumbs.length - 1]!.token : requested;
     setListToken(here);
     setNext(l.next_offset);
+    // `?? null`: a reply without the field is a page that looked everywhere.
+    if (!append) setStopped(l.stopped ?? null);
     setMoved([]);
     // What a job or New folder added since is in one of the later parts too.
     setRows((old) => (append ? [...old, ...l.entries.filter((e) => !old.some((r) => r.token === e.token))] : l.entries));
@@ -440,7 +469,10 @@ function Files({ app }: { app: AppApi }) {
     selectAfter.current = null;
     try {
       const l = (await appCall({ call: "files_smart", args: { which } })) as Listing;
-      if (seq === loadSeq.current) apply(l, { kind: "smart", which }, "", false);
+      if (seq !== loadSeq.current) return;
+      // The host names only Recent; the others are called what the menu calls them.
+      const crumbs = l.crumbs.length > 0 ? l.crumbs : [{ label: SMART_WORDS[which], token: "" }];
+      apply({ ...l, crumbs }, { kind: "smart", which }, "", false);
     } catch (e) {
       fail(e);
     }
@@ -520,6 +552,8 @@ function Files({ app }: { app: AppApi }) {
   }, [card]);
 
   const closeCard = () => {
+    // A delete for good that is under way can't be called off: its card stays until it ends.
+    if (forgetting.current) return;
     const c = card;
     if (c?.kind === "reply" && c.reply.kind === "card" && c.reply.data.kind === "needs_approval" && !answering.current) {
       // Closing is "Not now": nothing runs.
@@ -550,7 +584,8 @@ function Files({ app }: { app: AppApi }) {
   const submitAsk = (e: Event) => {
     e.preventDefault();
     const text = ask.trim();
-    if (text === "" || card?.kind === "pending") return;
+    // A delete for good is under way: its card stays until it ends (what was typed stays too).
+    if (text === "" || card?.kind === "pending" || forgetting.current) return;
     setAsk("");
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_ask", args: { text } }));
@@ -599,6 +634,11 @@ function Files({ app }: { app: AppApi }) {
 
   const done = (d: FilesDone) => {
     say(d.message, d.undoable);
+    void reload();
+  };
+  /** After files_trash: its message says nothing of what has no Bin, and may be empty. */
+  const trashed = (d: TrashDone) => {
+    if (d.message !== "") say(d.message, d.undoable);
     void reload();
   };
 
@@ -762,51 +802,79 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const trash = async () => {
-    const tokens = latest.current.selected;
+    // A delete for good is under way: no other question takes its card's place.
+    if (forgetting.current) return;
+    // Only what is on screen: what the filter hides stays where it is, though it is still chosen.
+    const { selected: s, rows: r } = latest.current;
+    const tokens = s.filter((t) => r.some((x) => x.token === t));
     if (tokens.length === 0) return;
     if (latest.current.view.kind === "bin") {
       setCard({ kind: "forever", tokens, message: forever(tokens.length) });
       return;
     }
     try {
-      done((await appCall({ call: "files_trash", args: { tokens } })) as FilesDone);
+      const d = (await appCall({ call: "files_trash", args: { tokens } })) as TrashDone;
+      trashed(d);
+      // What has no Bin stays where it is until the person says to delete it for good.
+      if (d.no_bin.length > 0) setCard({ kind: "forever", tokens: d.no_bin, message: noBinForever(d.no_bin.length, d.no_bin_drives) });
     } catch (e) {
       fail(e);
     }
   };
 
-  const deleteForever = async (tokens: string[]) => {
-    if (answering.current) return;
+  /** Delete forever, from the card `from` (the Bin's, or the one for a drive with no Bin). While
+   * it runs, Keep and Escape do nothing; when it ends it closes that card only, never one
+   * opened since. */
+  const deleteForever = async (from: CardState, tokens: string[]) => {
+    if (answering.current || forgetting.current) return;
     answering.current = true;
+    forgetting.current = true;
+    setForgettingShown(true);
     setBusy(true);
+    let ended: CardState | null = null;
     try {
       const d = (await appCall({ call: "files_delete_forever", args: { tokens } })) as FilesDone;
-      setCard(null);
       done(d);
-      focusList();
     } catch (e) {
-      setCard({ kind: "error", message: words(e) });
+      ended = { kind: "error", message: words(e) };
     }
+    forgetting.current = false;
+    setForgettingShown(false);
     answering.current = false;
     setBusy(false);
+    if (cardNow.current === from) {
+      setCard(ended);
+      if (ended === null) focusList();
+    } else if (ended !== null) {
+      say(ended.message);
+    }
   };
 
   const restore = async () => {
     const rs = chosen();
     if (rs.length === 0) return;
     let last: FilesDone | null = null;
+    let put = 0;
+    let refused = 0;
+    let why = "";
     for (const r of rs) {
       try {
         last = (await appCall({ call: "files_bin_restore", args: { token: r.token } })) as FilesDone;
+        put += 1;
       } catch (e) {
+        if (refused === 0) why = words(e);
+        refused += 1;
         fail(e);
       }
     }
-    if (last) say(last.message);
+    // Some put back and some not: the message says what is still in the Bin, and why.
+    if (last && refused > 0) say(`Put back ${countWords(put)}. ${countWords(refused)} ${refused === 1 ? "is" : "are"} still in the Bin: ${why}`);
+    else if (last) say(last.message);
     void loadBin(true);
   };
 
   const emptyBin = async () => {
+    if (forgetting.current) return;
     try {
       const a = (await appCall({ call: "files_bin_empty_request" })) as BinEmptyAsk;
       setCard({ kind: "empty-bin", ask: a });
@@ -833,6 +901,7 @@ function Files({ app }: { app: AppApi }) {
   };
 
   const putBack = (changeId: string) => {
+    if (forgetting.current) return;
     setCard({ kind: "pending" });
     void fromAgent(appCall({ call: "agent_undo", args: { change_id: changeId } }));
   };
@@ -842,7 +911,7 @@ function Files({ app }: { app: AppApi }) {
     if (parent === null) return;
     try {
       const e = (await appCall({ call: "files_new_folder", args: { parent, name: "New folder" } })) as Entry;
-      setRows((r) => [...r, e]);
+      setRows((r) => [...r, { ...e, items: 0 }]);
       setSelected([e.token]);
       setCursor(e.token);
       editName(e);
@@ -868,7 +937,7 @@ function Files({ app }: { app: AppApi }) {
     if (old === undefined || r.value === old.name || r.value.trim() === "") return;
     try {
       const e = await rename(r.token, r.value);
-      setRows((all) => all.map((x) => (x.token === r.token ? e : x)));
+      setRows((all) => all.map((x) => (x.token === r.token ? { ...e, items: x.items } : x)));
       setSelected([e.token]);
       setCursor(e.token);
     } catch (err) {
@@ -895,6 +964,7 @@ function Files({ app }: { app: AppApi }) {
       setView({ kind: "search", token });
       setRows(l.entries);
       setNext(null);
+      setStopped(l.stopped ?? null);
       setSelected([]);
       setCursor(null);
       setCrumbs([{ label: `Results for "${text.slice(0, 40)}"`, token }]);
@@ -904,22 +974,47 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
+  // The field takes the keyboard when it opens, and is a button again once it
+  // is empty and the keyboard is elsewhere.
+  useLayoutEffect(() => {
+    if (finding) filterRef.current?.focus();
+  }, [finding]);
+  useEffect(() => {
+    if (filter === "" && document.activeElement !== filterRef.current) setFinding(false);
+  }, [filter]);
+
   // ---- selection and keys -----------------------------------------------------------------
+
+  /** Where a choice made with Shift starts: the last thing chosen without it. */
+  const anchor = useRef<string | null>(null);
+  /** The anchor's place in `list`, or the cursor's when the anchor is no longer chosen. */
+  const rangeStart = (list: Row[]): number => {
+    const { selected: s, cursor: c } = latest.current;
+    const a = anchor.current;
+    const at = a !== null && s.includes(a) ? list.findIndex((x) => x.token === a) : -1;
+    if (at >= 0) return at;
+    anchor.current = c;
+    return list.findIndex((x) => x.token === c);
+  };
 
   const choose = (r: Row, how: "one" | "toggle" | "range") => {
     const list = latest.current.rows;
     if (how === "toggle") {
       setSelected((s) => (s.includes(r.token) ? s.filter((t) => t !== r.token) : [...s, r.token]));
+      anchor.current = r.token;
     } else if (how === "range" && latest.current.cursor !== null) {
-      const a = list.findIndex((x) => x.token === latest.current.cursor);
+      const a = rangeStart(list);
       const b = list.findIndex((x) => x.token === r.token);
       if (a >= 0 && b >= 0) {
         setSelected(list.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.token));
+        setCursor(r.token);
         return;
       }
       setSelected([r.token]);
+      anchor.current = r.token;
     } else {
       setSelected([r.token]);
+      anchor.current = r.token;
     }
     setCursor(r.token);
   };
@@ -943,12 +1038,15 @@ function Files({ app }: { app: AppApi }) {
     const at = list.findIndex((r) => r.token === latest.current.cursor);
     const to = at < 0 ? (delta > 0 ? 0 : list.length - 1) : Math.min(list.length - 1, Math.max(0, at + delta));
     const r = list[to]!;
-    if (extend && at >= 0) {
-      setSelected(list.slice(Math.min(at, to), Math.max(at, to) + 1).map((x) => x.token));
+    // With Shift, the choice runs from the anchor to the new place, so it grows and shrinks.
+    const from = extend && at >= 0 ? rangeStart(list) : -1;
+    if (from >= 0) {
+      setSelected(list.slice(Math.min(from, to), Math.max(from, to) + 1).map((x) => x.token));
       setCursor(r.token);
     } else {
       setSelected([r.token]);
       setCursor(r.token);
+      anchor.current = r.token;
     }
     document.getElementById(`row-${r.token}`)?.scrollIntoView({ block: "nearest" });
   };
@@ -958,7 +1056,6 @@ function Files({ app }: { app: AppApi }) {
     const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement;
     const ctrl = e.ctrlKey || e.metaKey;
     if (e.key === "Escape") {
-      if (sortOpen) return;
       if (zips.current?.dismiss()) {
         e.preventDefault();
       } else if (card !== null) {
@@ -978,8 +1075,10 @@ function Files({ app }: { app: AppApi }) {
     }
     if (ctrl && e.key.toLowerCase() === "f") {
       e.preventDefault();
-      filterRef.current?.focus();
-      filterRef.current?.select();
+      if (filterRef.current) {
+        filterRef.current.focus();
+        filterRef.current.select();
+      } else setFinding(true);
       return;
     }
     if (typing) return;
@@ -1257,6 +1356,14 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
+  // The server address box takes the keyboard when it opens, not each time the page redraws.
+  const connectOpen = connecting !== null;
+  useLayoutEffect(() => {
+    if (connectOpen) connectRef.current?.focus();
+    else if (connectBack.current) connectButtonRef.current?.focus();
+    connectBack.current = false;
+  }, [connectOpen]);
+
   const connect = async () => {
     const address = connecting?.trim() ?? "";
     if (address === "") return;
@@ -1308,7 +1415,7 @@ function Files({ app }: { app: AppApi }) {
     try {
       const e = (await appCall({ call: "files_new_folder", args: { parent, name } })) as Entry;
       // Shown at once if its folder still is; else the next listing has it.
-      if (here() === parent) addRow(e);
+      if (here() === parent) addRow({ ...e, items: 0 });
       return { status: "done", message: `Made the folder ${e.name}.` };
     } catch (e) {
       return failed(words(e));
@@ -1321,8 +1428,10 @@ function Files({ app }: { app: AppApi }) {
     if (!r) return refused(NOT_HERE);
     if (latest.current.renaming === token) return refused("That item is being renamed right now.");
     try {
-      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as FilesDone;
-      done(d);
+      const d = (await appCall({ call: "files_trash", args: { tokens: [token] } })) as TrashDone;
+      trashed(d);
+      // Never the question: deleting for good is the person's to do.
+      if (d.no_bin.length > 0) return failed(NO_BIN_FOR_AGENT);
       return d.count === 1 ? { status: "done", message: d.message } : failed(d.message || "That couldn't be moved to the Bin.");
     } catch (e) {
       fail(e);
@@ -1340,7 +1449,7 @@ function Files({ app }: { app: AppApi }) {
     if (name === r.name) return { status: "done", message: `It is already called ${name}.` };
     try {
       const e = await rename(token, name);
-      setRows((all) => all.map((x) => (x.token === token ? e : x)));
+      setRows((all) => all.map((x) => (x.token === token ? { ...e, items: x.items } : x)));
       setSelected((sel) => sel.map((t) => (t === token ? e.token : t)));
       setCursor((c) => (c === token ? e.token : c));
       return { status: "done", message: `Renamed to ${e.name}.` };
@@ -1457,10 +1566,12 @@ function Files({ app }: { app: AppApi }) {
             headingRef={headingRef}
             actions={
               <>
-                <Button primary busy={busy} onClick={() => void deleteForever(card.tokens)}>
-                  Delete forever
+                <Button primary busy={busy} onClick={() => void deleteForever(card, card.tokens)}>
+                  {forgettingShown ? "Deleting…" : "Delete forever"}
                 </Button>
-                <Button onClick={closeCard}>Keep them</Button>
+                <Button busy={forgettingShown} onClick={closeCard}>
+                  {card.tokens.length === 1 ? "Keep it" : "Keep them"}
+                </Button>
               </>
             }
           />
@@ -1492,7 +1603,7 @@ function Files({ app }: { app: AppApi }) {
                       <span class="r-name" title={r.name}>{r.name}</span>
                       <span class="r-folder" title={r.folder}>{r.folder}</span>
                       <span class="r-size">{r.size === null ? "" : fmtSize(r.size)}</span>
-                      <span class="r-date">{r.modified === null ? "" : when(r.modified)}</span>
+                      <span class="r-date">{r.modified === null ? "" : near(r.modified)}</span>
                     </button>
                   </li>
                 ))}
@@ -1591,6 +1702,10 @@ function Files({ app }: { app: AppApi }) {
     }
   };
 
+  // What kind each file is has a column only while the list is sorted by it
+  // (as drawn, it has none); a row's name for a screen reader always says it.
+  const kinds = layout === "list" && !inBin && sort.key === "kind";
+
   const renderRow = (r: Row) => {
     const isSel = selected.includes(r.token);
     const editing = renaming?.token === r.token;
@@ -1646,53 +1761,54 @@ function Files({ app }: { app: AppApi }) {
           </span>
         )}
         {r.sub !== undefined ? <span class="sub">{r.sub}</span> : null}
-        {layout === "list" && !r.is_dir && !inBin ? <span class="col size">{fmtSize(r.size)}</span> : null}
-        {layout === "list" && !inBin ? <span class="col kind">{r.is_dir ? "Folder" : KIND_WORDS[r.kind]}</span> : null}
-        {layout === "list" && r.modified > 0 ? <span class="col date">{when(r.modified)}</span> : null}
+        {layout === "list" && !inBin ? (
+          <span class="col size">{!r.is_dir ? fmtSize(r.size) : r.items === null ? "" : countWords(r.items)}</span>
+        ) : null}
+        {kinds ? <span class="col kind">{r.is_dir ? "Folder" : KIND_WORDS[r.kind]}</span> : null}
+        {layout === "list" && r.modified > 0 ? <span class="col date" title={exact(r.modified)}>{near(r.modified, r.is_dir)}</span> : null}
       </div>
     );
   };
 
-  const sortItems = [
-    ...SORTS.map((s) => ({
-      label: sort.key === s.key ? `${s.label} ✓` : s.label,
-      onSelect: () => {
-        setSort((o) => ({ key: s.key, descending: o.key === s.key ? o.descending : false }));
-        setSortOpen(false);
-        sortBtn.current?.focus();
-      },
-    })),
-    {
-      label: sort.descending ? "Largest or newest first ✓" : "Smallest or oldest first ✓",
-      onSelect: () => {
-        setSort((o) => ({ ...o, descending: !o.descending }));
-        setSortOpen(false);
-        sortBtn.current?.focus();
-      },
-    },
+  const moreItems: MenuItem[] = [
+    ...(canPaste ? [{ label: "New folder", papKey: "files.new_folder", onSelect: () => void newFolder() }] : []),
+    // The Bin keeps its own order, and is no place to look for files.
+    ...(inBin
+      ? []
+      : [
+          ...SORTS.map((s) => ({
+            label: sort.key === s.key ? `${s.label} ✓` : s.label,
+            group: "Sort by",
+            papKey: `files.sort.${s.key}`,
+            onSelect: () => setSort((o) => ({ key: s.key, descending: o.key === s.key ? o.descending : false })),
+          })),
+          {
+            label: sort.descending ? "Largest or newest first ✓" : "Smallest or oldest first ✓",
+            group: "Sort by",
+            papKey: "files.sort.order",
+            onSelect: () => setSort((o) => ({ ...o, descending: !o.descending })),
+          },
+          ...(["pictures", "documents", "large_files"] as const).map((which) => ({
+            label: view.kind === "smart" && view.which === which ? `${SMART_WORDS[which]} ✓` : SMART_WORDS[which],
+            group: "From everywhere",
+            papKey: `files.smart.${which}`,
+            onSelect: () => void showSmart(which),
+          })),
+        ]),
     {
       label: showHidden ? "Hide hidden files" : "Show hidden files",
-      onSelect: () => {
-        setShowHidden((s) => !s);
-        setSortOpen(false);
-        sortBtn.current?.focus();
-      },
+      papKey: "files.hidden",
+      separatorBefore: true,
+      onSelect: () => setShowHidden((s) => !s),
     },
-  ];
-
-  const smart: { which: SmartFolder; label: string }[] = [
-    { which: "recent", label: "Recent" },
-    { which: "pictures", label: "Pictures" },
-    { which: "documents", label: "Documents" },
-    { which: "large_files", label: "Large files" },
   ];
 
   return (
     <main class="files" aria-label="Files">
       <nav class="side" aria-label="Places">
         <ul class="places">
-          {places
-            .filter((p) => p.id !== "bin")
+          {/* Recent comes first, as drawn. */}
+          {[...places.filter((p) => p.id === "recent"), ...places.filter((p) => p.id !== "recent" && p.id !== "bin")]
             .map((p) => (
               <li key={p.id}>
                 <button
@@ -1739,7 +1855,14 @@ function Files({ app }: { app: AppApi }) {
           {drives.length === 0 && <li class="none">No drives</li>}
         </ul>
         {connecting === null ? (
-          <button type="button" class="place quiet-place" data-pap-key="files.connect" data-pap-see-only="" onClick={() => setConnecting("")}>
+          <button
+            ref={connectButtonRef}
+            type="button"
+            class="place quiet-place"
+            data-pap-key="files.connect"
+            data-pap-see-only=""
+            onClick={() => setConnecting("")}
+          >
             Connect to a server…
           </button>
         ) : (
@@ -1760,10 +1883,11 @@ function Files({ app }: { app: AppApi }) {
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
+                  connectBack.current = true;
                   setConnecting(null);
                 }
               }}
-              ref={(el) => el?.focus()}
+              ref={connectRef}
             />
             <button type="submit" class="btn">
               Connect
@@ -1810,57 +1934,7 @@ function Files({ app }: { app: AppApi }) {
               );
             })}
           </nav>
-          <input
-            ref={filterRef}
-            class="filter"
-            type="search"
-            aria-label="Filter this folder"
-            data-pap-key="files.filter"
-            placeholder="Filter"
-            value={filter}
-            onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void runSearch();
-              }
-            }}
-          />
-          <div class="menu-wrap">
-            <button
-              type="button"
-              class="tool"
-              ref={sortBtn}
-              data-pap-key="files.sort"
-              aria-haspopup="menu"
-              aria-expanded={sortOpen ? "true" : "false"}
-              aria-controls={sortOpen ? "sort-menu" : undefined}
-              onClick={() => setSortOpen((o) => !o)}
-            >
-              Sort
-            </button>
-            {sortOpen && (
-              <Menu
-                id="sort-menu"
-                label="Sort"
-                items={sortItems}
-                start="first"
-                onClose={() => {
-                  setSortOpen(false);
-                  sortBtn.current?.focus();
-                }}
-              />
-            )}
-          </div>
-          <div class="toggle" role="group" aria-label="Layout">
-            <button type="button" class="tool" data-pap-key="files.layout.grid" aria-pressed={layout === "grid" ? "true" : "false"} onClick={() => setLayout("grid")}>
-              Grid
-            </button>
-            <button type="button" class="tool" data-pap-key="files.layout.list" aria-pressed={layout === "list" ? "true" : "false"} onClick={() => setLayout("list")}>
-              List
-            </button>
-          </div>
-          {inBin ? (
+          {inBin && (
             <>
               <button type="button" class="tool" data-pap-key="files.restore" disabled={selected.length === 0} onClick={() => void restore()}>
                 Put back
@@ -1869,35 +1943,66 @@ function Files({ app }: { app: AppApi }) {
                 Empty Bin
               </button>
             </>
+          )}
+          {finding ? (
+            <input
+              ref={filterRef}
+              class="filter"
+              type="search"
+              aria-label="Filter this folder"
+              data-pap-key="files.filter"
+              placeholder="Filter"
+              value={filter}
+              onInput={(e) => setFilter((e.target as HTMLInputElement).value)}
+              onBlur={() => {
+                if (filter === "") setFinding(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void runSearch();
+                }
+              }}
+            />
           ) : (
-            <button type="button" class="tool" data-pap-key="files.new_folder" disabled={!canPaste} onClick={() => void newFolder()}>
-              New folder
+            <button type="button" class="icon-tool" data-pap-key="files.find" aria-label="Search this folder" title="Search this folder" onClick={() => setFinding(true)}>
+              <LineIcon name="search" />
             </button>
           )}
-        </header>
-
-        {!inBin && (
-          <div class="smart" role="group" aria-label="Quick folders">
-            {smart.map((s) => (
+          <div class="toggle" role="group" aria-label="Layout">
+            {(["grid", "list"] as const).map((l) => (
               <button
-                key={s.which}
+                key={l}
                 type="button"
-                class="chip"
-                data-pap-key={`files.smart.${s.which}`}
-                aria-pressed={view.kind === "smart" && view.which === s.which ? "true" : "false"}
-                onClick={() => void showSmart(s.which)}
+                class="icon-tool"
+                data-pap-key={`files.layout.${l}`}
+                aria-label={l === "grid" ? "Grid" : "List"}
+                title={l === "grid" ? "Grid" : "List"}
+                aria-pressed={layout === l ? "true" : "false"}
+                onClick={() => setLayout(l)}
               >
-                {s.label}
+                <LineIcon name={l} />
               </button>
             ))}
           </div>
-        )}
+          <MoreMenu id="files-more" label="More" papKey="files.menu" items={moreItems} />
+        </header>
 
         <div class={showPreview ? "body" : "body no-preview"}>
           <div class="listwrap">
+            {stopped !== null && (
+              // "Nothing found." alone would say the file isn't there; the search only didn't get to it.
+              <p class="stopped" role="status">
+                {loading || filter !== "" || shown.length > 0
+                  ? "The search stopped early, so some files may be missing."
+                  : rows.length > 0
+                    ? "Only hidden files were found, and the search stopped early, so some files may be missing."
+                    : "Nothing found, but the search stopped early, so some files may be missing."}
+              </p>
+            )}
             <div
               ref={listRef}
-              class={`list ${layout}`}
+              class={`list ${layout === "grid" ? "grid" : "rows"}${kinds ? " kinds" : ""}`}
               data-pap-key="files.list"
               role="listbox"
               aria-label={inBin ? "Bin" : "Files"}
@@ -1909,7 +2014,7 @@ function Files({ app }: { app: AppApi }) {
               }}
             >
               {shown.map(renderRow)}
-              {!loading && shown.length === 0 && (
+              {!loading && shown.length === 0 && (stopped === null || filter !== "") && (
                 <p class="empty">
                   {filter !== "" ? "Nothing here matches the filter." : inBin ? "The Bin is empty." : view.kind === "search" ? "Nothing found." : "This folder is empty."}
                 </p>
@@ -1961,7 +2066,7 @@ function Files({ app }: { app: AppApi }) {
                 {(only.kind !== "archive" || only.link_outside || seen !== null) && (
                   <p class="soft">
                     {only.is_dir ? "Folder" : `${KIND_WORDS[only.kind]}${only.size > 0 ? ` · ${fmtSize(only.size)}` : ""}`}
-                    {only.modified > 0 ? ` · ${when(only.modified)}` : ""}
+                    {only.modified > 0 ? ` · ${exact(only.modified)}` : ""}
                   </p>
                 )}
                 {only.link_outside && <p class="soft">{LINK_OUTSIDE_WORDS}</p>}
@@ -2026,12 +2131,4 @@ function Files({ app }: { app: AppApi }) {
   );
 }
 
-// High contrast (hc.css) when the system asks for it, or when the host says
-// {"event":"contrast","data":{"high":true}}, as Clock does: the white page's
-// lines turn ink and its quiet words deepen.
-const contrast = followContrast();
-onHostEvent((e) => {
-  const event = e as { event?: unknown; data?: { high?: unknown } } | null;
-  if (event?.event === "contrast") contrast(event.data?.high === true);
-});
 startApp((app) => <Files app={app} />, { look: "light" });

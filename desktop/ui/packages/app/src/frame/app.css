@@ -23,6 +23,14 @@
   --focus-ring: 2px solid var(--brand);
 }
 
+/* The host refused the start-up handshake: a plain message, not an empty window. */
+.app-start-failed {
+  margin: auto;
+  padding: 24px;
+  max-width: 28em;
+  text-align: center;
+}
+
 /* Reduced motion: nothing in a built-in app moves or fades when the person
    asked for less (the Files "working" dot stays, steady). */
 @media (prefers-reduced-motion: reduce) {

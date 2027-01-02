@@ -73,6 +73,7 @@ const NAMES: &[&str] = &[
     "docs.rewrite",
     "apps.install",
     "apps.uninstall",
+    "apps.update",
     "apps.remove_made",
     "storage.delete",
     "storage.cleanup",
@@ -125,6 +126,7 @@ fn the_list_is_exactly_what_the_plan_says() {
             "docs.rewrite",
             "apps.install",
             "apps.uninstall",
+            "apps.update",
             "apps.remove_made"
         ]
     );

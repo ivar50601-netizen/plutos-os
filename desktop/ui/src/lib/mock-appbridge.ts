@@ -8,10 +8,11 @@
 import type { AppCall } from "../gen/apps/AppCall";
 import type { AppEnvelope } from "../gen/apps/AppEnvelope";
 import type { CalcState } from "../gen/apps/CalcState";
-import type { ClockAlarm } from "../gen/apps/ClockAlarm";
-import type { ClockFound } from "../gen/apps/ClockFound";
-import type { ClockTimer } from "../gen/apps/ClockTimer";
-import type { ClockView } from "../gen/apps/ClockView";
+import type { ClockAlarm } from "../../../apps/clock/ui/gen/ClockAlarm";
+import type { ClockCall } from "../../../apps/clock/ui/gen/ClockCall";
+import type { ClockFound } from "../../../apps/clock/ui/gen/ClockFound";
+import type { ClockTimer } from "../../../apps/clock/ui/gen/ClockTimer";
+import type { ClockView } from "../../../apps/clock/ui/gen/ClockView";
 import type { ConvCategory } from "../gen/apps/ConvCategory";
 import type { HistoryRow } from "../gen/apps/HistoryRow";
 import type { JobEnd } from "../gen/apps/JobEnd";
@@ -20,7 +21,7 @@ import type { NotesSummary } from "../gen/apps/NotesSummary";
 import type { Recovered } from "../gen/apps/Recovered";
 import type { UnitGroup } from "../gen/apps/UnitGroup";
 import type { ZipView } from "../gen/apps/ZipView";
-import { DAYS, readTime, timeText } from "../apps/clock/entry";
+import { DAYS, readTime, timeText } from "../../../apps/clock/ui/entry";
 import { cellRef } from "../apps/sheets/types";
 
 export interface MockNote {
@@ -31,6 +32,18 @@ export interface MockNote {
   updated: number;
   /** What a start-up recovery replaced. */
   backup?: string;
+}
+
+/** Sheets: a chart the mock workbook has on sheet 0, drawn from cells of one column. */
+export interface MockChart {
+  id: number;
+  kind: "bar" | "line" | "pie";
+  title: string;
+  anchor: [number, number];
+  size: [number, number];
+  /** "B2:B5" */
+  values: string;
+  labels: string;
 }
 
 /** Sheets: one workbook the host holds, for the PAP tests. */
@@ -46,8 +59,10 @@ export interface MockBook {
   formats?: Record<string, string>;
   /** The sheets after sheet 0. */
   others?: { name: string; cells: Record<string, string>; charts?: number }[];
-  /** How many charts sheet 0 has. */
-  charts?: number;
+  /** The charts sheet 0 has, or how many (with nothing in them). */
+  charts?: number | MockChart[];
+  /** The charts taken off it, as the module keeps them: with their places in the list. */
+  off?: { at: number; chart: MockChart }[];
   /** What `sheets_look` says (default "off"). */
   look?: "off" | "same" | "ask";
   /** How long each `sheets_window` takes to answer, in ms. */
@@ -62,6 +77,10 @@ export interface MockItem {
   /** The folder it is in; null for a place (Home). */
   parent: string | null;
   is_dir: boolean;
+  /** In bytes; 1200 when unset. */
+  size?: number;
+  /** Unix seconds; a day in 2023 when unset. */
+  modified?: number;
 }
 
 /** Files: a zip, and what the host says about it. */
@@ -95,6 +114,12 @@ export interface MockFs {
   ended?: JobEnd[];
   /** The token of what each job made, for its Undo. */
   made?: Record<number, string>;
+  /** The items on a drive that has no Bin: `files_trash` leaves them where they are. */
+  noBin?: string[];
+  /** How many drives those are on (1 when unset). */
+  noBinDrives?: number;
+  /** Which limit `files_search` and `files_smart` say they stopped at (none: they looked everywhere). */
+  stopped?: "time" | "items" | "depth" | "results";
 }
 
 /** Clock: what the host has. Every `clock_*` call works on it, when set. A change is told with a
@@ -125,12 +150,18 @@ export interface MockApp {
   grouping: "western" | "indian";
   history: HistoryRow[];
   /** Canned answers by call name (Settings' pages): a value, or a host
-   * refusal as `{ err: "words" }`. A call with none falls through to the
-   * Calculator and Notes answers, else null. */
+   * refusal as `{ err: "words" }`. "prefs_get:<key>" and "prefs_set:<key>"
+   * answer one setting, ahead of the plain call name. A call with none falls
+   * through to the Calculator and Notes answers, else null. */
   replies: Record<string, unknown>;
   /** How long the answer to a call takes to reach the page, by call name
    * (ms): the host did it at once. */
   delays: Record<string, number>;
+  /** Calls, by name, whose answer waits until `release` lets it go; the host does the
+   * work only then (what they change is still there until it does). */
+  held: string[];
+  /** Answers every held call of that name, and holds no more. */
+  release(call: string): void;
   /** Sheets: the workbook every `sheets_*` call works on, when set. */
   book: MockBook | null;
   /** The files exports made beside their document, by name. */
@@ -252,8 +283,11 @@ function group(int: string, g: "western" | "indian"): string {
 
 function format(v: number, g: "western" | "indian"): string {
   if (v === 0) return "0";
+  // As the host does: 12 digits, and an exponent from 1e+12 up and below 1e-6.
+  const [mant, power] = Math.abs(v).toExponential(11).split("e") as [string, string];
+  const exp = Number(power);
+  if (exp < -6 || exp >= 12) return `${v < 0 ? "-" : ""}${mant.replace(/\.?0+$/, "")}e${exp < 0 ? "-" : "+"}${Math.abs(exp)}`;
   const s = String(Number.parseFloat(Math.abs(v).toPrecision(12)));
-  if (s.includes("e")) return (v < 0 ? "-" : "") + s;
   const [int, frac] = s.split(".");
   return (v < 0 ? "-" : "") + group(int!, g) + (frac ? `.${frac}` : "");
 }
@@ -273,6 +307,9 @@ function convert(category: ConvCategory, from: string, to: string, value: string
   return (v * f[from]!) / f[to]!;
 }
 
+/** The calls `held` is holding, with what answers each. */
+let waiting: { call: string; answer: () => void }[] = [];
+
 const mock: MockApp = {
   notes: [],
   bin: [],
@@ -285,6 +322,13 @@ const mock: MockApp = {
   history: [],
   replies: {},
   delays: {},
+  held: [],
+  release(call: string) {
+    mock.held = mock.held.filter((c) => c !== call);
+    const go = waiting.filter((w) => w.call === call);
+    waiting = waiting.filter((w) => w.call !== call);
+    go.forEach((w) => w.answer());
+  },
   book: null,
   made: [],
   fs: null,
@@ -352,6 +396,18 @@ function setCell(book: MockBook, sheet: number, row: number, col: number, input:
 const bookIds = new Map<number | undefined, number>();
 let nextBook = 1;
 
+/** What the cells of a range in one column ("B2:B5") hold. */
+function column(book: MockBook, range: string): string[] {
+  const [from, to] = range.split(":").map((ref) => A1.exec(ref)!);
+  return Array.from({ length: Number(to![2]) - Number(from![2]) + 1 }, (_, i) => book.cells[`${from![1]}${Number(from![2]) + i}`] ?? "");
+}
+
+/** A chart as the module sends it. */
+function chartData(book: MockBook, { values, labels, ...c }: MockChart) {
+  const numbers = column(book, values).map((v) => (v === "" || Number.isNaN(Number(v)) ? null : Number(v)));
+  return { ...c, series: [{ name: c.title, range: values, values: numbers, labels: labels === "" ? [] : column(book, labels) }] };
+}
+
 /** The Sheets calls, answered from `mock.book` (null: not a Sheets call). */
 function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
   const base = book.name.replace(/\.[^.]*$/, "");
@@ -395,10 +451,39 @@ function answerBook(book: MockBook, body: AppCall): { ok: unknown } | null {
       return { ok: { state: book.look ?? "off" } };
     case "sheets_recover_find":
       return { ok: { found: false } };
-    case "sheets_charts":
-    {
-      const n = body.args.sheet === 0 ? (book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
-      return { ok: { charts: Array.from({ length: n }, () => ({ kind: "bar", title: "Marks", anchor: [0, 3], series: [] })) } };
+    case "sheets_charts": {
+      if (body.args.sheet === 0 && Array.isArray(book.charts)) return { ok: { charts: book.charts.map((c) => chartData(book, c)) } };
+      const n = body.args.sheet === 0 ? Number(book.charts ?? 0) : (book.others?.[body.args.sheet - 1]?.charts ?? 0);
+      return { ok: { charts: Array.from({ length: n }, (_, i) => ({ id: i + 1, kind: "bar", title: "Marks", anchor: [i * 10, 3], size: [9, 4], series: [] })) } };
+    }
+    case "sheets_chart_add": {
+      const a = body.args;
+      const all = (book.charts ??= []) as MockChart[];
+      const id = 100 + all.length;
+      all.push({ id, kind: a.kind, title: a.title, anchor: [30, 0], size: [9, 4], values: a.values, labels: a.labels ?? "" });
+      return { ok: { charts: all.map((c) => chartData(book, c)), added: id } };
+    }
+    case "sheets_chart_place": {
+      const a = body.args;
+      const c = (book.charts as MockChart[]).find((x) => x.id === a.chart);
+      if (!c) throw new HostErr("That chart isn't there any more.");
+      c.anchor = [a.row, a.col];
+      c.size = [a.rows, a.cols];
+      return { ok: null };
+    }
+    case "sheets_chart_remove": {
+      const all = book.charts as MockChart[];
+      const at = all.findIndex((c) => c.id === body.args.chart);
+      if (at < 0) throw new HostErr("That chart isn't there any more.");
+      (book.off ??= []).push({ at, chart: all.splice(at, 1)[0]! });
+      return { ok: null };
+    }
+    case "sheets_chart_restore": {
+      const i = (book.off ?? []).findIndex((o) => o.chart.id === body.args.chart);
+      if (i < 0) throw new HostErr("That chart isn't there any more.");
+      const { at, chart } = book.off!.splice(i, 1)[0]!;
+      (book.charts as MockChart[]).splice(at, 0, chart);
+      return { ok: null };
     }
     case "sheets_autosave":
       return { ok: null };
@@ -417,10 +502,10 @@ function itemOf(fs: MockFs, token: string): MockItem {
   return it;
 }
 
-function entryOf(it: MockItem) {
+function entryOf(fs: MockFs, it: MockItem) {
   const ext = /\.([a-z0-9]+)$/i.exec(it.name)?.[1]?.toLowerCase();
   const kind = it.is_dir ? "folder" : ext === "pdf" ? "pdf" : ext === "txt" ? "text" : ext === "docx" ? "document" : ext === "zip" ? "archive" : "other";
-  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : 1200, modified: 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false };
+  return { token: it.token, name: it.name, kind, size: it.is_dir ? 0 : (it.size ?? 1200), modified: it.modified ?? 1_700_000_000, is_dir: it.is_dir, hidden: it.name.startsWith("."), link_outside: false, items: it.is_dir ? fs.items.filter((x) => x.parent === it.token && !x.name.startsWith(".")).length : null };
 }
 
 const PLACE_KINDS = ["home", "desktop", "documents", "downloads", "pictures", "music", "videos", "recent", "bin"];
@@ -459,7 +544,29 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       // A file's token lists the folder it is in.
       const it = itemOf(fs, body.args.token);
       const dir = it.is_dir ? it : itemOf(fs, it.parent!);
-      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map(entryOf), next_offset: null } };
+      if (fs.places.some((p) => p.id === "recent" && p.token === dir.token)) {
+        const files = fs.items.filter((x) => !x.is_dir).map((x) => entryOf(fs, x));
+        return { ok: { crumbs: crumbs(dir.token), entries: files.sort((a, b) => b.modified - a.modified), next_offset: null, stopped: fs.stopped ?? null } };
+      }
+      return { ok: { crumbs: crumbs(dir.token), entries: fs.items.filter((x) => x.parent === dir.token).map((x) => entryOf(fs, x)), next_offset: null, stopped: null } };
+    }
+    case "files_smart": {
+      const { which } = body.args;
+      const entries = fs.items
+        .filter((x) => !x.is_dir)
+        .map((x) => entryOf(fs, x))
+        .filter((e) => which === "recent" || (which === "documents" && (e.kind === "document" || e.kind === "pdf")) || (which === "large_files" && e.size >= 100_000_000));
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
+    }
+    case "files_search": {
+      // What is anywhere under the folder, by name (any case).
+      const under = (it: MockItem): boolean => {
+        for (let p = it.parent; p !== null; p = fs.items.find((x) => x.token === p)?.parent ?? null) if (p === body.args.token) return true;
+        return false;
+      };
+      const needle = body.args.text.trim().toLowerCase();
+      const entries = fs.items.filter((x) => under(x) && x.name.toLowerCase().includes(needle)).map((x) => entryOf(fs, x));
+      return { ok: { crumbs: [], entries, next_offset: null, stopped: fs.stopped ?? null } };
     }
     case "files_preview":
       if (fs.zips?.[itemOf(fs, body.args.token).token]) return { ok: { kind: "zip" } };
@@ -477,7 +584,7 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       named(body.args.name);
       const it: MockItem = { token: newToken(), name: unique(dir.token, body.args.name), parent: dir.token, is_dir: true };
       fs.items.push(it);
-      return { ok: entryOf(it) };
+      return { ok: entryOf(fs, it) };
     }
     case "files_rename": {
       const it = itemOf(fs, body.args.token);
@@ -492,18 +599,39 @@ function answerFs(fs: MockFs, body: AppCall): { ok: unknown } | null {
       const zip = fs.zips?.[it.token];
       if (zip) fs.zips![now.token] = zip;
       for (const [job, token] of Object.entries(fs.made ?? {})) if (token === it.token) fs.made![Number(job)] = now.token;
-      return { ok: entryOf(now) };
+      return { ok: entryOf(fs, now) };
     }
     case "files_trash": {
       let count = 0;
+      const no_bin: string[] = [];
       for (const t of body.args.tokens) {
         const it = fs.items.find((x) => x.token === t);
         if (!it || it.parent === null) continue;
+        if (fs.noBin?.includes(t)) {
+          no_bin.push(t);
+          continue;
+        }
         fs.items = fs.items.filter((x) => x !== it);
         fs.bin.push(it);
         count++;
       }
-      return { ok: { message: count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`, count, failed: body.args.tokens.length - count, undoable: count > 0 } };
+      // As the host: the message says nothing of what has no Bin.
+      const message = count === 0 ? "" : count === 1 ? "Moved 1 item to the Bin." : `Moved ${count} items to the Bin.`;
+      const no_bin_drives = no_bin.length === 0 ? 0 : (fs.noBinDrives ?? 1);
+      return { ok: { message, count, failed: body.args.tokens.length - count, undoable: count > 0, no_bin, no_bin_drives } };
+    }
+    case "files_delete_forever": {
+      // As the host: only what is in the Bin, or on a drive that has no Bin.
+      let count = 0;
+      for (const t of body.args.tokens) {
+        if (fs.noBin?.includes(t) && fs.items.some((x) => x.token === t)) fs.items = fs.items.filter((x) => x.token !== t);
+        else if (fs.bin.some((x) => x.token === t)) fs.bin = fs.bin.filter((x) => x.token !== t);
+        else continue;
+        count++;
+      }
+      const failed = body.args.tokens.length - count;
+      const message = count === 1 ? "Deleted 1 item." : `Deleted ${count} items.`;
+      return { ok: { message, count, failed, undoable: false } };
     }
     case "files_zip_look": {
       const { inside } = zipOf(body.args.token);
@@ -569,8 +697,9 @@ function daysText(days: number): string {
   return DAYS.filter((_, i) => days & (1 << i)).join(" and ");
 }
 
-function answerClock({ view, places, back }: MockClock, body: AppCall): { ok: unknown } | null {
-  if (!body.call.startsWith("clock_")) return null;
+function answerClock({ view, places, back }: MockClock, sent: { call: string }): { ok: unknown } | null {
+  if (!sent.call.startsWith("clock_")) return null;
+  const body = sent as ClockCall;
   if (view.ringer !== "here" && RINGER.test(body.call)) throw new HostErr(NO_RINGER);
   const now = Date.now();
   const passed = Math.max(0, now - (clockAt ?? now));
@@ -728,9 +857,25 @@ function answerDoc(body: AppCall): unknown {
   return r;
 }
 
+/** The `replies` name a call is answered by: "prefs_get:<key>" (or
+ * "prefs_set:<key>") when the test gave that setting its own answer, else the
+ * call's name. */
+function replyName(body: AppCall): string {
+  if (body.call === "prefs_get" || body.call === "prefs_set") {
+    const keyed = `${body.call}:${body.args.pref}`;
+    if (Object.prototype.hasOwnProperty.call(mock.replies, keyed)) return keyed;
+  }
+  return body.call;
+}
+
 function answer(body: AppCall): unknown {
-  if (Object.prototype.hasOwnProperty.call(mock.replies, body.call)) {
-    const r = mock.replies[body.call] as { err?: unknown } | null;
+  // Office: each recent file's picture, by its token.
+  if (body.call === "office_preview") {
+    return (mock.replies.office_preview as Record<string, unknown> | undefined)?.[body.args.token] ?? { state: "none", why: "gone" };
+  }
+  const name = replyName(body);
+  if (Object.prototype.hasOwnProperty.call(mock.replies, name)) {
+    const r = mock.replies[name] as { err?: unknown } | null;
     if (r && typeof r === "object" && typeof r.err === "string" && Object.keys(r).length === 1) {
       throw new HostErr(r.err);
     }
@@ -850,13 +995,28 @@ window.webkit = {
         const env = JSON.parse(message) as AppEnvelope;
         mock.calls.push(env.body);
         mock.tabs.push(env.tab);
+        if (mock.held.includes(env.body.call)) {
+          return new Promise((resolve) => {
+            const answer = () => {
+              try {
+                resolve({ id: env.id, ok: answerDoc(env.body), err: null });
+              } catch (e) {
+                if (!(e instanceof HostErr)) throw e;
+                resolve({ id: env.id, ok: null, err: e.message });
+              }
+            };
+            waiting.push({ call: env.body.call, answer });
+          });
+        }
+        const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
+        // A held-back answer is held back whether it is an answer or a refusal.
+        const reply = (answer: { id: number; ok: unknown; err: string | null }): Promise<unknown> =>
+          delay > 0 ? new Promise((resolve) => setTimeout(() => resolve(answer), delay)) : Promise.resolve(answer);
         try {
           const ok = answerDoc(env.body);
-          const delay = mock.delays[env.body.call] ?? (env.body.call === "sheets_window" ? (mock.book?.windowDelayMs ?? 0) : 0);
-          if (delay > 0) return new Promise((resolve) => setTimeout(() => resolve({ id: env.id, ok, err: null }), delay));
-          return Promise.resolve({ id: env.id, ok, err: null });
+          return reply({ id: env.id, ok, err: null });
         } catch (e) {
-          if (e instanceof HostErr) return Promise.resolve({ id: env.id, ok: null, err: e.message });
+          if (e instanceof HostErr) return reply({ id: env.id, ok: null, err: e.message });
           throw e;
         }
       },

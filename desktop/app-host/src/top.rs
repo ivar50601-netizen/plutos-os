@@ -14,11 +14,8 @@
 //! (`{"event": "tab", "data": {"tab": 1}}`); the page says what it shows with
 //! `app_set_tab`, and then the top marks it.
 //!
-//! The top follows the system's high contrast, and tells the page, which
-//! WebKit doesn't (it never matches `prefers-contrast`):
-//! `{"event": "contrast", "data": {"high": true}}`, once the page says it is
-//! ready (`app_ready`, just before the answer: a page listens from its
-//! start) and on every change.
+//! The top follows the system's high contrast by its window's `hc` class
+//! (`contrast.rs`, which tells the page too).
 //!
 //! In a window too narrow for everything the name goes first, then the tabs
 //! become one button with a menu. The window gets no narrower than that.
@@ -26,7 +23,8 @@
 //! The keyboard reaches the top from the page by Tab, and goes back by Tab or
 //! Esc. A shortcut pressed in the top (a key with Ctrl, as Ctrl+N) is the
 //! page's: the page gets it, and the keyboard with it. WebKit's own text view
-//! inside the page is kept out of the way (see `keep_out_of_tab_order`).
+//! inside the page is kept out of the way (`keep_out_of_tab_order` in
+//! `window.rs`).
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -35,20 +33,12 @@ use gtk4::accessible::{Property, State};
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{cairo, gdk, gio, glib, gsk};
-use pikko_app_bridge::AppId;
-use pikko_shell_core::a11y::{A11Y_SCHEMA, HIGH_CONTRAST_KEY};
 use serde_json::json;
 
 use crate::window::WindowHandle;
 
 /// What a page hears when it marks a tab its window hasn't got.
 const NO_SUCH_TAB: &str = "This window has no such tab.";
-
-/// The apps that draw their own top, each with its icon as the dock has it.
-const ICONS: &[(AppId, &[u8])] = &[(
-    AppId::Clock,
-    include_bytes!("../../ui/src/lib/appicons/org.pikkoos.Clock.svg"),
-)];
 
 // The design canvas, in px. Text is in points in the styles below, and grows
 // with the text size setting; the row and its tabs grow with it.
@@ -538,39 +528,6 @@ fn tab_event(tab: u8) -> String {
     json!({"event": "tab", "data": {"tab": tab}}).to_string()
 }
 
-/// What a page hears of the system's high contrast.
-fn contrast_event(high: bool) -> String {
-    json!({"event": "contrast", "data": {"high": high}}).to_string()
-}
-
-/// Marks `window` while the system asks for high contrast, and tells `page`
-/// when that changes. The settings it returns must be kept: they carry the
-/// signal.
-fn follow_contrast(window: &gtk4::ApplicationWindow, page: WindowHandle) -> Option<gio::Settings> {
-    // Looked up first: GSettings ends the process over a schema that is missing.
-    gio::SettingsSchemaSource::default()?.lookup(A11Y_SCHEMA, true)?;
-    let settings = gio::Settings::new(A11Y_SCHEMA);
-    let weak = window.downgrade();
-    let mark = move |high: bool| {
-        let Some(w) = weak.upgrade() else { return };
-        if high {
-            w.add_css_class("hc");
-        } else {
-            w.remove_css_class("hc");
-        }
-    };
-    let marks = mark.clone();
-    // Heard before the key is first read: GSettings needn't tell of a change
-    // to a key that was read before anyone listened.
-    settings.connect_changed(Some(HIGH_CONTRAST_KEY), move |s, _| {
-        let high = s.boolean(HIGH_CONTRAST_KEY);
-        marks(high);
-        page.emit(&contrast_event(high));
-    });
-    mark(settings.boolean(HIGH_CONTRAST_KEY));
-    Some(settings)
-}
-
 /// What is shown below the top: the page, or what stands in for it.
 fn page_below(handle: &gtk4::WindowHandle) -> Option<gtk4::Widget> {
     handle.next_sibling()
@@ -623,25 +580,6 @@ fn pass_keys_on(row: &Row, folded: &gtk4::MenuButton, handle: &gtk4::WindowHandl
     row.add_controller(keys);
 }
 
-/// WebKit keeps a text view of GTK's inside each web view, 0 px big, to
-/// read the key bindings it borrows from GTK. It could take the keyboard:
-/// Tab off the page's last part went there and stayed (Tab types into it),
-/// and never reached the top. It is kept out of the Tab order; WebKit hands
-/// it keys itself, wherever the keyboard is.
-fn keep_out_of_tab_order(page: &gtk4::Widget) {
-    if !page.is::<webkit6::WebView>() {
-        return;
-    }
-    let mut child = page.first_child();
-    while let Some(c) = child {
-        if c.is::<gtk4::TextView>() || c.is::<gtk4::Text>() {
-            c.set_focusable(false);
-            c.set_can_focus(false);
-        }
-        child = c.next_sibling();
-    }
-}
-
 /// A window's own top, and the place for the page below it.
 pub struct Top {
     /// The window's child: the row, then the page or what stands in for it.
@@ -654,17 +592,15 @@ pub struct Top {
     folded: gtk4::MenuButton,
     /// The menu of the one button: its state is the tab the page shows.
     choose: gio::SimpleAction,
-    /// Whom the top tells which tab was chosen, and the contrast.
-    page: WindowHandle,
-    contrast: Option<gio::Settings>,
 }
 
 impl Top {
-    /// Gives `window`, not shown yet, a top with `app`'s icon, `name` and
-    /// `tabs`. `page` hears which tab is chosen, and the contrast.
+    /// Gives `window`, not shown yet, a top with the app's `icon` (its
+    /// `icon.svg`, as the dock has it), `name` and `tabs`. `page` hears which
+    /// tab is chosen.
     pub fn new(
         window: &gtk4::ApplicationWindow,
-        app: AppId,
+        icon: &'static [u8],
         name: &str,
         tabs: &'static [&'static str],
         page: WindowHandle,
@@ -678,17 +614,14 @@ impl Top {
         unseen.set_visible(false);
         window.set_titlebar(Some(&unseen));
 
+        let svg = gtk4::Svg::from_bytes(&glib::Bytes::from_static(icon));
         let icon = gtk4::Image::builder()
             .pixel_size(ICON)
             .accessible_role(gtk4::AccessibleRole::Presentation)
             .build();
-        if let Some((_, svg)) = ICONS.iter().find(|(a, _)| *a == app) {
-            let svg = gtk4::Svg::from_bytes(&glib::Bytes::from_static(svg));
-            icon.set_paintable(Some(&svg));
-        }
+        icon.set_paintable(Some(&svg));
 
-        let tell = page.clone();
-        let on_tab = Rc::new(move |tab: u8| tell.emit_tagged(&tab.to_string(), &tab_event(tab)));
+        let on_tab = Rc::new(move |tab: u8| page.emit_tagged(&tab.to_string(), &tab_event(tab)));
         let strip = gtk4::Box::builder()
             .spacing(TAB_GAP)
             .accessible_role(gtk4::AccessibleRole::TabList)
@@ -776,22 +709,10 @@ impl Top {
             tabs: buttons,
             folded,
             choose,
-            contrast: follow_contrast(window, page.clone()),
-            page,
         };
         // The first one, until the page says otherwise; a top may have none.
         let _ = top.mark(0);
         top
-    }
-
-    /// Tells the page whether the system asks for high contrast. For when it
-    /// says it is ready: it hears nothing before.
-    pub fn tell_contrast(&self) {
-        let high = self
-            .contrast
-            .as_ref()
-            .is_some_and(|s| s.boolean(HIGH_CONTRAST_KEY));
-        self.page.emit(&contrast_event(high));
     }
 
     /// Shows `page` below the top, in place of what was there.
@@ -802,7 +723,6 @@ impl Top {
         if let Some(page) = page {
             page.set_vexpand(true);
             page.set_size_request(-1, LEAST_PAGE);
-            keep_out_of_tab_order(page);
             self.all.append(page);
         }
     }
@@ -1023,11 +943,6 @@ mod tests {
             heard(tab_event(2)),
             json!({"event": "tab", "data": {"tab": 2}})
         );
-        assert_eq!(
-            heard(contrast_event(true)),
-            json!({"event": "contrast", "data": {"high": true}})
-        );
-        assert_eq!(heard(contrast_event(false))["data"]["high"], false);
     }
 
     #[test]
@@ -1052,13 +967,19 @@ mod tests {
             ))
         };
         let every = rule("org.pikkoos.*", "yes").expect("the rule for every app");
-        for (app, _) in ICONS {
-            let own = rule(app.app_id(), "no");
-            assert!(own.is_some_and(|at| at > every), "{}", app.app_id());
+        // The apps that draw their own top: their manifests say top_tabs.
+        let own_tops: Vec<_> = pikko_apps_registry::APPS
+            .iter()
+            .filter(|e| e.top_icon.is_some())
+            .collect();
+        assert!(own_tops.iter().any(|e| e.id == "org.pikkoos.Clock"));
+        for entry in &own_tops {
+            let own = rule(entry.id, "no");
+            assert!(own.is_some_and(|at| at > every), "{}", entry.id);
         }
         assert_eq!(
             rc.matches(r#"serverDecoration="no""#).count(),
-            ICONS.len(),
+            own_tops.len(),
             "a window without any top"
         );
     }

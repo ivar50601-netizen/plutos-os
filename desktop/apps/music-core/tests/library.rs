@@ -138,6 +138,45 @@ fn tamil_titles_search_and_sort() {
 }
 
 #[test]
+fn search_ignores_case_beyond_a_to_z() {
+    let lib = Library::open_in_memory().unwrap();
+    for (i, t) in ["Été", "Песня", "Summer", "ÖL"].iter().enumerate() {
+        lib.insert_track(&track(&format!("{i}.mp3"), t), "")
+            .unwrap();
+    }
+    let titles = |q: &str| {
+        lib.tracks(q, 0, 50)
+            .into_iter()
+            .map(|t| t.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles("été"), ["Été"]);
+    assert_eq!(titles("ÉTÉ"), ["Été"]);
+    assert_eq!(titles("песня"), ["Песня"]);
+    assert_eq!(titles("ПЕС"), ["Песня"]);
+    assert_eq!(titles("summer"), ["Summer"]);
+    assert_eq!(titles("öl"), ["ÖL"]);
+    // Accents still count: "ete" is another word.
+    assert!(titles("ete").is_empty());
+    assert_eq!(titles("50%_").len(), 0, "LIKE's wildcards mean nothing");
+}
+
+#[test]
+fn count_says_how_many_match_beyond_a_page() {
+    let lib = Library::open_in_memory().unwrap();
+    for i in 0..150 {
+        lib.insert_track(&track(&format!("{i}.mp3"), &format!("Song {i:03}")), "")
+            .unwrap();
+    }
+    lib.insert_track(&track("x.mp3", "Été"), "").unwrap();
+    assert_eq!(lib.tracks("", 0, 100).len(), 100);
+    assert_eq!(lib.count(""), 151);
+    assert_eq!(lib.count("song 1"), 50);
+    assert_eq!(lib.count("ÉTÉ"), 1);
+    assert_eq!(lib.count("nothing like it"), 0);
+}
+
+#[test]
 fn record_play_changes_on_repeat() {
     use pikko_music_core::{Mix, build_mix};
     let lib = Library::open_in_memory().unwrap();

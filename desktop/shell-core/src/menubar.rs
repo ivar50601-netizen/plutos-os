@@ -201,16 +201,26 @@ pub fn clock_text(t: &LocalTime, f: ClockFormat) -> String {
     };
     let weekday = pick(&WEEKDAYS, t.weekday);
     let month = pick(&MONTHS, t.month);
-    let (hour, minute) = (t.hour % 24, t.minute % 60);
+    format!(
+        "{weekday} {} {month}  {}",
+        t.day,
+        time_text(t.hour, t.minute, f)
+    )
+}
+
+/// The time alone, as the menu bar shows it: "17:05", or "5:05 PM" in
+/// 12-hour format. The lock screen's clock is this.
+pub fn time_text(hour: u8, minute: u8, f: ClockFormat) -> String {
+    let (hour, minute) = (hour % 24, minute % 60);
     match f {
-        ClockFormat::H24 => format!("{weekday} {} {month}  {hour:02}:{minute:02}", t.day),
+        ClockFormat::H24 => format!("{hour:02}:{minute:02}"),
         ClockFormat::H12 => {
             let half = if hour < 12 { "AM" } else { "PM" };
             let h = match hour % 12 {
                 0 => 12,
                 h => h,
             };
-            format!("{weekday} {} {month}  {h}:{minute:02} {half}", t.day)
+            format!("{h}:{minute:02} {half}")
         }
     }
 }

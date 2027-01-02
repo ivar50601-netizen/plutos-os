@@ -246,6 +246,17 @@ impl Future for Answer {
 /// cleared from the widget right after it is read, and the answer's memory is
 /// wiped when it is dropped.
 pub async fn ask(parent: &gtk4::Window, title: &str, field_label: &str) -> Option<SecretString> {
+    ask_with(parent, title, field_label, "Save").await
+}
+
+/// [`ask`] with other words on the button that accepts (a framework app's
+/// `AppCtx::ask_secret`: Messages' "Sign in").
+pub async fn ask_with(
+    parent: &gtk4::Window,
+    title: &str,
+    field_label: &str,
+    accept: &str,
+) -> Option<SecretString> {
     let form = build(
         Some(parent),
         &Spec {
@@ -254,7 +265,7 @@ pub async fn ask(parent: &gtk4::Window, title: &str, field_label: &str) -> Optio
             field_label,
             user: None,
             remember: false,
-            accept: "Save",
+            accept,
         },
     );
     let slot = Rc::new(RefCell::new(Slot {
@@ -431,6 +442,124 @@ pub async fn ask_password_change(parent: &gtk4::Window) -> Option<PasswordFields
     for e in [&current, &new, &repeat] {
         e.set_text("");
     }
+    window.destroy();
+    answer
+}
+
+/// What the connector window returns: the server's address and, when one
+/// was typed, the token the service gave. The token is wiped when dropped.
+pub struct ConnectorFields {
+    pub address: String,
+    pub token: Option<SecretString>,
+}
+
+/// The native "Add a server by address" window (For developers, SPEC-0033):
+/// the address in an ordinary entry, a token in a `gtk::PasswordEntry`,
+/// drawn by `pikko-app` and never by a web page. Add, Enter, Cancel, Esc and
+/// the close box all end it exactly once; the token entry's own copy is
+/// cleared as soon as it is read. `None`: cancelled.
+pub async fn ask_connector(parent: &gtk4::Window) -> Option<ConnectorFields> {
+    let window = gtk4::Window::builder()
+        .title("Add a server by address")
+        .modal(true)
+        .resizable(false)
+        .default_width(420)
+        .build();
+    window.set_transient_for(Some(parent));
+
+    let body = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+    body.set_margin_top(20);
+    body.set_margin_bottom(20);
+    body.set_margin_start(20);
+    body.set_margin_end(20);
+    let intro = gtk4::Label::new(Some(
+        "The address of a remote MCP server. Plutos hasn't checked it: add only one you trust. \
+         It may only read until you allow changes, and each use asks you first.",
+    ));
+    intro.set_wrap(true);
+    intro.set_xalign(0.0);
+    body.append(&intro);
+
+    let address = gtk4::Entry::new();
+    address.set_placeholder_text(Some("https://"));
+    address.set_input_purpose(gtk4::InputPurpose::Url);
+    address.update_property(&[gtk4::accessible::Property::Label("Server address")]);
+    body.append(&address);
+    let token = gtk4::PasswordEntry::new();
+    token.set_show_peek_icon(true);
+    token.set_activates_default(true);
+    token.set_placeholder_text(Some("Token (if the service gave you one)"));
+    token.update_property(&[gtk4::accessible::Property::Label("Token")]);
+    body.append(&token);
+
+    let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    buttons.set_halign(gtk4::Align::End);
+    let cancel = gtk4::Button::with_label("Cancel");
+    let accept = gtk4::Button::with_label("Add");
+    accept.add_css_class("suggested-action");
+    buttons.append(&cancel);
+    buttons.append(&accept);
+    body.append(&buttons);
+    window.set_child(Some(&body));
+    window.set_default_widget(Some(&accept));
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<ConnectorFields>>();
+    let tx = Rc::new(RefCell::new(Some(tx)));
+    let finish = {
+        let window = window.clone();
+        Rc::new(move |fields: Option<ConnectorFields>| {
+            if let Some(tx) = tx.borrow_mut().take() {
+                window.set_visible(false);
+                let _ = tx.send(fields);
+            }
+        })
+    };
+    {
+        let finish = finish.clone();
+        cancel.connect_clicked(move |_| finish(None));
+    }
+    {
+        let finish = finish.clone();
+        let (a, t) = (address.clone(), token.clone());
+        accept.connect_clicked(move |_| {
+            // No address: stay open rather than send an empty one.
+            if a.text().trim().is_empty() {
+                a.grab_focus();
+                return;
+            }
+            let typed = t.text();
+            let fields = ConnectorFields {
+                address: a.text().trim().to_owned(),
+                token: (!typed.is_empty()).then(|| SecretString::new(typed.as_str())),
+            };
+            t.set_text("");
+            finish(Some(fields));
+        });
+    }
+    {
+        let finish = finish.clone();
+        window.connect_close_request(move |_| {
+            finish(None);
+            glib::Propagation::Stop
+        });
+    }
+    {
+        let keys = gtk4::EventControllerKey::new();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                finish(None);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        window.add_controller(keys);
+    }
+
+    window.present();
+    address.grab_focus();
+    let answer = rx.await.ok().flatten();
+    token.set_text("");
     window.destroy();
     answer
 }

@@ -33,9 +33,15 @@ pub fn default_socket_from(
 ) -> Result<PathBuf, SocketPathError> {
     let non_empty = |name: &str| env(name).filter(|v| !v.is_empty());
     match platform {
-        Platform::Linux => non_empty("XDG_RUNTIME_DIR")
-            .map(|d| PathBuf::from(d).join("pikko").join("agentd.sock"))
-            .ok_or(SocketPathError::NotFound),
+        Platform::Linux => {
+            let dir = non_empty("XDG_RUNTIME_DIR").ok_or(SocketPathError::NotFound)?;
+            let path = PathBuf::from(dir).join("pikko").join("agentd.sock");
+            if fits(&path) {
+                Ok(path)
+            } else {
+                Err(SocketPathError::TooLong)
+            }
+        }
         Platform::Mac => {
             // Not TMPDIR: launchd (brew services) usually starts agentd without it
             // while the user's terminal has it, and both must find the same socket.

@@ -19,6 +19,8 @@ use crate::generate::{DocGenerator, GenError, Rewrite, TEMPLATE_NOTICE, source};
 use crate::ipc::Where;
 use crate::text::strip_control;
 use crate::tool::{ActionPlan, Outcome, Tool, ToolContext, ToolError};
+use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
+
 use crate::undo::{CommandRunner, UndoError, run_command_with};
 
 const MAX_PROMPT_CHARS: usize = 4000;
@@ -135,11 +137,16 @@ impl DocsCreate {
 }
 
 /// A safe file name from a title the model chose.
-fn file_stem(title: &str) -> String {
+pub(crate) fn file_stem(title: &str) -> String {
     let mapped: String = title
         .chars()
         .map(|c| {
-            if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '(' | ')') {
+            // Marks (a Tamil or Hindi vowel sign, a virama, an accent typed as
+            // its own character) and the joiners are part of the letters.
+            if c.is_alphanumeric()
+                || is_combining_mark(c)
+                || matches!(c, ' ' | '-' | '_' | '(' | ')' | '\u{200c}' | '\u{200d}')
+            {
                 c
             } else {
                 ' '
@@ -147,18 +154,42 @@ fn file_stem(title: &str) -> String {
         })
         .collect();
     let words: Vec<&str> = mapped.split_whitespace().collect();
-    let joined: String = words.join(" ").chars().take(80).collect();
-    let joined = joined.trim().to_string();
-    if joined.is_empty() {
-        "Untitled".into()
-    } else {
+    let all: Vec<char> = words.join(" ").chars().collect();
+    // At most 80 characters, but never cut between a letter and its vowel
+    // sign, virama, accent or joiner: step back to the start of that letter.
+    let is_part = |c: char| is_combining_mark(c) || matches!(c, '\u{200c}' | '\u{200d}');
+    let mut end = all.len().min(80);
+    while end > 0 && end < all.len() && is_part(all[end]) {
+        end -= 1;
+    }
+    // A cut that leaves a virama at the end split a joined letter (ka + sha):
+    // drop it too. A title that simply ends in one ("தமிழ்") is left alone.
+    let cut = end < all.len();
+    while cut && end > 0 && canonical_combining_class(all[end - 1]) == 9 {
+        end -= 1;
+    }
+    let joined: String = all[..end].iter().collect();
+    // A joiner at either end joins nothing.
+    let joined = joined
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{200c}' | '\u{200d}'))
+        .to_string();
+    // A title with no letter or digit left (only marks, joiners or dashes)
+    // would make an invisible or odd name.
+    if joined.chars().any(char::is_alphanumeric) {
         joined
+    } else {
+        "Untitled".into()
     }
 }
 
 /// Saves bytes as a new file named after `stem`, never replacing anything:
 /// a number is added when the name is taken.
-fn write_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+pub(crate) fn write_new(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     for n in 1..=1000 {
         let name = if n == 1 {

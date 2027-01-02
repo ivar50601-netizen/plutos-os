@@ -38,7 +38,11 @@
 //! one line of `pap_schema::frame_to_json`, its string refs resolved
 //! through the snapshot's own strings. With WAIT_MS the helper is
 //! started first (a `PapConfig`) and the read waits that long, so apps'
-//! trees can come meanwhile.
+//! trees can come meanwhile. `DRIVE_PAP_SITES` (a JSON object of site to
+//! rights bits, `{"https://a.example": 7}`) is sent first as the sites'
+//! rights a text-loop session decided (`PapSites`, Task 44a): a browser's
+//! page is read by them. A named action (`PapInvoke`, `PapClick`) sends
+//! them too, before it reads.
 //!
 //! Among the requests, with the same helper all along (`t_pap_consumer.sh`):
 //! `pap-tree` reads the whole desktop as a session does (from the tree it
@@ -54,6 +58,13 @@
 //! when none came, and then asks nothing), then asks the helper for that
 //! canvas's picture (`PapCanvas`) and prints the answer. `pap-canvas-last`
 //! asks again for the last canvas found.
+//!
+//! `pap-canvas-loop:SECS[:GAP_MS]` (the canvas bench, PAP stage 6) asks for
+//! the last canvas found again and again for SECS seconds, GAP_MS apart (0,
+//! the default: back to back, so the helper's `canvas_fps` cap sets the
+//! pace), and prints one line, never the pictures:
+//! `{"canvas_loop":{"secs":S,"asks":N,"pictures":N,"errors":N,"ms":[...]}}`,
+//! with each ask's time in ms.
 //!
 //! Needs the helper binary built (`cargo build -p pikko-input-helper`), found
 //! beside this example's folder, or at `$PIKKO_INPUT_HELPER`.
@@ -135,6 +146,27 @@ async fn main() -> std::process::ExitCode {
             requests.push(Req::Canvas(Some(app.to_string())));
             continue;
         }
+        if let Some(spec) = text.strip_prefix("pap-canvas-loop:") {
+            let mut it = spec.splitn(2, ':').map(str::parse::<u64>);
+            match (it.next(), it.next()) {
+                (Some(Ok(secs)), gap) if (1..=3600).contains(&secs) => {
+                    let gap_ms = match gap {
+                        None => 0,
+                        Some(Ok(ms)) if ms <= 60_000 => ms,
+                        _ => {
+                            eprintln!("pap-canvas-loop's gap is 0 to 60000 ms: {text}");
+                            return std::process::ExitCode::from(2);
+                        }
+                    };
+                    requests.push(Req::CanvasLoop { secs, gap_ms });
+                    continue;
+                }
+                _ => {
+                    eprintln!("pap-canvas-loop takes 1 to 3600 seconds: {text}");
+                    return std::process::ExitCode::from(2);
+                }
+            }
+        }
         if text == "pap-canvas-last" {
             requests.push(Req::Canvas(None));
             continue;
@@ -185,11 +217,26 @@ async fn main() -> std::process::ExitCode {
             .with_pap_fd(cfg!(target_os = "linux")),
     )));
     if let Some(scope) = dump {
-        if let Some(ms) = wait {
-            if let Err(e) = remote.pap_config(Default::default()).await {
-                eprintln!("The helper didn't start: {e}");
+        if wait.is_some()
+            && let Err(e) = remote.pap_config(Default::default()).await
+        {
+            eprintln!("The helper didn't start: {e}");
+            return std::process::ExitCode::from(1);
+        }
+        if let Ok(text) = std::env::var("DRIVE_PAP_SITES") {
+            let sites: std::collections::BTreeMap<String, u8> = match serde_json::from_str(&text) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("DRIVE_PAP_SITES isn't an object of site to rights: {e}");
+                    return std::process::ExitCode::from(2);
+                }
+            };
+            if let Err(e) = remote.pap_sites(sites).await {
+                eprintln!("The helper didn't take the sites: {e}");
                 return std::process::ExitCode::from(1);
             }
+        }
+        if let Some(ms) = wait {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
         return match read_frames(&remote, scope).await {
@@ -269,6 +316,38 @@ async fn main() -> std::process::ExitCode {
                     None => continue,
                 }
             }
+            Req::CanvasLoop { secs, gap_ms } => {
+                let Some(node) = last_canvas else {
+                    eprintln!("pap-canvas-loop: no canvas found before it");
+                    return std::process::ExitCode::from(1);
+                };
+                let (mut pictures, mut errors, mut ms) = (0u64, 0u64, Vec::new());
+                let start = std::time::Instant::now();
+                let until = start + std::time::Duration::from_secs(secs);
+                while std::time::Instant::now() < until {
+                    let t = std::time::Instant::now();
+                    match remote.pap_canvas(node).await {
+                        Ok(_) => pictures += 1,
+                        Err(e) => {
+                            errors += 1;
+                            if errors == 1 {
+                                eprintln!("pap-canvas-loop: {e}");
+                            }
+                        }
+                    }
+                    ms.push((t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0);
+                    if gap_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+                    }
+                }
+                let line = serde_json::json!({"canvas_loop": {
+                    "secs": (start.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
+                    "asks": ms.len(), "pictures": pictures, "errors": errors,
+                    "gap_ms": gap_ms, "ms": ms,
+                }});
+                println!("{line}");
+                continue;
+            }
             Req::Named(n) => match n.request(&remote, &config).await {
                 Ok(request) => request,
                 Err(e) => {
@@ -301,6 +380,11 @@ enum Req {
     /// Find app ID's canvas (Some) or take the last one found (None), and
     /// ask for its picture.
     Canvas(Option<String>),
+    /// Ask for the last canvas's picture for `secs`, `gap_ms` apart.
+    CanvasLoop {
+        secs: u64,
+        gap_ms: u64,
+    },
 }
 
 /// Reads the tree into `seen` until the window keyed `window.<app>` holds a
@@ -537,6 +621,16 @@ impl Named {
             .pap_config(config.clone())
             .await
             .map_err(|e| format!("The helper didn't start: {e}"))?;
+        // A browser's page is used by the sites a session decided, as
+        // pap-dump reads it (Task 45m's cc tests press on pages).
+        if let Ok(text) = std::env::var("DRIVE_PAP_SITES") {
+            let sites: std::collections::BTreeMap<String, u8> = serde_json::from_str(&text)
+                .map_err(|e| format!("DRIVE_PAP_SITES isn't an object of site to rights: {e}"))?;
+            remote
+                .pap_sites(sites)
+                .await
+                .map_err(|e| format!("The helper didn't take the sites: {e}"))?;
+        }
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let read = PapRead {

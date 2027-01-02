@@ -9,6 +9,7 @@
 // For the agent, each cell that shows is keyed `sheet.cell.<A1>`; the cells
 // drawn just past the edges (to fill a partly scrolled row or column) are
 // not, so a key always names a cell one can see.
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { type CellData, cellRef, colName, COL_W, HEAD_H, HEAD_W, keyOf, ROW_H } from "./types";
 
@@ -27,6 +28,8 @@ export interface View {
 interface Props {
   totalRows: number;
   totalCols: number;
+  /** The sheet's own last column (the spare columns after it aren't it). */
+  lastCol: number;
   cells: Map<string, CellData>;
   /** Bumped whenever `cells` changed (the map is mutated in place). */
   version: number;
@@ -39,7 +42,10 @@ interface Props {
   onEdit(): void;
   onView(view: View): void;
   onUndo(): void;
+  onRedo(): void;
   gridRef: { current: HTMLDivElement | null };
+  /** What lies over the cells (the charts): told how far they are scrolled and how much room they have. */
+  over(view: { top: number; left: number; w: number; h: number }): ComponentChildren;
 }
 
 const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n));
@@ -105,9 +111,13 @@ export function Grid(p: Props) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-      if (e.key.toLowerCase() === "z" && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
         e.preventDefault();
         p.onUndo();
+      } else if (k === "y" || k === "z") {
+        e.preventDefault();
+        p.onRedo();
       }
       return;
     }
@@ -132,6 +142,8 @@ export function Grid(p: Props) {
         return stop(e, () => go(p.row - page, p.col));
       case "Home":
         return stop(e, () => go(p.row, 0));
+      case "End":
+        return stop(e, () => go(p.row, p.lastCol));
       case "F2":
         return stop(e, p.onEdit);
       case "Delete":
@@ -144,6 +156,8 @@ export function Grid(p: Props) {
 
   const rowTop = (r: number) => (r - firstRow) * ROW_H - (scroll.top - firstRow * ROW_H);
   const colLeft = (c: number) => (c - firstCol) * COL_W - (scroll.left - firstCol * COL_W);
+  // Focus stays on the grid; it names the selected cell while that cell is in the page.
+  const selectedShown = p.row >= firstRow && p.row < rowEnd && p.col >= firstCol && p.col < colEnd;
   const rows = [];
   for (let r = firstRow; r < rowEnd; r++) {
     const cells = [];
@@ -157,10 +171,11 @@ export function Grid(p: Props) {
       cells.push(
         <div
           key={c}
+          id={`cell-${cellRef(r, c)}`}
           role="gridcell"
           aria-colindex={c + 2}
           aria-selected={selected ? "true" : "false"}
-          aria-label={text === "" ? cellRef(r, c) : undefined}
+          aria-label={text === "" ? cellRef(r, c) : `${cellRef(r, c)}, ${text}`}
           class={`cell ${kind}${selected ? " sel" : ""}${data?.bold ? " bold" : ""}`}
           data-cell={cellRef(r, c)}
           data-pap-key={shows ? `sheet.cell.${cellRef(r, c)}` : undefined}
@@ -210,30 +225,34 @@ export function Grid(p: Props) {
   }
 
   return (
-    <div
-      ref={(el) => {
-        p.gridRef.current = el;
-      }}
-      class="grid"
-      role="grid"
-      tabIndex={0}
-      aria-label="Spreadsheet"
-      aria-rowcount={p.totalRows + 1}
-      aria-colcount={p.totalCols + 1}
-      onScroll={onScroll}
-      onKeyDown={onKeyDown}
-    >
-      <div class="sizer" role="presentation" style={{ width: `${HEAD_W + p.totalCols * COL_W}px`, height: `${HEAD_H + p.totalRows * ROW_H}px` }}>
-        <div class="viewport" role="presentation" style={{ width: `${size.w}px`, height: `${size.h}px` }}>
-          <div role="row" aria-rowindex={1} class="head-row" style={{ height: `${HEAD_H}px` }}>
-            <div class="corner" style={{ width: `${HEAD_W}px` }} role="columnheader" aria-colindex={1} aria-label="Row numbers" />
-            <div class="head-cells" role="presentation" style={{ left: `${HEAD_W}px` }}>
-              {heads}
+    <div class="grid-wrap">
+      <div
+        ref={(el) => {
+          p.gridRef.current = el;
+        }}
+        class="grid"
+        role="grid"
+        tabIndex={0}
+        aria-label="Spreadsheet"
+        aria-activedescendant={selectedShown ? `cell-${cellRef(p.row, p.col)}` : undefined}
+        aria-rowcount={p.totalRows + 1}
+        aria-colcount={p.totalCols + 1}
+        onScroll={onScroll}
+        onKeyDown={onKeyDown}
+      >
+        <div class="sizer" role="presentation" style={{ width: `${HEAD_W + p.totalCols * COL_W}px`, height: `${HEAD_H + p.totalRows * ROW_H}px` }}>
+          <div class="viewport" role="presentation" style={{ width: `${size.w}px`, height: `${size.h}px` }}>
+            <div role="row" aria-rowindex={1} class="head-row" style={{ height: `${HEAD_H}px` }}>
+              <div class="corner" style={{ width: `${HEAD_W}px` }} role="columnheader" aria-colindex={1} aria-label="Row numbers" />
+              <div class="head-cells" role="presentation" style={{ left: `${HEAD_W}px` }}>
+                {heads}
+              </div>
             </div>
+            {rows}
           </div>
-          {rows}
         </div>
       </div>
+      {p.over({ top: scroll.top, left: scroll.left, w: bodyW, h: bodyH })}
     </div>
   );
 }

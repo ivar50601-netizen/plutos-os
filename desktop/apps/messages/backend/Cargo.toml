@@ -1,0 +1,33 @@
+[package]
+name = "pikko-messages"
+description = "The Messages app's backend: a Matrix client (matrix-sdk) with end-to-end encryption, its session in the keyring, and a per-chat switch for the assistant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The registry turns it on for the app host: the computer's keyring (the
+# Secret Service) and the person's data folder. Without it the tests run
+# anywhere, with a keyring in memory.
+host = ["dep:secret-service"]
+# Test builds only, never packaged: a server may be a plain http:// address
+# (the local test server, desktop/apps/messages/tests/homeserver.sh). The app
+# host's test-hooks feature turns it on through the registry.
+test-hooks = []
+
+[dependencies]
+getrandom = "0.4"
+# 0.18.0 is the newest release whose minimum Rust (1.93) this repository
+# builds with; 0.19 and later need 1.96. Apache-2.0.
+matrix-sdk = { version = "=0.18.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "bundled-sqlite"] }
+plutos-app = { path = "../../../../core/plutos-app" }
+secret-service = { version = "~6.0", features = ["crypto-rust"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }
+
+[dev-dependencies]
+tempfile = "3"

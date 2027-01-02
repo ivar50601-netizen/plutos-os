@@ -430,6 +430,8 @@ fn invoke_deadline_is_u64_unix_ms() {
         }],
         change_id: String::new(),
         deadline_unix_ms: 1_765_000_000_123,
+        approved_risk: None,
+        expect: None,
     };
     let back = pb::Invoke::decode(inv.encode_to_vec().as_slice()).unwrap();
     assert_eq!(back.deadline_unix_ms, 1_765_000_000_123);

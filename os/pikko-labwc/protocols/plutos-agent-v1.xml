@@ -69,9 +69,20 @@
     src/pap/desktop.rs and logic.rs refuse_hidden_target).
 
     Apps learn only whether someone observes them, never who.
+
+    Version 2 (Plutos Browser's sites, Task 45h) adds only what is marked
+    since="2": plutos_agent_admin_v1.set_sites and
+    plutos_agent_scene_v1.sites. A scene has its provider's version, so
+    a provider bound at version 1 makes version-1 scenes, which never get
+    sites. Nothing of version 1 changes.
+
+    Version 3 (the looking dot) adds only plutos_agent_admin_v1.reading,
+    marked since="3": the admin is told which apps are being read. Only
+    the admin goes to version 3; the provider stays at 2, the consumer and
+    the capture at 1.
   </description>
 
-  <interface name="plutos_agent_provider_v1" version="1">
+  <interface name="plutos_agent_provider_v1" version="2">
     <description summary="makes scenes">
       One scene per wl_surface. The scene goes to consumers while the surface
       is a mapped window (or one of the shell's own surfaces, see get_scene)
@@ -109,7 +120,7 @@
     </request>
   </interface>
 
-  <interface name="plutos_agent_scene_v1" version="1">
+  <interface name="plutos_agent_scene_v1" version="2">
     <description summary="one window's tree">
       The provider writes PAP frames into the ring (the layout of pap-schema's
       ring module) and wakes the reader with the eventfd. If the surface is
@@ -208,6 +219,23 @@
       <arg name="request" type="uint"/>
       <arg name="node_hi" type="uint"/>
       <arg name="node_lo" type="uint"/>
+    </event>
+
+    <event name="sites" since="2">
+      <description summary="the sites the person allowed this app to show">
+        The list the admin last set for the scene's app with set_sites, in
+        the chunks it was set in, unread by the compositor: chunk is
+        NUL-separated ASCII origins, flags is set_sites' flags (first,
+        last). The whole list is the chunks from one with first to the next
+        with last; an app takes a list only when its last chunk comes. Sent
+        to every version-2 scene of the app that has a ring when a whole
+        list is set, and the current list to a scene when it gets its ring.
+        An app with no list set gets nothing. It is a hint for the app (so
+        it never builds the tree of a page it shouldn't); the consumer
+        stays the gate.
+      </description>
+      <arg name="chunk" type="array"/>
+      <arg name="flags" type="uint"/>
     </event>
   </interface>
 
@@ -407,7 +435,7 @@
     </event>
   </interface>
 
-  <interface name="plutos_agent_admin_v1" version="1">
+  <interface name="plutos_agent_admin_v1" version="3">
     <description summary="sets each app's rights">
       Privileged: offered only to clients without a security context, and
       among those only to Plutos's shell (a process whose executable is
@@ -451,10 +479,69 @@
     <request name="clear">
       <description summary="forget one app's entry">
         The app has no rights again, as if it had never had an entry. A
-        never_readable flag goes with the entry.
+        never_readable flag goes with the entry. The app's sites
+        (set_sites) are kept.
       </description>
       <arg name="app_id" type="string"/>
     </request>
+
+    <enum name="sites_flags" bitfield="true">
+      <entry name="first" value="1" summary="the first chunk of a list"/>
+      <entry name="last" value="2" summary="the last chunk of a list"/>
+    </enum>
+
+    <request name="set_sites" since="2">
+      <description summary="the sites an app may show (Plutos Browser)">
+        One chunk of the list of sites app_id's pages may be read on: chunk
+        is NUL-separated ASCII origins, at most 3072 bytes; flags is a
+        bitmask of sites_flags. A chunk with first starts a new list for the
+        app (a list being built is dropped); one without first adds to the
+        list being built, and is ignored when none is; with last the list is
+        whole: it replaces the app's list, and every version-2 scene of the
+        app with a ring gets its chunks as they came (the sites event). An
+        empty list is one empty chunk with first and last. The compositor
+        never reads the chunks. Ignored, and a list being built for the app
+        dropped: an app_id that is empty or longer than 255 bytes, a chunk
+        over 3072 bytes, a list for a new app when 64 apps have one, or one
+        that would take the lists of every app past 64 KiB. Lists stay when
+        the admin goes, as the rights table does.
+      </description>
+      <arg name="app_id" type="string"/>
+      <arg name="chunk" type="array"/>
+      <arg name="flags" type="uint"/>
+    </request>
+
+    <enum name="reading_flags" bitfield="true">
+      <entry name="more" value="1"
+        summary="more apps are read than the list names"/>
+    </enum>
+
+    <event name="reading" since="3">
+      <description summary="the apps whose trees are being read now">
+        The apps with at least one scene that a consumer subscribes to,
+        whether or not the window is on screen (another workspace, behind
+        other windows, minimized). apps is their identities (as
+        scene_added's app_id), each once and each followed by a NUL, in the
+        order their scenes were made live; empty when no app is read. The
+        shell's own surfaces are never listed. The list stops before an
+        identity that would take it past 3072 bytes, and flags then has
+        more.
+
+        Sent once right after the admin is bound, and again whenever the
+        list changes. Changes within one turn of the compositor's event
+        loop come as one event: a consumer that unsubscribes and subscribes
+        again for a fresh snapshot leaves the list as it was, and sends
+        nothing. A consumer reads a scene from its subscribe until its
+        unsubscribe, its scene_removed, or its own end.
+
+        What is not here: the screen pictures the consumer takes
+        (plutos_agent_capture_v1 names the apps they may show, not the ones
+        they did show), and whatever a consumer reads without this protocol
+        (accessibility trees). The admin learns who is read, never by whom.
+      </description>
+      <arg name="apps" type="array"/>
+      <arg name="flags" type="uint"/>
+    </event>
   </interface>
 
   <interface name="plutos_agent_capture_v1" version="1">

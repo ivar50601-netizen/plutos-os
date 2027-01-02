@@ -43,13 +43,16 @@
   </theme>
   <!-- Plutos's built-in apps (org.pikkoos.*) are undecorated GTK windows that
        never ask for a title bar through xdg-decoration, so labwc is told to
-       draw its (40 px, ink) server-side bar for them. Clock draws the top of
-       its window itself (app-host's top.rs), and its edge and shadow: each
-       such app has a rule of its own after the first, as the last one that
-       fits wins. -->
+       draw its (40 px, ink) server-side bar for them. An app whose manifest
+       has top_tabs (Clock) draws the top of its window itself (app-host's
+       top.rs), and its edge and shadow: each such app has a rule of its own
+       after the first, as the last one that fits wins. apps-gen writes
+       those. -->
   <windowRules>
     <windowRule identifier="org.pikkoos.*" serverDecoration="yes" />
+    <!-- apps-gen: begin (generated from desktop/apps/*/app.toml; don't edit) -->
     <windowRule identifier="org.pikkoos.Clock" serverDecoration="no" />
+    <!-- apps-gen: end -->
   </windowRules>
   <keyboard>
     <!-- A Super tap (pressed and let go alone) focuses the ask bar. -->
@@ -107,8 +110,15 @@
     <keybind key="W-S-Left"><action name="MoveToOutput" direction="left" /></keybind>
     <keybind key="W-S-Right"><action name="MoveToOutput" direction="right" /></keybind>
     <keybind key="W-h"><action name="Iconify" /></keybind>
+    <!-- Zoom: on layouts where + needs Shift (US English) the key gives equal,
+         or plus with Shift held, so each is bound; the keypad keys too. -->
     <keybind key="W-plus"><action name="ZoomIn" /></keybind>
+    <keybind key="W-equal"><action name="ZoomIn" /></keybind>
+    <keybind key="W-S-plus"><action name="ZoomIn" /></keybind>
+    <keybind key="W-KP_Add"><action name="ZoomIn" /></keybind>
     <keybind key="W-minus"><action name="ZoomOut" /></keybind>
+    <keybind key="W-S-underscore"><action name="ZoomOut" /></keybind>
+    <keybind key="W-KP_Subtract"><action name="ZoomOut" /></keybind>
   </keyboard>
   <mouse>
     <default />

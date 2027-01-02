@@ -148,6 +148,9 @@ struct Inner {
     /// Windows that are gone for good (see `forget`). Their numbers never come
     /// again, so a call that names one was under way when it closed.
     gone: HashSet<u32>,
+    /// The kept text each window was offered last (see `recover_find`):
+    /// "Throw it away" there throws away that one only.
+    offered: HashMap<u32, Offered>,
 }
 
 /// Releases the "one question at a time" flag when dropped.
@@ -186,6 +189,7 @@ pub struct DocsModule {
     state_dir: PathBuf,
     drafts: DraftStore,
     pid: u32,
+    pid_start: u64,
     export_program: PathBuf,
     handoff: Handoff,
     /// Set while one approval is waiting on the dock.
@@ -198,6 +202,29 @@ pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A kept text as it was offered: its name, and when it was kept. The same
+/// name kept again later holds another text, one that was never offered.
+pub(crate) type Offered = (String, i64);
+
+/// Throws away the kept text of `app` that was `offered`, if it is still there
+/// as it was then and its run is gone. Nothing else goes.
+pub(crate) fn drop_offered(
+    state_dir: &Path,
+    app: &str,
+    drafts: &DraftStore,
+    offered: Option<Offered>,
+) {
+    let Some((doc, saved_at)) = offered else {
+        return;
+    };
+    let still = scan_orphans(state_dir, &pid_alive)
+        .iter()
+        .any(|d| d.app == app && d.doc == doc && d.saved_at == saved_at);
+    if still {
+        let _ = drafts.clear(&doc);
+    }
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, String> {
@@ -280,25 +307,49 @@ fn chunk_words(e: ChunkError) -> String {
     }
 }
 
+/// Why a save was refused: the file is marked read-only.
+#[derive(Debug)]
+struct ReadOnly;
+
+impl std::fmt::Display for ReadOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the file is read-only")
+    }
+}
+
+impl std::error::Error for ReadOnly {}
+
 /// Writes `bytes` to a temporary file beside `target`, then renames it over.
+/// A file marked read-only is refused, not replaced. The temporary name is
+/// short and does not use the target's, so a name the disk takes can be saved.
 pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| io::Error::other("no folder"))?;
-    let name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document");
-    let tmp = dir.join(format!(
-        ".{name}.pikko-save-{}-{}",
-        std::process::id(),
-        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let done = (|| {
-        let mut f = std::fs::OpenOptions::new()
+    if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, ReadOnly));
+    }
+    // A name another program left (a crashed one's, with this number) is not
+    // ours: it is skipped, never written over or removed.
+    let mut tries = 0;
+    let (tmp, mut f) = loop {
+        let tmp = dir.join(format!(
+            ".pikko-save-{}-{}",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp)?;
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 1000 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    // From here the file is ours.
+    let done = (|| {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -316,6 +367,10 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(crate) fn save_words(e: &io::Error) -> String {
+    if e.get_ref().is_some_and(|i| i.is::<ReadOnly>()) {
+        return "That file is read-only, so I left it as it is. Save it under another name."
+            .to_owned();
+    }
     match e.kind() {
         io::ErrorKind::PermissionDenied => {
             "I'm not allowed to save there, so nothing was changed.".to_owned()
@@ -403,6 +458,7 @@ impl DocsModule {
         Arc::new(DocsModule {
             inner: Mutex::new(Inner::default()),
             drafts: DraftStore::new(&state_dir, "docs", pid, pid_start),
+            pid_start,
             state_dir,
             pid,
             handoff: Handoff::new(export_program.clone()),
@@ -410,6 +466,12 @@ impl DocsModule {
             waiting: Mutex::new(false),
             editors: Editors::new(&pikko_state, pid, pid_start, agent_mode),
         })
+    }
+
+    /// Where this process keeps unsaved work, and who it is: Slides keeps its
+    /// own drafts in the same folder, under its own name.
+    pub(crate) fn draft_home(&self) -> (PathBuf, u32, u64) {
+        (self.state_dir.clone(), self.pid, self.pid_start)
     }
 
     /// Starts window `win`'s session over for another document: it lets go of
@@ -440,6 +502,7 @@ impl DocsModule {
             return;
         };
         inner.gone.insert(win);
+        inner.offered.remove(&win);
         if let Some(w) = inner.sessions.remove(&win).and_then(|s| s.watching) {
             self.editors.close(win, &w);
         }
@@ -967,7 +1030,12 @@ impl DocsModule {
             return json!({ "found": false, "own": true });
         }
         match self.newest_orphan() {
-            Some(_) => json!({ "found": true, "message": KEPT_TEXT }),
+            Some(d) => {
+                if let Ok(mut inner) = lock(&self.inner) {
+                    inner.offered.insert(win, (d.doc, d.saved_at));
+                }
+                json!({ "found": true, "message": KEPT_TEXT })
+            }
             None => json!({ "found": false }),
         }
     }
@@ -1036,14 +1104,13 @@ impl DocsModule {
         })
     }
 
-    /// Throws away the kept text (the person said so).
-    pub fn recover_drop(&self) -> Value {
-        for d in scan_orphans(&self.state_dir, &pid_alive)
-            .into_iter()
-            .filter(|d| d.app == "docs")
-        {
-            let _ = self.drafts.clear(&d.doc);
-        }
+    /// Throws away the kept text window `win` was offered (the person said
+    /// so). Any other kept text stays, and is offered next.
+    pub fn recover_drop(&self, win: u32) -> Value {
+        let offered = lock(&self.inner)
+            .ok()
+            .and_then(|mut inner| inner.offered.remove(&win));
+        drop_offered(&self.state_dir, "docs", &self.drafts, offered);
         Value::Null
     }
 
@@ -1372,6 +1439,74 @@ pub(crate) fn next_session() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_file_is_refused_and_left_as_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kept.pikkodoc");
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let e = write_atomic(&file, b"new").expect_err("refused");
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        let words = save_words(&e);
+        assert!(words.contains("read-only"), "{words}");
+        // A file that can be written still can, and nothing is left beside it.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_atomic(&file, b"new").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// A temporary file left by a program that crashed, under a name this one
+    /// would pick next, is another's: it is not written over or deleted.
+    #[test]
+    fn a_leftover_temporary_file_is_skipped_and_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.pikkodoc");
+        // Every name the next saves could pick (other tests take numbers too).
+        let first = TMP_SEQ.load(Ordering::Relaxed);
+        let stale: Vec<PathBuf> = (first..first + 200)
+            .map(|n| {
+                dir.path()
+                    .join(format!(".pikko-save-{}-{n}", std::process::id()))
+            })
+            .collect();
+        for p in &stale {
+            std::fs::write(p, b"theirs").unwrap();
+        }
+        write_atomic(&file, b"mine").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        for p in &stale {
+            assert_eq!(std::fs::read(p).unwrap(), b"theirs", "{p:?}");
+        }
+    }
+
+    /// A save that fails after its temporary file was made takes only that file away.
+    #[test]
+    fn a_failed_save_removes_its_own_temporary_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should go: the rename can't replace it.
+        let file = dir.path().join("a.pikkodoc");
+        std::fs::create_dir(&file).unwrap();
+        write_atomic(&file, b"mine").expect_err("a folder is in the way");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("a.pikkodoc")]);
+    }
+
+    #[test]
+    fn a_name_the_disk_takes_can_be_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        // 251 bytes: the disk takes it, but a temporary name built from it would not fit.
+        let name = format!("{}.pikkodoc", "a".repeat(241));
+        assert_eq!(name.len(), 250);
+        let file = dir.path().join(&name);
+        write_atomic(&file, b"hello").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"hello");
+    }
 
     #[test]
     fn a_document_opened_while_a_save_runs_keeps_its_own_file() {

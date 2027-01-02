@@ -109,9 +109,8 @@ impl ClockTool {
     }
 }
 
-#[async_trait]
-impl Tool for ClockTool {
-    fn name(&self) -> &'static str {
+impl ClockTool {
+    fn tool_name(&self) -> &'static str {
         match self.does {
             Does::Set => "clock.set",
             Does::Stop => "clock.stop",
@@ -121,8 +120,15 @@ impl Tool for ClockTool {
             Does::List => "clock.list",
         }
     }
+}
+
+#[async_trait]
+impl Tool for ClockTool {
+    fn name(&self) -> &'static str {
+        self.tool_name()
+    }
     fn action(&self) -> &'static str {
-        self.name()
+        self.tool_name()
     }
     fn for_model(&self) -> bool {
         matches!(self.does, Does::Set | Does::Stop | Does::Cancel)

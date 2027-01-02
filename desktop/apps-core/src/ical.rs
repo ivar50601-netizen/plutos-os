@@ -4,12 +4,21 @@
 //! back, a repeat it can't follow is kept as written, and an event that can't be read is
 //! skipped and counted, never the whole file.
 
-use crate::calendar::{Event, Freq, Line, Repeat, Rule, Until, When, Zone, to_utc};
+use crate::calendar::{Event, Freq, Line, Repeat, Rule, Until, When, YEARS, Zone, to_utc};
 use chrono::{
-    DateTime, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc, Weekday,
+    DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone, Utc,
+    Weekday,
 };
 use chrono_tz::Tz;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+
+/// Parts inside parts inside an event: real files have two or three.
+const MAX_DEPTH: usize = 20;
+/// Every step of a rule with a number of times has to be counted.
+const MAX_COUNT: u32 = 10_000;
+/// As many as Calendar's form takes.
+const MAX_REMINDERS: usize = 50;
 
 /// What [`read`] found.
 #[derive(Debug, Default)]
@@ -47,12 +56,12 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
     let mut kept: Vec<Line> = Vec::new();
     let mut parsed: Vec<Parsed> = Vec::new();
     for line in unfold(&text) {
-        let Some(p) = Prop::parse(&line) else {
+        let Some(p) = Prop::parse(line) else {
             continue;
         };
         let depth_in_event = stack.iter().position(|s| s == "VEVENT");
         if p.name == "BEGIN" {
-            let what = p.value.to_ascii_uppercase();
+            let what = p.value().to_ascii_uppercase();
             if what == "VEVENT" && depth_in_event.is_none() {
                 event.clear();
                 inner.clear();
@@ -61,11 +70,13 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
             } else if depth_in_event.is_some() {
                 inner.push(p);
             }
-            stack.push(what);
+            if stack.len() < MAX_DEPTH {
+                stack.push(what);
+            }
             continue;
         }
         if p.name == "END" {
-            let what = p.value.to_ascii_uppercase();
+            let what = p.value().to_ascii_uppercase();
             let Some(pos) = stack.iter().rposition(|s| *s == what) else {
                 continue;
             };
@@ -93,8 +104,8 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
             (Some("VEVENT"), Some(_)) => event.push(p),
             (_, Some(_)) => inner.push(p),
             (Some("VCALENDAR"), None) => match p.name.as_str() {
-                "X-WR-CALNAME" => out.name = Some(unescape(&p.value)),
-                "X-PLUTOS-FROM" => out.from = Some(p.value.clone()),
+                "X-WR-CALNAME" => out.name = Some(unescape(p.value())),
+                "X-PLUTOS-FROM" => out.from = Some(p.value().to_string()),
                 _ => {}
             },
             _ => {}
@@ -127,17 +138,25 @@ fn with_exceptions(parsed: Vec<Parsed>) -> Vec<Event> {
             masters.push(p.event);
         }
     }
+    let mut by_uid: HashMap<String, usize> = HashMap::new();
+    for (i, e) in masters.iter().enumerate() {
+        by_uid.entry(e.uid.clone()).or_insert(i);
+    }
     let mut out = masters;
+    let mut taken_out: HashSet<(usize, NaiveDateTime)> = by_uid
+        .values()
+        .flat_map(|i| out[*i].except.iter().map(|at| (*i, *at)))
+        .collect();
     for p in changed {
         let id = p.recurrence_id.expect("only changed repeats");
         // The repeat it changes, in the form and zone of the event it repeats: the changed
         // one may be written in another zone.
-        let master = out.iter().find(|m| m.uid == p.event.uid);
-        let at = instance_at(&id, master.map_or(&p.event.when, |m| &m.when));
-        if let Some(m) = out.iter_mut().find(|m| m.uid == p.event.uid)
-            && !m.except.contains(&at)
+        let master = by_uid.get(&p.event.uid);
+        let at = instance_at(&id, master.map_or(&p.event.when, |i| &out[*i].when));
+        if let Some(i) = master
+            && taken_out.insert((*i, at))
         {
-            m.except.push(at);
+            out[*i].except.push(at);
         }
         if !p.cancelled {
             let mut ev = p.event;
@@ -153,7 +172,7 @@ fn with_exceptions(parsed: Vec<Parsed>) -> Vec<Event> {
 /// Joins folded lines: one that starts with a space or a tab goes on the one before it.
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for raw in text.split(['\n', '\r']) {
+    for raw in text.split('\n').flat_map(|l| l.split('\r')) {
         if raw.is_empty() {
             continue;
         }
@@ -168,45 +187,44 @@ fn unfold(text: &str) -> Vec<String> {
     out
 }
 
+/// Where `sep` first is in `s` outside double quotes.
+fn outside_quotes(s: &str, sep: char) -> Option<usize> {
+    let at = s.find(sep)?;
+    if !s[..at].contains('"') {
+        return Some(at);
+    }
+    let mut quoted = false;
+    for (i, c) in s.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == sep && !quoted {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// One content line: `NAME[;param...]:value`.
 #[derive(Debug, Clone)]
 struct Prop {
     name: String,
     params: Vec<(String, String)>,
-    value: String,
     /// The line as it was.
     raw: String,
+    /// Where the value starts in `raw`.
+    value_at: usize,
 }
 
 impl Prop {
-    fn parse(line: &str) -> Option<Prop> {
-        let mut quoted = false;
-        let mut colon = None;
-        for (i, c) in line.char_indices() {
-            match c {
-                '"' => quoted = !quoted,
-                ':' if !quoted => {
-                    colon = Some(i);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let colon = colon?;
-        let head = &line[..colon];
+    fn parse(line: String) -> Option<Prop> {
+        let colon = outside_quotes(&line, ':')?;
+        let mut head = &line[..colon];
         let mut parts: Vec<&str> = Vec::new();
-        let (mut start, mut quoted) = (0, false);
-        for (i, c) in head.char_indices() {
-            match c {
-                '"' => quoted = !quoted,
-                ';' if !quoted => {
-                    parts.push(&head[start..i]);
-                    start = i + 1;
-                }
-                _ => {}
-            }
+        while let Some(at) = outside_quotes(head, ';') {
+            parts.push(&head[..at]);
+            head = &head[at + 1..];
         }
-        parts.push(&head[start..]);
+        parts.push(head);
         let name = parts[0].trim().to_ascii_uppercase();
         if name.is_empty() {
             return None;
@@ -224,9 +242,13 @@ impl Prop {
         Some(Prop {
             name,
             params,
-            value: line[colon + 1..].to_string(),
-            raw: line.to_string(),
+            value_at: colon + 1,
+            raw: line,
         })
+    }
+
+    fn value(&self) -> &str {
+        &self.raw[self.value_at..]
     }
 
     fn param(&self, key: &str) -> Option<&str> {
@@ -330,7 +352,8 @@ const WINDOWS_ZONES: &[(&str, &str)] = &[
 ];
 
 /// A `TZID` as a zone Calendar knows: an IANA name (some writers put a prefix such as
-/// `/mozilla.org/20050126_1/` before it), a Windows name, or else the person's own zone.
+/// `/mozilla.org/20050126_1/` before it), a Windows name, or else the name as it is, for a time
+/// that follows the person.
 fn zone_named(tzid: &str) -> Zone {
     let t = tzid.trim();
     if t.eq_ignore_ascii_case("UTC") || t.eq_ignore_ascii_case("Etc/UTC") || t == "Z" {
@@ -355,7 +378,7 @@ fn zone_named(tzid: &str) -> Zone {
     {
         Some((_, "UTC")) => Zone::Utc,
         Some((_, iana)) => Zone::Named(iana.to_string()),
-        None => Zone::Floating,
+        None => Zone::Named(t.to_string()),
     }
 }
 
@@ -366,17 +389,50 @@ enum Stamp {
     Time(NaiveDateTime, Zone),
 }
 
+/// `20261224` and `20261224T090000`, as nearly every file writes them. Anything else, and any
+/// that isn't a real day or time, is `None` here and left to chrono's own slower reading.
+fn plain_day(b: &[u8]) -> Option<NaiveDate> {
+    let [y1, y2, y3, y4, m1, m2, d1, d2] = *b else {
+        return None;
+    };
+    NaiveDate::from_ymd_opt(
+        number(&[y1, y2, y3, y4])? as i32,
+        number(&[m1, m2])?,
+        number(&[d1, d2])?,
+    )
+}
+
+fn plain_time(b: &[u8]) -> Option<NaiveDateTime> {
+    let (day, rest) = b.split_at_checked(8)?;
+    let [b'T', h1, h2, m1, m2, s1, s2] = *rest else {
+        return None;
+    };
+    plain_day(day)?.and_hms_opt(number(&[h1, h2])?, number(&[m1, m2])?, number(&[s1, s2])?)
+}
+
+fn number(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0, |n, d| {
+        d.is_ascii_digit().then(|| n * 10 + u32::from(d - b'0'))
+    })
+}
+
 fn parse_stamp(value: &str, tzid: Option<&str>, date_only: bool) -> Option<Stamp> {
     let v = value.trim();
     if date_only || (v.len() == 8 && !v.contains('T')) {
-        return NaiveDate::parse_from_str(v, "%Y%m%d").ok().map(Stamp::Date);
+        let day =
+            plain_day(v.as_bytes()).or_else(|| NaiveDate::parse_from_str(v, "%Y%m%d").ok())?;
+        return YEARS.contains(&day.year()).then_some(Stamp::Date(day));
     }
-    if let Some(utc) = v.strip_suffix(['Z', 'z']) {
-        return NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S")
-            .ok()
-            .map(|t| Stamp::Time(t, Zone::Utc));
+    let utc = v.strip_suffix(['Z', 'z']);
+    let local = utc.unwrap_or(v);
+    let t = plain_time(local.as_bytes())
+        .or_else(|| NaiveDateTime::parse_from_str(local, "%Y%m%dT%H%M%S").ok())?;
+    if !YEARS.contains(&t.year()) {
+        return None;
     }
-    let t = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").ok()?;
+    if utc.is_some() {
+        return Some(Stamp::Time(t, Zone::Utc));
+    }
     Some(Stamp::Time(
         t,
         tzid.map(zone_named).unwrap_or(Zone::Floating),
@@ -385,7 +441,7 @@ fn parse_stamp(value: &str, tzid: Option<&str>, date_only: bool) -> Option<Stamp
 
 fn stamp_of(p: &Prop) -> Option<Stamp> {
     parse_stamp(
-        &p.value,
+        p.value(),
         p.param("TZID"),
         p.param("VALUE")
             .is_some_and(|v| v.eq_ignore_ascii_case("DATE")),
@@ -395,20 +451,21 @@ fn stamp_of(p: &Prop) -> Option<Stamp> {
 /// `stamp` as a wall-clock time in `zone`. Times in another named zone (or UTC) are moved;
 /// floating times can't be, so they stay as written.
 fn local_in(stamp: &Stamp, zone: &Zone) -> NaiveDateTime {
+    let known = |zone: &Zone| -> Option<Tz> {
+        match zone {
+            Zone::Utc => Some(Tz::UTC),
+            Zone::Named(name) => name.parse().ok(),
+            Zone::Floating => None,
+        }
+    };
     match stamp {
         Stamp::Date(d) => d.and_time(NaiveTime::MIN),
-        Stamp::Time(t, z) if z == zone || *z == Zone::Floating || *zone == Zone::Floating => *t,
-        Stamp::Time(t, z) => {
-            let from: Tz = match z {
-                Zone::Named(n) => n.parse().unwrap_or(Tz::UTC),
-                _ => Tz::UTC,
-            };
-            let to: Tz = match zone {
-                Zone::Named(n) => n.parse().unwrap_or(Tz::UTC),
-                _ => Tz::UTC,
-            };
-            to_utc(&from, *t).with_timezone(&to).naive_local()
-        }
+        Stamp::Time(t, z) => match (known(z), known(zone)) {
+            (Some(from), Some(to)) if from != to => {
+                to_utc(&from, *t).with_timezone(&to).naive_local()
+            }
+            _ => *t,
+        },
     }
 }
 
@@ -442,14 +499,15 @@ fn parse_duration(s: &str) -> Option<TimeDelta> {
                 let n: i64 = num.parse().ok()?;
                 num.clear();
                 any = true;
-                total += match (unit, in_time) {
-                    ('W', false) => TimeDelta::weeks(n),
-                    ('D', false) => TimeDelta::days(n),
-                    ('H', true) => TimeDelta::hours(n),
-                    ('M', true) => TimeDelta::minutes(n),
-                    ('S', true) => TimeDelta::seconds(n),
-                    _ => return None,
+                let part = match (unit, in_time) {
+                    ('W', false) => TimeDelta::try_weeks(n),
+                    ('D', false) => TimeDelta::try_days(n),
+                    ('H', true) => TimeDelta::try_hours(n),
+                    ('M', true) => TimeDelta::try_minutes(n),
+                    ('S', true) => TimeDelta::try_seconds(n),
+                    _ => None,
                 };
+                total = total.checked_add(&part?)?;
             }
         }
     }
@@ -492,7 +550,7 @@ fn parse_rule(value: &str) -> Option<Rule> {
                 })
             }
             "INTERVAL" => rule.interval = v.parse().ok().filter(|n| *n >= 1)?,
-            "COUNT" => rule.count = Some(v.parse().ok().filter(|n| *n >= 1)?),
+            "COUNT" => rule.count = Some(v.parse().ok().filter(|n| (1..=MAX_COUNT).contains(n))?),
             "UNTIL" => {
                 rule.until = Some(match parse_stamp(&v, None, false)? {
                     Stamp::Date(d) => Until::Date(d),
@@ -517,7 +575,10 @@ fn parse_rule(value: &str) -> Option<Rule> {
                         }
                         Some(n)
                     };
-                    rule.by_day.push((which, weekday(day)?));
+                    let day = (which, weekday(day)?);
+                    if !rule.by_day.contains(&day) {
+                        rule.by_day.push(day);
+                    }
                 }
             }
             "BYMONTHDAY" => {
@@ -526,7 +587,9 @@ fn parse_rule(value: &str) -> Option<Rule> {
                     if n == 0 || !(-31..=31).contains(&n) {
                         return None;
                     }
-                    rule.by_month_day.push(n);
+                    if !rule.by_month_day.contains(&n) {
+                        rule.by_month_day.push(n);
+                    }
                 }
             }
             "BYMONTH" => {
@@ -568,7 +631,12 @@ fn parse_rule(value: &str) -> Option<Rule> {
 fn until_text(u: &Until, when: &When) -> String {
     let date = |d: NaiveDate| d.format("%Y%m%d").to_string();
     let local = |t: NaiveDateTime| t.format("%Y%m%dT%H%M%S").to_string();
-    let utc = |t: DateTime<Utc>| t.format("%Y%m%dT%H%M%SZ").to_string();
+    let utc = |t: DateTime<Utc>| {
+        if t.year() > *YEARS.end() {
+            return "99991231T235959Z".to_string();
+        }
+        t.format("%Y%m%dT%H%M%SZ").to_string()
+    };
     // A date counts to its end.
     let last = |d: NaiveDate| d.and_hms_opt(23, 59, 59).expect("a time of day");
     let zone: Option<Tz> = match when {
@@ -652,13 +720,29 @@ fn reminder_of(alarm: &[Prop]) -> Option<i64> {
     if related_end || absolute {
         return None;
     }
-    let before = -parse_duration(&trigger.value)?;
+    let before = -parse_duration(trigger.value())?;
     let minutes = before.num_minutes();
     // After the start, or not on a whole minute: kept as it was.
     (before >= TimeDelta::zero()
         && before == TimeDelta::minutes(minutes)
         && minutes <= crate::calendar::MAX_REMINDER_MINUTES)
         .then_some(minutes)
+}
+
+/// Whether `event` has a reminder that Calendar keeps but can't show. (Apple's Calendar writes one
+/// with `ACTION:NONE` in every event that has none.)
+pub fn has_other_alarm(event: &Event) -> bool {
+    let mut alarm = false;
+    for Line(line) in &event.extras {
+        let line = line.to_ascii_uppercase();
+        match line.as_str() {
+            "BEGIN:VALARM" => alarm = true,
+            "ACTION:NONE" => alarm = false,
+            "END:VALARM" if alarm => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> Option<Parsed> {
@@ -669,7 +753,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
             let end = match (get("DTEND").and_then(stamp_of), get("DURATION")) {
                 (Some(Stamp::Date(e)), _) => e,
                 (_, Some(dur)) => {
-                    let days = parse_duration(&dur.value)?.num_days().max(1);
+                    let days = parse_duration(dur.value())?.num_days().max(1);
                     d.checked_add_days(Days::new(days as u64))?
                 }
                 _ => d.succ_opt()?,
@@ -679,7 +763,7 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
         Stamp::Time(t, z) => {
             let end = match (get("DTEND").and_then(stamp_of), get("DURATION")) {
                 (Some(e), _) => local_in(&e, z),
-                (_, Some(dur)) => *t + parse_duration(&dur.value)?,
+                (_, Some(dur)) => t.checked_add_signed(parse_duration(dur.value())?)?,
                 _ => *t,
             };
             When::Timed {
@@ -689,33 +773,42 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
             }
         }
     };
-    if when.is_backwards() {
+    let last = match &when {
+        When::AllDay { end, .. } => end.year(),
+        When::Timed { end, .. } => end.year(),
+    };
+    if when.is_backwards() || !YEARS.contains(&last) {
         return None;
     }
-    let text = |name: &str| get(name).map(|p| unescape(&p.value)).unwrap_or_default();
+    let text = |name: &str| get(name).map(|p| unescape(p.value())).unwrap_or_default();
     let unix = |name: &str| {
         get(name).and_then(stamp_of).and_then(|s| match s {
             Stamp::Time(t, Zone::Utc) => Some(t.and_utc().timestamp()),
             _ => None,
         })
     };
-    let repeat = match get("RRULE") {
-        None => Repeat::Never,
-        Some(r) => match parse_rule(&r.value) {
+    // With another rule or more dates in the extras, one rule alone doesn't say when it is on.
+    let more = |p: &Prop| matches!(p.name.as_str(), "RDATE" | "EXRULE");
+    let alone = !props.iter().any(more) && props.iter().filter(|p| p.name == "RRULE").count() < 2;
+    let repeat = match get("RRULE").map(|r| r.value().trim()) {
+        None if alone => Repeat::Never,
+        None => Repeat::Unsupported(String::new()),
+        Some(r) => match parse_rule(r).filter(|_| alone) {
             Some(rule) => Repeat::Rule(rule),
-            None => Repeat::Unsupported(r.value.trim().to_string()),
+            None => Repeat::Unsupported(r.to_string()),
         },
     };
+    let mut taken_out = HashSet::new();
     let mut except = Vec::new();
     for p in props.iter().filter(|p| p.name == "EXDATE") {
-        for v in p.value.split(',') {
+        for v in p.value().split(',') {
             let date_only = p
                 .param("VALUE")
                 .is_some_and(|v| v.eq_ignore_ascii_case("DATE"));
             if let Some(s) = parse_stamp(v, p.param("TZID"), date_only) {
                 // A date alone takes out the repeat on that day.
                 let at = instance_at(&s, &when);
-                if !except.contains(&at) {
+                if YEARS.contains(&at.year()) && taken_out.insert(at) {
                     except.push(at);
                 }
             }
@@ -739,23 +832,25 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
     let mut extras: Vec<Line> = props
         .iter()
         .filter(|p| !used.contains(&p.name.as_str()))
+        .chain(props.iter().filter(|p| p.name == "RRULE").skip(1))
         .map(Prop::line)
         .collect();
     let mut reminders = Vec::new();
     for alarm in alarms {
         match reminder_of(alarm) {
-            Some(m) if !reminders.contains(&m) => reminders.push(m),
-            Some(_) => {}
-            None => extras.extend(alarm.iter().map(Prop::line)),
+            Some(m) if reminders.contains(&m) => {}
+            Some(m) if reminders.len() < MAX_REMINDERS => reminders.push(m),
+            _ => extras.extend(alarm.iter().map(Prop::line)),
         }
     }
     extras.extend(kept.iter().cloned());
     let created = unix("CREATED").or(unix("DTSTAMP")).unwrap_or(now);
     let updated = unix("LAST-MODIFIED").unwrap_or(created);
     let recurrence_id = get("RECURRENCE-ID").and_then(stamp_of);
-    let cancelled = get("STATUS").is_some_and(|s| s.value.trim().eq_ignore_ascii_case("CANCELLED"));
+    let cancelled =
+        get("STATUS").is_some_and(|s| s.value().trim().eq_ignore_ascii_case("CANCELLED"));
     let uid = get("UID")
-        .map(|p| p.value.trim().to_string())
+        .map(|p| p.value().trim().to_string())
         .filter(|u| !u.is_empty())
         .unwrap_or_else(|| format!("{}@plutos", Uuid::new_v4()));
     Some(Parsed {
@@ -779,6 +874,11 @@ fn to_event(props: Vec<Prop>, alarms: &[Vec<Prop>], kept: &[Line], now: i64) -> 
 
 /// Writes `NAME;params:value` and folds it at 75 bytes, never inside a character.
 fn line(out: &mut String, text: &str) {
+    if text.len() <= 75 {
+        out.push_str(text);
+        out.push_str("\r\n");
+        return;
+    }
     let mut width = 0;
     for ch in text.chars() {
         let len = ch.len_utf8();
@@ -807,6 +907,7 @@ fn time_line(name: &str, t: NaiveDateTime, zone: &Zone, all_day: bool) -> String
     let v = t.format("%Y%m%dT%H%M%S");
     match zone {
         Zone::Utc => format!("{name}:{v}Z"),
+        Zone::Named(z) if z.contains([':', ';', ',']) => format!("{name};TZID=\"{z}\":{v}"),
         Zone::Named(z) => format!("{name};TZID={z}:{v}"),
         Zone::Floating => format!("{name}:{v}"),
     }
@@ -850,6 +951,7 @@ fn write_with(header: &[(&str, &str)], events: &[Event]) -> String {
         }
         match &e.repeat {
             Repeat::Never => {}
+            Repeat::Unsupported(raw) if raw.is_empty() => {}
             Repeat::Rule(r) => line(&mut out, &format!("RRULE:{}", rule_text(r, &e.when))),
             Repeat::Unsupported(raw) => line(&mut out, &format!("RRULE:{raw}")),
         }

@@ -3,7 +3,8 @@
 #   verify-apt-site.sh SITE_DIR KEYRING [--require-version V] [--suite NAME]
 # Passes only if: InRelease and Release.gpg verify against KEYRING, InRelease
 # says the same as Release, Release's hashes match the Packages files, every
-# Packages stanza has a Phased-Update-Percentage and names a pool file with
+# Packages stanza has a Phased-Update-Percentage from 0 to 100 (as apt reads it:
+# a whole number, no leading zero) and names a pool file with
 # the right sha256 and size, the site is not empty, and (with
 # --require-version) every Packages file lists a package at version V or V-<revision>.
 # --suite (default stable) names the suite to check, for example testing.
@@ -59,10 +60,12 @@ for packages in "$dist"/main/binary-*/Packages; do
         if (fn == "" && n == 0) return
         if (n > 0) {
             if (fn == "" || sum == "" || size == "" || ver == "") { printf "stanza without Filename, SHA256, Size or Version in %s\n", f > "/dev/stderr"; bad = 1 }
-            else if (pct == "") { printf "stanza %s has no Phased-Update-Percentage\n", fn > "/dev/stderr"; bad = 1 }
+            else if (!havepct) { printf "stanza %s has no Phased-Update-Percentage\n", fn > "/dev/stderr"; bad = 1 }
+            # apt only understands a whole number from 0 to 100, written without a leading zero.
+            else if (pct !~ /^(0|[1-9][0-9]?|100)$/) { printf "%s in %s: Phased-Update-Percentage %s is not a whole number from 0 to 100\n", fn, f, pct > "/dev/stderr"; bad = 1 }
             else print fn, sum, size, ver
         }
-        fn = sum = size = ver = pct = ""; n = 0
+        fn = sum = size = ver = pct = ""; havepct = 0; n = 0
     }
     $0 == "" { flush(); next }
     { n++ }
@@ -70,7 +73,7 @@ for packages in "$dist"/main/binary-*/Packages; do
     /^SHA256: / { sum = substr($0, 9) }
     /^Size: / { size = substr($0, 7) }
     /^Version: / { ver = substr($0, 10) }
-    /^Phased-Update-Percentage: [0-9]+$/ { pct = substr($0, 27) }
+    /^Phased-Update-Percentage:/ { pct = $0; sub(/^Phased-Update-Percentage:[ \t]*/, "", pct); havepct = 1 }
     END { flush(); exit bad }
     ' "$packages" > "$work/stanzas" || fail "bad Packages file $packages"
     have_want=0

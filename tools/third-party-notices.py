@@ -34,6 +34,8 @@ import sys
 TARGET = "x86_64-unknown-linux-gnu"
 LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense)([-._].*)?$", re.I)
 MAX_TEXT = 64 * 1024
+# What cargo() and npm() write for a project whose manifest names no licence.
+NO_LICENSE = "see its licence file"
 
 
 APACHE_REF = (
@@ -159,7 +161,7 @@ def cargo(manifests):
             out[key] = {
                 "name": p["name"],
                 "version": p["version"],
-                "license": p.get("license") or "see its licence file",
+                "license": p.get("license") or NO_LICENSE,
                 "url": p.get("repository") or p.get("homepage") or "",
                 "texts": license_texts(folder, p.get("license_file")),
             }
@@ -187,7 +189,7 @@ def npm(ui):
         out[f"{name} {version}"] = {
             "name": name,
             "version": version,
-            "license": p.get("license") or "see its licence file",
+            "license": p.get("license") or NO_LICENSE,
             "url": url,
             "texts": license_texts(folder),
         }
@@ -199,6 +201,16 @@ def write(fragments, out_path):
     for frag in fragments:
         with open(frag) as f:
             entries.update(json.load(f))
+    # A project with neither a licence nor a licence text would get the line
+    # "Licensed under see its licence file", which tells the reader nothing.
+    unknown = sorted(f"{e['name']} {e['version']}" for e in entries.values()
+                     if not e["texts"] and (e.get("license") or NO_LICENSE) == NO_LICENSE)
+    if unknown:
+        raise SystemExit(
+            "third-party-notices: no licence and no licence file for " + ", ".join(unknown)
+            + ": what can't be named can't be shipped. Find the licence in the project's source,"
+            + " or replace the dependency."
+        )
     # One copy of each distinct licence text, with every project it covers.
     groups = {}
     for key in sorted(entries, key=str.lower):

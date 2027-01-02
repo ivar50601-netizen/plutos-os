@@ -1,5 +1,6 @@
 [package]
 name = "agentd"
+description = "Plutos assistant: ask your computer for things in plain words"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -58,4 +59,8 @@ assets = [
   # `man pikko` and one page per command, made from the help text by a test in
   # pikko-cli. cargo-deb gzips anything under usr/share/man.
   ["../packaging/man/*.1", "usr/share/man/man1/", "644"],
+  # Tab completion for pikko, made by the completions_are_current test in pikko-cli.
+  ["../packaging/completions/pikko.bash", "usr/share/bash-completion/completions/pikko", "644"],
+  ["../packaging/completions/_pikko", "usr/share/zsh/vendor-completions/_pikko", "644"],
+  ["../packaging/completions/pikko.fish", "usr/share/fish/vendor_completions.d/pikko.fish", "644"],
 ]

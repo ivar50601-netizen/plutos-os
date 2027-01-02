@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Shopping list (Qt)
+Comment=Write down what to buy
+Exec=shopping-list-qt
+Icon=org.example.ShoppingListQt
+Categories=Utility;
+Keywords=groceries;shop;
+StartupNotify=true

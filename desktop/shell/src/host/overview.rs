@@ -21,7 +21,9 @@ use std::time::Duration;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use pikko_bridge::{AgentCard, Call, Event, SpaceTile, SpaceWindow, Surface, TimelineEntry};
+use pikko_bridge::{
+    AgentCard, Call, Event, SpaceTile, SpaceWindow, Surface, TimelineEntry, WindowAction,
+};
 use pikko_ipc::{Request, Response, WindowBrief};
 use pikko_shell_core::agent::AgentDown;
 use pikko_shell_core::nevershow::{NeverShowFile, kept_back_in_other, sort_briefs};
@@ -308,6 +310,29 @@ impl Host {
     fn spaces_go(self: &Rc<Self>, id: u32) -> Result<Value, String> {
         self.space_known(id)?;
         self.space_apply(SpaceId(id));
+        self.close_overview();
+        Ok(json!(true))
+    }
+
+    /// A window pressed in the overview: that window comes up and the
+    /// overview closes. Its space is shown first when it isn't the one
+    /// showing, as a press on the space does; in the space showing, only
+    /// that window comes back, so the others the person minimised stay so.
+    pub(super) fn overview_bring(self: &Rc<Self>, window: u32) -> Result<Value, String> {
+        let other = {
+            let spaces = self.spaces.borrow();
+            let current = spaces.current();
+            spaces
+                .list()
+                .into_iter()
+                .find(|s| s.windows.contains(&u64::from(window)))
+                .map(|s| s.id)
+                .filter(|id| *id != current)
+        };
+        if let Some(id) = other {
+            self.space_apply(id);
+        }
+        self.window_act(window, WindowAction::Activate)?;
         self.close_overview();
         Ok(json!(true))
     }

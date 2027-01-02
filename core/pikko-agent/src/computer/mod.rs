@@ -2,7 +2,9 @@
 
 pub mod action;
 pub mod bench;
+mod command_apps;
 pub mod consent;
+mod field_names;
 pub mod helper;
 pub mod helper_protocol;
 pub mod pap;

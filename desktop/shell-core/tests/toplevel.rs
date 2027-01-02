@@ -19,7 +19,8 @@ fn states_are_read_from_the_array() {
         ToplevelStates {
             activated: true,
             minimised: false,
-            maximised: false
+            maximised: false,
+            fullscreen: false
         }
     );
     assert_eq!(
@@ -27,7 +28,8 @@ fn states_are_read_from_the_array() {
         ToplevelStates {
             activated: false,
             minimised: true,
-            maximised: true
+            maximised: true,
+            fullscreen: true
         }
     );
     // A trailing partial value is ignored, not misread.
@@ -72,6 +74,7 @@ fn first_done_is_new_then_changed_then_closed() {
         activated: true,
         minimised: false,
         maximised: false,
+        fullscreen: false,
         outputs: vec!["HEADLESS-1".into()],
     };
     assert_eq!(t.done(id), Some(ToplevelEvent::New(first.clone())));
@@ -168,6 +171,7 @@ fn toplevel_json_fields() {
         activated: true,
         minimised: false,
         maximised: true,
+        fullscreen: false,
         outputs: vec!["HEADLESS-1".into()],
     };
     let v = serde_json::to_value(&t).unwrap();
@@ -176,7 +180,7 @@ fn toplevel_json_fields() {
         json!({
             "id": 4_000_000_000u32, "app_id": "org.pikkoos.TestApp", "title": RLO_TITLE,
             "activated": true, "minimised": false, "maximised": true,
-            "outputs": ["HEADLESS-1"]
+            "fullscreen": false, "outputs": ["HEADLESS-1"]
         })
     );
     let back: Toplevel = serde_json::from_value(v).unwrap();

@@ -38,6 +38,12 @@ pub const MAX_TO_BROWSER_BYTES: usize = 512 * 1024;
 /// The most sites one `Observe` names.
 pub const MAX_OBSERVED_SITES: usize = 1024;
 
+/// What a step answers when Plutos Browser's send net stopped the page
+/// sending something (a form, a POST, a move to another site) during a step
+/// approved below send (Task 45m). The input helper passes these words on
+/// to agentd; an app's own refusal words never are.
+pub const SEND_STOPPED: &str = "The page tried to send something; I stopped it.";
+
 /// What the host judged of a node of an outside page, sent with an invoke
 /// on it: the page does the action only if the element still shows exactly
 /// this when the action starts (`desktop/ui/packages/app/src/pap/outside.ts`,

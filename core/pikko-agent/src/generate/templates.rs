@@ -34,6 +34,21 @@ pub fn pick(kind: Kind, prompt: &str) -> Container {
     build(kind, json)
 }
 
+/// A template by its name (`letter`, `report`, `invoice`, `budget`,
+/// `timetable`, `pitch_deck`), highlighted as [`pick`] makes it.
+pub fn named(name: &str) -> Option<Container> {
+    let (kind, json) = match name {
+        "letter" => (Kind::Doc, LETTER),
+        "report" => (Kind::Doc, REPORT),
+        "invoice" => (Kind::Doc, INVOICE),
+        "budget" => (Kind::Sheet, BUDGET),
+        "timetable" => (Kind::Sheet, TIMETABLE),
+        "pitch_deck" => (Kind::Deck, PITCH),
+        _ => return None,
+    };
+    Some(build(kind, json))
+}
+
 fn build(kind: Kind, json: &str) -> Container {
     let body = match kind {
         Kind::Doc => {

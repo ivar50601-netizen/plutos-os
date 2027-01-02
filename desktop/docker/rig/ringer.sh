@@ -23,7 +23,10 @@ RINGER_PID=""
 RINGER_LOG=""
 
 ringer_build() {
-  cargo build -q --manifest-path desktop/Cargo.toml --locked -p pikko-ringer --features test-hooks
+  if ! cargo build -q --manifest-path desktop/Cargo.toml --locked -p pikko-ringer --features test-hooks; then
+    echo "ringer_build: pikko-ringer did not build (see cargo's error above)" >&2
+    return 1
+  fi
   RINGER_BIN="$PWD/desktop/target/debug/pikko-ringer"
 }
 

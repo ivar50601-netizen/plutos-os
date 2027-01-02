@@ -1,0 +1,26 @@
+[package]
+name = "create-plutos-app"
+description = "create-plutos-app: writes a new app's folder (app.toml, icon, backend, page, tests), a built-in one in desktop/apps or a page-only one anywhere"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# The npm and crates.io packages need the founder's accounts: not yet.
+publish = false
+
+[[bin]]
+name = "create-plutos-app"
+path = "src/main.rs"
+
+[dependencies]
+plutos-app = { path = "../../../core/plutos-app" }
+# The rights tables, to refuse an id an app already has.
+pikko-ipc = { path = "../../../core/pikko-ipc" }
+# The old apps' command words, which a new app can't take.
+pikko-app-bridge = { path = "../../app-bridge" }
+toml = "~1.2"
+
+[dev-dependencies]
+# The tests run apps-gen on what was made.
+pikko-apps-gen = { path = "../apps-gen" }
+tempfile = "3"

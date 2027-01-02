@@ -1,12 +1,20 @@
 //! `pikko-appsrc-helper`: a short-lived process. One fixed command in, JSON lines out, exit.
 //! It reads no stdin and, in a release build, none of our own environment.
 
+mod events;
 mod packagekit;
 mod protocol;
+mod ratings;
+mod shelf;
 mod snap;
+mod web;
 
 #[cfg(target_os = "linux")]
 mod flatpak;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 
 use pikko_appsrc::{AppRef, Progress, Source, SourceBackend, SourceError};
 
@@ -39,10 +47,23 @@ fn backends() -> Vec<Box<dyn SourceBackend>> {
     v
 }
 
+/// The real network and the person's own cache folder.
+fn shelf() -> shelf::Shelf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    let web = web::Web::new(web::WebConfig {
+        fetch: Arc::new(web::http_fetch),
+        cache: home.join(".cache/pikko/store"),
+        budget: Duration::from_secs(25),
+    });
+    shelf::Shelf::new(web, web::now())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let code = protocol::run(&args, &backends(), &mut out);
+    let code = protocol::run(&args, &backends(), &shelf(), &mut out);
     std::process::exit(code);
 }

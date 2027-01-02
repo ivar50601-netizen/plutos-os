@@ -647,7 +647,7 @@ impl Link {
         let asks = self.asks.clone();
         self.rings.spawn(async move {
             while let Some(inv) = invokes.recv().await {
-                if asks.send(Ask::Invoke(tag, inv)).is_err() {
+                if asks.send(Ask::Invoke(tag, Box::new(inv))).is_err() {
                     return;
                 }
             }

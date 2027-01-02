@@ -2,7 +2,7 @@
 //! nodes, for apps without a PAP provider of their own.
 //!
 //! The bridge decides nothing about what may be seen on its own: it reads
-//! through the same plan (`read_plan`) and walker (`walk::read_app`) as the
+//! through the same plan (`read_plan`) and walker (`walk::read_roots`) as the
 //! screenshot loop, so a window is hidden whole in exactly the cases
 //! `elements::collect` hides it (never-show, unmatched, not read
 //! completely). Only then does it turn what that read saw into nodes; it
@@ -14,8 +14,12 @@
 //! - `accessible_id` is the key, the window-relative extents the bounds;
 //! - states: `sensitive` (or `enabled`) is `ENABLED`, `busy` is `BUSY`, a
 //!   password field or the `secure` state is `SECURE` with no value, and
-//!   extents outside the window are `OFFSCREEN`. The bridge never sets
-//!   `HIDDEN`: the desktop tree (Task 4) sets it on hidden-whole windows;
+//!   extents outside the window are `OFFSCREEN`. A text field with a
+//!   password field one or two levels below it is `SECURE` too; anything
+//!   else there has no value and no `set_value`, and is `SECURE` only when
+//!   that password field isn't read with a box of its own (#733). The
+//!   bridge never sets `HIDDEN`: the desktop tree (Task 4) sets it on
+//!   hidden-whole windows;
 //! - actions: `click`, `press` and `activate` are `press` (1), `expand or
 //!   contract` is `expand` (5) or, on an expanded node, `collapse` (6), and
 //!   `focus` is `focus` (2); any other action is dropped. A field whose text
@@ -98,11 +102,11 @@ use crate::pikko::atspi::{
     AtspiRead, AtspiTree, Drawn, NodeRef, Raw, is_document_role, is_secure, word_role,
 };
 use crate::pikko::atspi_roles::translate_role_with_states;
-use crate::pikko::read_plan::{MAX_DEPTH, NODE_BUDGET, READ_TIME, plan, private};
-use crate::pikko::windows::{CompWindow, to_listed};
-use crate::walk::{
-    AppCtx, Budget, ListedWindow, Tree, UNANSWERED_NAME, close, hide_unread_windows, read_app,
+use crate::pikko::read_plan::{
+    MAX_DEPTH, NODE_BUDGET, READ_TIME, paired_roots, plan, private, window_root,
 };
+use crate::pikko::windows::{CompWindow, to_listed};
+use crate::walk::{AppCtx, Budget, ListedWindow, UNANSWERED_NAME, hide_unread_windows, read_roots};
 
 /// One look at what the bridge reads (Task 29): what the model would read
 /// of it (the windows, the focus and the focused window, as agentd's
@@ -493,7 +497,7 @@ impl<'a> BridgeCtx<'a> {
     }
 
     /// The rights decided for `site`: none unless told.
-    fn site_rights(&self, site: &Site) -> u8 {
+    pub(super) fn site_rights(&self, site: &Site) -> u8 {
         if self.never_show.hides_site(site.as_str()) {
             return 0;
         }
@@ -658,7 +662,10 @@ pub fn bridge_windows<R: AtspiRead>(
             };
             let pid = plan.apps[ai].pid.unwrap_or(first.pid);
             match &plan.roots[ai] {
-                Some(roots) => answers.extend(bridge_app(tree, roots, pid, &theirs, ids, cx)),
+                Some(roots) => {
+                    let never_shown = plan.private_of(pid);
+                    answers.extend(bridge_app(tree, roots, pid, &theirs, &never_shown, ids, cx))
+                }
                 None => {
                     crate::walk::explain(|| format!("app {ai}: its roots weren't read"));
                     answers.extend(theirs.iter().map(|w| (w.id, hidden(Hidden::Unread))))
@@ -690,14 +697,18 @@ pub fn bridge_windows<R: AtspiRead>(
 /// Reads the on-screen windows of one app (front to back), whose top-level
 /// children are `roots` and whose process is `pid` (as `collect` takes it:
 /// the app's, else its first window's). The walker reads the app as the
-/// screenshot loop does; a window it didn't account for completely is
-/// hidden whole, and so is one whose accessibility window can't be told
+/// screenshot loop does, only the accessibility windows paired with one of
+/// `windows` (`read_plan::paired_roots`; `never_shown` are the never-show
+/// windows of the same process); a window it didn't account for completely
+/// is hidden whole, and so is one whose accessibility window can't be told
 /// apart from another's.
+#[allow(clippy::too_many_arguments)]
 pub fn bridge_app<R: AtspiRead>(
     tree: &mut AtspiTree<R>,
     roots: &[NodeRef],
     pid: i32,
     windows: &[&CompWindow],
+    never_shown: &[&CompWindow],
     ids: &mut IdAlloc,
     cx: &mut BridgeCtx,
 ) -> Vec<(u32, BridgeRead)> {
@@ -712,7 +723,9 @@ pub fn bridge_app<R: AtspiRead>(
         max_depth: MAX_DEPTH,
         list: true,
     };
-    let read = read_app(tree, roots, &ctx, &mut cx.budget);
+    let paired = paired_roots(tree, roots, windows, never_shown);
+    let walked: Vec<(usize, &NodeRef)> = paired.iter().map(|(i, r)| (*i, r)).collect();
+    let read = read_roots(tree, &walked, &ctx, &mut cx.budget);
     let listed: Vec<ListedWindow> = windows.iter().map(|w| to_listed(w, "")).collect();
     let refs: Vec<&ListedWindow> = listed.iter().collect();
     let unread = hide_unread_windows(&refs, &read.surfaces, &[]);
@@ -724,7 +737,7 @@ pub fn bridge_app<R: AtspiRead>(
             if is_unread(w) {
                 None
             } else {
-                window_root(tree, roots, w)
+                window_root(tree, roots, w).filter(|r| paired.iter().any(|(_, p)| p == r))
             }
         })
         .collect();
@@ -777,44 +790,6 @@ pub fn bridge_app<R: AtspiRead>(
         .collect()
 }
 
-/// The one root of `roots` that is the accessibility window drawn as `win`:
-/// a window or dialog whose screen frame is `win`'s within `FRAME_SLACK`.
-/// When the compositor says which object `win` is (GTK tells it, Task 41),
-/// that root and no other; else, if several fit, the one titled as `win`
-/// is. None if there is none or more than one.
-fn window_root<R: AtspiRead>(
-    tree: &mut AtspiTree<R>,
-    roots: &[NodeRef],
-    win: &CompWindow,
-) -> Option<NodeRef> {
-    let fits_win = |tree: &mut AtspiTree<R>, r: &NodeRef| {
-        tree.read(r).is_some_and(|(info, _)| {
-            matches!(info.role.as_str(), "AXWindow" | "AXSheet")
-                && info.frame.is_some_and(|f| close(&f, &win.rect))
-        })
-    };
-    if let Some(own) = tree.window_ref(win.id).cloned() {
-        return (roots.contains(&own) && fits_win(tree, &own)).then_some(own);
-    }
-    let mut fits: Vec<&NodeRef> = Vec::new();
-    for r in roots {
-        let Some((info, _)) = tree.read(r) else {
-            continue;
-        };
-        let window = matches!(info.role.as_str(), "AXWindow" | "AXSheet");
-        if window && info.frame.is_some_and(|f| close(&f, &win.rect)) {
-            fits.push(r);
-        }
-    }
-    if fits.len() > 1 {
-        fits.retain(|r| tree.cached(r).is_some_and(|raw| raw.name == win.title));
-    }
-    match fits.as_slice() {
-        [one] => Some((*one).clone()),
-        _ => None,
-    }
-}
-
 /// Turns what this read saw under `root` into nodes, breadth first, within
 /// the caps. Children the walker didn't read (under something off screen),
 /// children on another app's bus and objects this response already holds
@@ -861,24 +836,52 @@ fn shown_pages<R: AtspiRead>(tree: &AtspiTree<R>, root: &NodeRef) -> Vec<String>
     out
 }
 
-/// How many levels below a node a password field makes it secure.
+/// How many levels below a node a password field makes it secure, or
+/// leaves it without a value.
 pub(super) const WRAP_DEPTH: usize = 2;
 
-/// Is any of `kids` on `bus`, or of theirs down to `depth` levels, secure
-/// (as far as the cache has them)?
-fn holds_secure<R: AtspiRead>(
+/// The secure objects among `kids` on `bus`, and among theirs down to
+/// `depth` levels (as far as the cache has them), into `out`.
+fn secure_below<R: AtspiRead>(
     tree: &AtspiTree<R>,
     kids: &[NodeRef],
     bus: &str,
     depth: usize,
-) -> bool {
-    depth > 0
-        && kids.iter().any(|k| {
-            k.bus == bus
-                && tree.cached(k).is_some_and(|c| {
-                    is_secure(&c.role, &c.states) || holds_secure(tree, &c.children, bus, depth - 1)
-                })
-        })
+    out: &mut Vec<NodeRef>,
+) {
+    if depth == 0 {
+        return;
+    }
+    for k in kids.iter().filter(|k| k.bus == bus) {
+        if let Some(c) = tree.cached(k) {
+            if is_secure(&c.role, &c.states) {
+                out.push(k.clone());
+            }
+            secure_below(tree, &c.children, bus, depth - 1, out);
+        }
+    }
+}
+
+/// Whether `raw` is a text field, or may be one (#733): what takes typing,
+/// by its states, its interfaces or its role. A toolkit wraps a password
+/// field in one, and its text is the password's. Wide on purpose: what
+/// passes is blacked out.
+fn may_be_text_field(raw: &Raw) -> bool {
+    raw.states.iter().any(|s| s == "editable")
+        || raw.editable_text
+        || raw.text_input
+        || matches!(
+            raw.role.as_str(),
+            "text"
+                | "entry"
+                | "editbar"
+                | "password text"
+                | "date editor"
+                | "terminal"
+                | "combo box"
+                | "autocomplete"
+                | "spin button"
+        )
 }
 
 fn build_nodes<R: AtspiRead>(
@@ -906,6 +909,9 @@ fn build_nodes<R: AtspiRead>(
     // 44g).
     let mut refs: Vec<NodeRef> = Vec::new();
     let mut notes: Vec<Option<PageNote>> = Vec::new();
+    // Each node (by where it goes) that holds a password field and isn't
+    // secure for it, with the secure objects below it.
+    let mut holders: Vec<(usize, Vec<NodeRef>)> = Vec::new();
     let mut full = false;
     // The shadow a window draws itself (client-side decorations): its own
     // extents start that far into its surface.
@@ -953,14 +959,23 @@ fn build_nodes<R: AtspiRead>(
                         });
                     node.states.remove(States::OFFSCREEN);
                 }
-                // A field that holds a password field (a toolkit may wrap one
-                // in an outer text field, one or two levels up) is secure
-                // too: its text, if the reader got any, never leaves the
-                // helper.
-                if holds_secure(tree, &raw.children, &root.bus, WRAP_DEPTH) {
-                    node.states.insert(States::SECURE);
+                // Anything with a password field one or two levels below it
+                // keeps no value and can't be set: its text, if the reader
+                // got any, never leaves the helper. A text field around one
+                // (a toolkit may wrap one so) is secure too, and blacked out
+                // with it. A window or pane around one is not (#733), unless
+                // the password field can't be blacked out by itself (below).
+                let mut below = Vec::new();
+                secure_below(tree, &raw.children, &root.bus, WRAP_DEPTH, &mut below);
+                let mut held = None;
+                if !below.is_empty() {
                     node.value = None;
                     node.actions.retain(|a| *a != VERB_SET_VALUE);
+                    if may_be_text_field(raw) {
+                        node.states.insert(States::SECURE);
+                    } else {
+                        held = Some(below);
+                    }
                 }
                 // A browser's page, by its site (Task 44a).
                 let doc = (browser && is_document_role(&raw.role))
@@ -1045,14 +1060,14 @@ fn build_nodes<R: AtspiRead>(
                     outside_node(tree, n, raw, up, &mut node, p, cx)
                 });
                 if !full && cx.admit(&node, nodes.len()) {
-                    Some((raw, node, inside, closed, in_page, offer, note))
+                    Some((raw, node, inside, closed, in_page, offer, note, held))
                 } else {
                     full = true;
                     None
                 }
             }
         };
-        let Some((raw, mut node, inside, closed, in_page, offer, note)) = taken else {
+        let Some((raw, mut node, inside, closed, in_page, offer, note, held)) = taken else {
             match parent {
                 Some(p) => kids_of[p].1 = true,
                 // Not even the window node fits: the response is full.
@@ -1075,6 +1090,10 @@ fn build_nodes<R: AtspiRead>(
             nodes[p].children.push(node.id);
         }
         let at = nodes.len();
+        // The node goes at `at` from here on.
+        if let Some(below) = held {
+            holders.push((at, below));
+        }
         // A page the add-on's tree goes under: nothing of the bridge's
         // under it (the desktop places the tree, Task 44c).
         if let (Some(src), Some(p)) = (offer, inside.as_ref()) {
@@ -1112,6 +1131,26 @@ fn build_nodes<R: AtspiRead>(
     for (n, (count, cut)) in nodes.iter_mut().zip(kids_of) {
         if cut && n.row_count.is_none() {
             n.row_count = Some(u32::try_from(count).unwrap_or(u32::MAX));
+        }
+    }
+    // What holds a password field (and isn't secure for it) shows no words
+    // of a page's: none are read for it. Failing closed (#733): a password
+    // field that isn't in this read, or has no box of its own to black out,
+    // leaves what holds it secure, so a picture blacks that out whole, as
+    // before.
+    let at: HashMap<&NodeRef, usize> = refs.iter().enumerate().map(|(i, r)| (r, i)).collect();
+    for (i, below) in &holders {
+        if let Some(note) = notes[*i].as_mut() {
+            note.draw = false;
+        }
+        let boxed = |r: &NodeRef| {
+            at.get(r).is_some_and(|j| {
+                let n = &nodes[*j];
+                n.is_secure() && n.bounds.is_some_and(|b| b.w > 0 && b.h > 0)
+            })
+        };
+        if !below.iter().all(boxed) {
+            nodes[*i].states.insert(States::SECURE);
         }
     }
     for (title, hosts) in &scrub {
@@ -1160,6 +1199,12 @@ fn build_nodes<R: AtspiRead>(
                 }
             }
         }
+    }
+    // Whatever a page's words gave it: what holds a password field keeps
+    // no value, and can't be set.
+    for (i, _) in &holders {
+        nodes[*i].value = None;
+        nodes[*i].actions.retain(|a| *a != VERB_SET_VALUE);
     }
     let window = nodes[0].id;
     BridgeRead::Read(nodes, window)
@@ -1256,7 +1301,7 @@ const SITE_SEE_TEXT: u8 = 2;
 /// node `n`: a name that is the title or holds it (a title of four or more
 /// letters), and any name, description or value that holds the host. The
 /// closed page itself has none to take.
-fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
+pub(super) fn scrub_node(n: &mut Node, title: &str, hosts: &[String]) {
     let title = title.trim();
     let shows = |s: &str| {
         let lower = s.to_lowercase();
@@ -1740,7 +1785,7 @@ fn doc_name(name: &str, site: &Site) -> String {
 /// open page it starts with (`open`: each host as shown and as the network
 /// writes it), else nothing; a name or description that looks like one, or
 /// holds an open page's host and more, goes.
-fn chrome_address(n: &mut Node, open: &[(String, String)]) {
+pub(super) fn chrome_address(n: &mut Node, open: &[(String, String)]) {
     let bare = |s: &str| {
         let lower = s.trim().to_lowercase();
         let lower = lower

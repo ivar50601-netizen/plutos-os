@@ -62,11 +62,14 @@ async function serious(page: Page) {
 }
 
 const field = (page: Page) => page.getByRole("combobox", { name: "Search" });
+/** The bar's own notice, as against the hidden "No results." region. */
+const notice = (page: Page) => page.locator(".foot").getByRole("status");
 const selected = (page: Page) => page.locator('[role="option"][aria-selected="true"]');
 
 /** The bar as the host opens it: empty, then the results for what is typed. */
 async function open(page: Page, typed = "te") {
-  await mount(page, "cmdbar", [results([], 0)]);
+  // A dock shows, so an app offers Pin to dock (#425).
+  await mount(page, "cmdbar", [{ event: "dock_shown", data: { on: true } }, results([], 0)]);
   await expect(field(page)).toBeFocused();
   await field(page).fill(typed);
   await emit(page, results(GROUPS));
@@ -117,7 +120,7 @@ test("a click opens a result; a refused open shows the host's words", async ({ p
   await emit(page, results(GROUPS));
   await page.getByRole("option", { name: /Lock/ }).click();
   await expect.poll(() => named(page, "search_open")).toEqual([{ call: "search_open", args: { token: "t-lock" } }]);
-  await expect(page.getByRole("status")).toHaveText("That app isn't installed.");
+  await expect(notice(page)).toHaveText("That app isn't installed.");
 });
 
 test("Esc closes and focus returns", async ({ page }) => {
@@ -244,7 +247,7 @@ test("actions menu by keyboard", async ({ page }) => {
   await expect.poll(() => named(page, "search_action")).toEqual([
     { call: "search_action", args: { token: "t-app", action: { kind: "pin_to_dock" } } },
   ]);
-  await expect(page.getByRole("status")).toHaveText("Pinned to the dock.");
+  await expect(notice(page)).toHaveText("Pinned to the dock.");
 });
 
 test("opening again starts empty", async ({ page }) => {

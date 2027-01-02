@@ -154,6 +154,7 @@ fn state(host: &Host) -> ShellTestState {
         },
         phones: host.phones_now(),
         reading: host.reading_now(),
+        reading_seen: host.reading_seen(),
         dot: host.menubar_dot(),
         idle: idle::state(),
         first_run: host.first_run_info(),

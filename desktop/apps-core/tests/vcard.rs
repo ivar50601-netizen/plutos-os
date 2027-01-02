@@ -1,5 +1,5 @@
 use pikko_apps_core::contacts::{Address, Contact, Labeled, Name};
-use pikko_apps_core::vcard::{read, write};
+use pikko_apps_core::vcard::{MAX_CARDS, read, write};
 use std::path::Path;
 
 fn sample(name: &str) -> Vec<u8> {
@@ -457,4 +457,33 @@ fn a_card_with_only_a_link_title_birthday_nickname_or_photo_is_kept() {
         1,
     );
     assert_eq!((r.people.len(), r.skipped), (0, 1));
+}
+
+#[test]
+fn a_line_folded_many_times_is_read_in_one_pass() {
+    // A stranger's file: a line with no colon, folded 100,000 times, each piece
+    // ending in `=`. Joining it must not look at the whole line again each time.
+    let mut text = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nX-JUNK");
+    for _ in 0..100_000 {
+        text.push_str("\r\n a=");
+    }
+    text.push_str("\r\nEND:VCARD\r\n");
+    let start = std::time::Instant::now();
+    let r = read(text.as_bytes(), 100);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    assert_eq!((r.people.len(), r.skipped), (1, 0));
+}
+
+#[test]
+fn a_file_with_too_many_cards_reads_the_first_ones() {
+    let mut text = String::new();
+    for i in 0..MAX_CARDS + 3 {
+        text.push_str(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:P{i}\r\nEND:VCARD\r\n"
+        ));
+    }
+    let r = read(text.as_bytes(), 100);
+    assert_eq!(r.people.len(), MAX_CARDS);
+    assert_eq!(r.skipped, 3);
 }

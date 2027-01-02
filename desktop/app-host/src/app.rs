@@ -217,6 +217,7 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
             eprintln!("pikko-app: test hooks: {e}");
         }
         start_menu(app, app_id, &env);
+        env.backend.started(app, &env);
         let _ = cell.set(env);
     });
 
@@ -250,7 +251,7 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
             detail: args.detail,
             made: args.made,
             new_kind: args.new_kind,
-            alarm: args.alarm,
+            app: args.launch,
         };
         // A person who asks for the app again wants to see it.
         env.set_hidden(false);
@@ -271,6 +272,9 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
             }
             return 0.into();
         }
+        if env.backend.launched(&launch.targets) {
+            return 0.into();
+        }
         match existing {
             // Settings has one window: a second launch brings it up, on the
             // page asked for.
@@ -280,11 +284,27 @@ pub fn build(app_id: HostApp, made: Option<&str>) -> gtk4::Application {
                 }
                 win.window.present();
             }
-            // So has Clock: a second launch shows the alarm asked for in it.
-            Some(win) if app_id == AppId::Clock => {
-                if let Some(alarm) = launch.alarm {
-                    win.open_alarm(alarm);
+            // So has a framework app that takes flags (Clock): a second launch
+            // with them reaches it (`clock --alarm 7` shows that alarm).
+            Some(win) if launch.app.is_some() => {
+                if args.flagged
+                    && let Some(asked) = launch.app
+                {
+                    win.launched_again(env, asked);
                 }
+                win.window.present();
+            }
+            // Calendar's one window takes the files too.
+            Some(win) if app_id == AppId::Calendar => {
+                win.open_files(launch.targets);
+                win.window.present();
+            }
+            // One video plays at a time: another file takes its place.
+            Some(win) if app_id == AppId::Video => {
+                env.backend.relaunch(&launch.targets);
+                win.window.present();
+            }
+            Some(win) if env.backend.takes(&launch.targets, &win.handle()) => {
                 win.window.present();
             }
             Some(win)

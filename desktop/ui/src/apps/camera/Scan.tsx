@@ -5,8 +5,19 @@ import type { ScanEnhance } from "../../gen/apps/ScanEnhance";
 import { appCall } from "@plutos/app/appbridge";
 import { words } from "./types";
 
+/** How far a scan has got: the pages the host holds, and whether the last one was found.
+ * The Camera page keeps it, so it is still right after another mode and back. */
+export interface ScanCount {
+  pages: number;
+  found: boolean | null;
+}
+
+export const NO_SCAN: ScanCount = { pages: 0, found: null };
+
 interface Props {
   ready: boolean;
+  count: ScanCount;
+  onCount(c: ScanCount): void;
   onSaved(text: string): void;
   onError(text: string): void;
 }
@@ -17,9 +28,8 @@ const LOOKS: { id: ScanEnhance; label: string }[] = [
   { id: "bw", label: "Black and white" },
 ];
 
-export function Scan({ ready, onSaved, onError }: Props) {
-  const [pages, setPages] = useState(0);
-  const [found, setFound] = useState<boolean | null>(null);
+export function Scan({ ready, count, onCount, onSaved, onError }: Props) {
+  const { pages, found } = count;
   const [look, setLook] = useState<ScanEnhance>("colour");
   const [busy, setBusy] = useState(false);
 
@@ -30,8 +40,7 @@ export function Scan({ ready, onSaved, onError }: Props) {
       (r) => {
         setBusy(false);
         const reply = r as { found: boolean; pages: number };
-        setFound(reply.found);
-        setPages(reply.pages);
+        onCount({ pages: reply.pages, found: reply.found });
       },
       (e: unknown) => {
         setBusy(false);
@@ -47,8 +56,7 @@ export function Scan({ ready, onSaved, onError }: Props) {
     appCall({ call: "camera_scan_finish", args: { mode: look } }).then(
       (r) => {
         setBusy(false);
-        setPages(0);
-        setFound(null);
+        onCount(NO_SCAN);
         onSaved(`Saved ${(r as { file: string }).file} in Documents.`);
       },
       (e: unknown) => {
@@ -61,10 +69,7 @@ export function Scan({ ready, onSaved, onError }: Props) {
   const discard = () => {
     if (busy) return;
     appCall({ call: "camera_scan_discard" }).then(
-      () => {
-        setPages(0);
-        setFound(null);
-      },
+      () => onCount(NO_SCAN),
       (e: unknown) => onError(words(e)),
     );
   };

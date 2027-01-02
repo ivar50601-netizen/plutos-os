@@ -92,7 +92,8 @@
 //!                            event (scene_added opens the ring with
 //!                            pap-schema's RingConsumer and prints its first
 //!                            frame), and stdin commands `features LIST`,
-//!                            `subscribe`, `unsubscribe`, `invoke HEX` (the
+//!                            `subscribe`, `unsubscribe`, `resubscribe` (both
+//!                            in one flush), `invoke HEX` (the
 //!                            bytes to every scene it holds), `invoke-n N
 //!                            HEX` (N of them at once), `invoke-sync-n N` (N
 //!                            at once, each its own number as 4 bytes and
@@ -102,10 +103,17 @@
 //!                            {"done":"<command>"}; scene_rights and
 //!                            invoke_refused are printed too
 //!   probe pap-admin          a plutos_agent_v1 admin (the shell's side):
-//!                            prints {"bound":true}, then takes stdin
-//!                            commands `set APP_ID RIGHTS FLAGS` and
-//!                            `clear APP_ID`, each answered by
-//!                            {"done":"<command>"}
+//!                            prints {"bound":true,"version":N}, then takes
+//!                            stdin commands `set APP_ID RIGHTS FLAGS`,
+//!                            `clear APP_ID`, `sites APP_ID LIST` (version
+//!                            2: LIST is comma-separated origins, `-` for
+//!                            none, sent in chunks of at most 3072 bytes)
+//!                            and `sites-chunk APP_ID FLAGS TEXT` (one chunk
+//!                            as it is: TEXT's commas become NULs, `-` is
+//!                            empty, `big` is 3073 bytes), each answered by
+//!                            {"done":"<command>"}; at version 3 (less with
+//!                            PROBE_PAP_ADMIN_VERSION) it prints reading as
+//!                            {"reading":{"apps":[...],"more":false}}
 //!   probe pap-layer NAMESPACE [again|early-again]  a layer-shell surface in
 //!                            that namespace with a scene (made after the
 //!                            role; with early-again, before it) and a good
@@ -137,6 +145,15 @@
 //!                            left at X,Y of the window), `popdown`, `window
 //!                            APP_ID RRGGBB WxH` (a second window, mapped),
 //!                            `unwindow` (it unmaps)
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window whose top PERCENT %
+//!                            changes colour about 60 times a second (0: it
+//!                            never changes); prints {"mapped":true}, then
+//!                            runs until killed
+//!   probe pap-anim APP_ID WxH PERCENT  a plain window of that size whose
+//!                            top PERCENT % changes colour every frame (about
+//!                            30 a second), the rest still; 0 never changes.
+//!                            Prints {"mapped":true} and runs until stopped
+//!                            (the canvas bench, PAP stage 6)
 //!   probe pap-lock           locks the session (ext-session-lock) with one
 //!                            lock surface that has a scene (made before the
 //!                            role, its ring set after) and a good ring;
@@ -1061,7 +1078,32 @@ mod linux {
         delegate_noop!(Pap: XdgPositioner);
         delegate_noop!(Pap: ignore PlutosAgentProviderV1);
         delegate_noop!(Pap: ignore PlutosAgentSceneHandleV1);
-        delegate_noop!(Pap: PlutosAgentAdminV1);
+
+        impl Dispatch<PlutosAgentAdminV1, ()> for Pap {
+            fn event(
+                _: &mut Self,
+                _: &PlutosAgentAdminV1,
+                event: <PlutosAgentAdminV1 as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                use pikko_wl_protocols::plutos_agent::client::plutos_agent_admin_v1::Event as E;
+                // Version 3: the apps read now, NUL-terminated identities.
+                if let E::Reading { apps, flags } = event {
+                    let apps: Vec<String> = apps
+                        .split(|b| *b == 0)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| esc(&String::from_utf8_lossy(s)))
+                        .collect();
+                    emit(&format!(
+                        "{{\"reading\":{{\"apps\":[{}],\"more\":{}}}}}",
+                        apps.join(","),
+                        flags & 1 == 1
+                    ));
+                }
+            }
+        }
         delegate_noop!(Pap: ignore WlOutput);
         delegate_noop!(Pap: ZwlrLayerShellV1);
         delegate_noop!(Pap: ExtSessionLockManagerV1);
@@ -1202,9 +1244,54 @@ mod linux {
                         "{{\"teach_anchor\":{{\"request\":{request},\"node\":{}}}}}",
                         join(node_hi, node_lo)
                     )),
+                    // Version 2: one chunk of the app's site list, its
+                    // NUL-separated origins as a list.
+                    E::Sites { chunk, flags } => {
+                        let sites: Vec<String> = chunk
+                            .split(|b| *b == 0)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| esc(&String::from_utf8_lossy(s)))
+                            .collect();
+                        emit(&format!(
+                            "{{\"sites\":{{\"flags\":{flags},\"bytes\":{},\"sites\":[{}]}}}}",
+                            chunk.len(),
+                            sites.join(",")
+                        ));
+                    }
                     _ => {}
                 }
             }
+        }
+
+        /// The longest chunk of a site list (`set_sites`).
+        const SITES_CHUNK_MAX: usize = 3072;
+
+        /// `sites` in chunks of at most [`SITES_CHUNK_MAX`] bytes, NUL
+        /// between origins, flags first (1) and last (2): what the shell
+        /// sends (pikko-shell-core's `pap_rights::chunks`).
+        fn site_chunks(sites: &[&str]) -> Vec<(Vec<u8>, u32)> {
+            let mut out: Vec<Vec<u8>> = vec![Vec::new()];
+            for s in sites {
+                let last = out.last_mut().expect("one chunk");
+                let more = if last.is_empty() {
+                    s.len()
+                } else {
+                    s.len() + 1
+                };
+                if !last.is_empty() && last.len() + more > SITES_CHUNK_MAX {
+                    out.push(Vec::new());
+                }
+                let last = out.last_mut().expect("one chunk");
+                if !last.is_empty() {
+                    last.push(0);
+                }
+                last.extend_from_slice(s.as_bytes());
+            }
+            let n = out.len();
+            out.into_iter()
+                .enumerate()
+                .map(|(i, c)| (c, u32::from(i == 0) | if i + 1 == n { 2 } else { 0 }))
+                .collect()
         }
 
         impl Dispatch<PlutosAgentConsumerV1, ()> for Pap {
@@ -1918,13 +2005,21 @@ mod linux {
                 registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
             let qh = queue.handle();
             let mut state = Pap::default();
-            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
+            // Version 3 (reading) unless PROBE_PAP_ADMIN_VERSION says less.
+            let most = std::env::var("PROBE_PAP_ADMIN_VERSION")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3);
+            let admin: PlutosAgentAdminV1 = globals.bind(&qh, 1..=most, ()).map_err(|_| {
                 "this compositor does not offer plutos_agent_admin_v1 (the shell only)".to_string()
             })?;
             if !roundtrip(&mut queue, &mut state)? {
                 return Ok(());
             }
-            emit("{\"bound\":true}");
+            emit(&format!(
+                "{{\"bound\":true,\"version\":{}}}",
+                admin.version()
+            ));
             let rx = commands();
             loop {
                 while let Ok(cmd) = rx.try_recv() {
@@ -1940,6 +2035,26 @@ mod linux {
                         ["clear", app] => {
                             admin.clear(app.to_string());
                             "clear"
+                        }
+                        ["sites", app, list] => {
+                            let sites: Vec<&str> = match *list {
+                                "-" => Vec::new(),
+                                l => l.split(',').filter(|s| !s.is_empty()).collect(),
+                            };
+                            for (chunk, flags) in site_chunks(&sites) {
+                                admin.set_sites(app.to_string(), chunk, flags);
+                            }
+                            "sites"
+                        }
+                        ["sites-chunk", app, flags, text] => {
+                            let flags = flags.parse().map_err(|_| format!("bad flags {flags}"))?;
+                            let chunk = match *text {
+                                "-" => Vec::new(),
+                                "big" => vec![b'a'; SITES_CHUNK_MAX + 1],
+                                t => t.replace(',', "\0").into_bytes(),
+                            };
+                            admin.set_sites(app.to_string(), chunk, flags);
+                            "sites-chunk"
                         }
                         _ => {
                             emit(&format!("{{\"unknown\":{}}}", esc(&cmd)));
@@ -1978,9 +2093,16 @@ mod linux {
             let wm: XdgWmBase = globals
                 .bind(&qh, 1..=1, ())
                 .map_err(|_| "no xdg_wm_base".to_string())?;
-            let provider: PlutosAgentProviderV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| {
-                "this compositor does not offer plutos_agent_provider_v1".to_string()
-            })?;
+            // Version 2 (sites) unless PROBE_PAP_VERSION says 1.
+            let most = if std::env::var("PROBE_PAP_VERSION").as_deref() == Ok("1") {
+                1
+            } else {
+                2
+            };
+            let provider: PlutosAgentProviderV1 =
+                globals.bind(&qh, 1..=most, ()).map_err(|_| {
+                    "this compositor does not offer plutos_agent_provider_v1".to_string()
+                })?;
 
             let surface = compositor.create_surface(&qh, ());
             let xdg = wm.get_xdg_surface(&surface, &qh, ());
@@ -3016,6 +3138,37 @@ mod linux {
             Ok(buf)
         }
 
+        /// Two WIDTH x HEIGHT buffers in one pool, both `rest` all over, and
+        /// the memfd behind them (the second starts `stride * height` in).
+        fn buffer_pair(
+            shm: &WlShm,
+            qh: &QueueHandle<Pap>,
+            (width, height): (i32, i32),
+            rest: [u8; 3],
+        ) -> Result<(File, [WlBuffer; 2]), String> {
+            let stride = width * 4;
+            let one = (stride * height) as usize;
+            let mut f = memfd(c"probe-anim", 0)?;
+            let px: Vec<u8> = [rest[2], rest[1], rest[0], 0xFF].repeat(one / 4);
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            f.write_all(&px).map_err(|e| format!("buffer: {e}"))?;
+            let pool = shm.create_pool(f.as_fd(), (2 * one) as i32, qh, ());
+            let make = |at: usize| {
+                pool.create_buffer(
+                    at as i32,
+                    width,
+                    height,
+                    stride,
+                    wl_shm::Format::Xrgb8888,
+                    qh,
+                    (),
+                )
+            };
+            let bufs = [make(0), make(one)];
+            pool.destroy();
+            Ok((f, bufs))
+        }
+
         fn colour(s: &str) -> Result<[u8; 3], String> {
             let v = u32::from_str_radix(s.trim_start_matches('#'), 16)
                 .ok()
@@ -3160,6 +3313,79 @@ mod linux {
             }
         }
 
+        /// `pap-anim`: a plain window of WxH (no tree: with `pixels` it is one
+        /// canvas, Task 34) whose top PERCENT % changes colour every frame,
+        /// about 30 a second, never to a colour it had, and the rest stays
+        /// still; 0 is a window that never changes. For the canvas bench (PAP stage 6,
+        /// desktop/docker/rig/bench/stage6.sh). Prints `{"mapped":true}`,
+        /// then runs until it is stopped.
+        pub fn anim_app(app: &str, dims: &str, percent: &str) -> Result<(), String> {
+            use std::os::unix::fs::FileExt;
+            let (w, h) = size(dims)?;
+            let pct: i32 = percent
+                .parse()
+                .ok()
+                .filter(|p| (0..=100).contains(p))
+                .ok_or_else(|| format!("{percent} is not a percentage from 0 to 100"))?;
+            let band = h * pct / 100;
+            let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
+            let (globals, mut queue) =
+                registry_queue_init::<Pap>(&conn).map_err(|e| format!("registry: {e}"))?;
+            let qh = queue.handle();
+            let mut state = Pap::default();
+            let compositor: WlCompositor = globals
+                .bind(&qh, 1..=4, ())
+                .map_err(|_| "no wl_compositor".to_string())?;
+            let shm: WlShm = globals
+                .bind(&qh, 1..=1, ())
+                .map_err(|_| "no wl_shm".to_string())?;
+            let wm: XdgWmBase = globals
+                .bind(&qh, 1..=3, ())
+                .map_err(|_| "no xdg_wm_base".to_string())?;
+            let surface = compositor.create_surface(&qh, ());
+            let xdg = wm.get_xdg_surface(&surface, &qh, 1u32);
+            let top = xdg.get_toplevel(&qh, ());
+            top.set_app_id(app.to_string());
+            top.set_title("AnimProbe".to_string());
+            let (file, bufs) = buffer_pair(&shm, &qh, (w, h), [0x20, 0x40, 0x80])?;
+            if !map_xdg(
+                &mut queue,
+                &mut state,
+                (&surface, &xdg, 1),
+                &bufs[0],
+                (w, h),
+            )? {
+                return Ok(());
+            }
+            emit("{\"mapped\":true}");
+            // Every frame the band gets a colour it never had before (from
+            // the frame's number), drawn into the buffer not on screen, so
+            // any two pictures of it differ wherever it is.
+            let one = (w * 4 * h) as u64;
+            let mut band_px = vec![0u8; (w * 4 * band) as usize];
+            let mut frame: u32 = 0;
+            loop {
+                if band > 0 {
+                    frame = frame.wrapping_add(1);
+                    let back = (frame % 2) as usize;
+                    let c = frame.wrapping_mul(2_654_435_761);
+                    let px = [(c >> 8) as u8, (c >> 16) as u8, (c >> 24) as u8, 0xFF];
+                    for chunk in band_px.chunks_exact_mut(4) {
+                        chunk.copy_from_slice(&px);
+                    }
+                    file.write_all_at(&band_px, back as u64 * one)
+                        .map_err(|e| format!("buffer: {e}"))?;
+                    surface.attach(Some(&bufs[back]), 0, 0);
+                    surface.damage_buffer(0, 0, w, band);
+                    surface.commit();
+                }
+                if !roundtrip(&mut queue, &mut state)? {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(if band > 0 { 33 } else { 100 }));
+            }
+        }
+
         pub fn flood(n: u32, hold: bool) -> Result<(), String> {
             let conn = Connection::connect_to_env().map_err(|e| format!("cannot connect: {e}"))?;
             let (globals, mut queue) =
@@ -3225,6 +3451,12 @@ mod linux {
                         "follow" => state.follow = Some(rest.to_string()),
                         "subscribe" => state.handles.iter().for_each(|h| consumer.subscribe(h)),
                         "unsubscribe" => state.handles.iter().for_each(|h| consumer.unsubscribe(h)),
+                        // Both in one flush, as the helper asks for a fresh
+                        // snapshot.
+                        "resubscribe" => state.handles.iter().for_each(|h| {
+                            consumer.unsubscribe(h);
+                            consumer.subscribe(h);
+                        }),
                         "invoke" => {
                             let bytes = unhex(rest)?;
                             state
@@ -3335,9 +3567,13 @@ mod linux {
                 [_, app, rgb, dims] => pap::popup_app(app, rgb, dims),
                 _ => Err("pap-popup needs APP_ID RRGGBB WxH".to_string()),
             },
+            Some("pap-anim") => match args.as_slice() {
+                [_, app, dims, pct] => pap::anim_app(app, dims, pct),
+                _ => Err("pap-anim needs APP_ID WxH PERCENT".to_string()),
+            },
             Some("pap-flood") => num(args.get(1), "N")
                 .and_then(|n| pap::flood(n, args.get(2).is_some_and(|a| a == "hold"))),
-            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-flood N [hold]".to_string()),
+            _ => Err("usage: probe toplevels | activity | last | vptr-move X Y [W H] | vptr-hold [clean MS] | vkbd-hold KEYCODE [clean MS] | shell-action APP_ID ACTION | shell-action-stale APP_ID ACTION | shell-action-not-window APP_ID ACTION | globals | sandbox-socket PATH | pap-provider APP_ID [RING] | pap-tree-provider APP_ID TITLE SAYS | pap-consumer | pap-admin | pap-layer NAMESPACE [again|early-again] | pap-shell NAMESPACE | pap-lock | pap-popup APP_ID RRGGBB WxH | pap-anim APP_ID WxH PERCENT | pap-flood N [hold]".to_string()),
         };
         if let Err(e) = result {
             eprintln!("probe: {e}");

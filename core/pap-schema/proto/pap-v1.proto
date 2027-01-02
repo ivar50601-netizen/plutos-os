@@ -627,6 +627,28 @@ message Invoke {
   // provider must not start the action. A provider that would start it later
   // answers REFUSED with message "late" and never runs it.
   uint64 deadline_unix_ms = 7;
+  // How far this step was approved: the risk agentd judged and cleared,
+  // asked first or not. Set only by Plutos's input helper, which never
+  // passes one on from anywhere else. A provider that gets none treats the
+  // step as RISK_READ. A browser keeps a page from sending anything (a form,
+  // a POST, a move to another site) during a step approved below RISK_SEND.
+  optional Risk approved_risk = 8;
+  // For a node of a web page that isn't Plutos's: what it was judged as,
+  // set only by the input helper from the tree that was judged. The page
+  // does the action only if the element still shows exactly this when it
+  // starts; an invoke on such a page without it is refused.
+  optional InvokeExpect expect = 9;
+}
+
+// What a node of an outside web page was judged as (Invoke.expect): its
+// name, the words it showed ("" for none), and for a link or a submit its
+// full address, its form's method and where it opens ("" for none).
+message InvokeExpect {
+  string name = 1;
+  string shown = 2;
+  string address = 3;
+  string method = 4;
+  string target = 5;
 }
 
 // One parameter value of an Invoke.

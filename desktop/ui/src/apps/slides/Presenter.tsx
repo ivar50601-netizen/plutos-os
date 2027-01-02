@@ -30,7 +30,7 @@ export function Presenter({ deck, index, go, end }: { deck: Deck; index: number;
     <div class="presenter" data-testid="presenter">
       <div class="presenter-main">
         <h2 class="visually-hidden">Current slide</h2>
-        <SlideView slide={slide} theme={deck.theme} label={`Current slide, ${index + 1} of ${deck.slides.length}`} />
+        <SlideView readable slide={slide} theme={deck.theme} label={`Current slide, ${index + 1} of ${deck.slides.length}`} />
       </div>
       <div class="presenter-side">
         <div class="presenter-next">

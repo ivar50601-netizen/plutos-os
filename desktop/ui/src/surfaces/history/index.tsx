@@ -8,7 +8,7 @@
 // is a click catcher that closes it, as Esc does. Notification text is
 // outside text: text nodes only (see Notification).
 import { render } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import "@plutos/app/base.css";
 import { startMotion } from "../../lib/motion";
 import "../../lib/notification.css";
@@ -21,11 +21,28 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** The ids of every card, in the order they are drawn. */
+const order = (gs: AppGroup[]): number[] => gs.flatMap((g) => g.notifications.map((n) => n.id));
+
 function History() {
   const [groups, setGroups] = useState<AppGroup[]>([]);
   const [notice, setNotice] = useState("");
   const panelRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  // After a dismiss, the card whose Dismiss takes the focus (null: the
+  // heading, none left); undefined when nothing is to be focused.
+  const focusNext = useRef<number | null | undefined>(undefined);
+
+  // Dismissing a card takes away the button that had the focus: the focus
+  // goes to the next card's Dismiss, or the one before when the last went.
+  useLayoutEffect(() => {
+    const id = focusNext.current;
+    if (id === undefined) return;
+    focusNext.current = undefined;
+    const at = id === null ? -1 : order(groups).indexOf(id);
+    const button = at < 0 ? null : panelRef.current?.querySelectorAll<HTMLButtonElement>(".note-dismiss")[at];
+    (button ?? titleRef.current)?.focus();
+  }, [groups]);
 
   useEffect(() => {
     const offs = [
@@ -56,6 +73,9 @@ function History() {
   };
   const dismiss = (id: number) => {
     const before = groups;
+    const ids = order(groups);
+    const i = ids.indexOf(id);
+    focusNext.current = ids[i + 1] ?? ids[i - 1] ?? null;
     setNotice("");
     setGroups((gs) =>
       gs

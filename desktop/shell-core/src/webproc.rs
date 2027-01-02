@@ -10,7 +10,7 @@
 //! A second death within [`WEB_DEATH_WINDOW`] means loading again is not
 //! helping (the pages kill it as they load, or memory is still short): the
 //! shell exits with an error, so systemd restarts it (`Restart=on-failure`)
-//! and, after three failures in a minute, starts the safe desktop. Ten
+//! and, after three failures in 5 minutes, starts the safe desktop. Ten
 //! seconds is long enough for every page to load again on slow hardware
 //! (about a second in the rig), so a crash loop on load always shows up
 //! inside it, and short enough that two unrelated deaths (each recovered)

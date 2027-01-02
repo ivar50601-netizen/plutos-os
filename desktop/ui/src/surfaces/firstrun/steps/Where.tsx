@@ -4,7 +4,7 @@
 import { useRef } from "preact/hooks";
 import type { AiPlaces } from "../../../gen/AiPlaces";
 import { call } from "../../../lib/bridge";
-import { arrowTarget, type StepProps } from "./types";
+import { arrowTarget, inRtl, type StepProps } from "./types";
 
 // The board's words (Control.dc.html), the same as the Control centre's.
 const NOTE_DEVICE_ONLY =
@@ -44,7 +44,7 @@ export function Where({ view, run }: StepProps) {
           tabIndex={c.value === view.places || (current < 0 && i === 0) ? 0 : -1}
           onClick={() => pick(i, false)}
           onKeyDown={(e) => {
-            const next = arrowTarget(e.key, i, CHOICES.length);
+            const next = arrowTarget(e.key, i, CHOICES.length, inRtl(e.currentTarget));
             if (next !== null) {
               e.preventDefault();
               pick(next, true);

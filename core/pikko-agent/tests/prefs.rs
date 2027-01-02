@@ -185,3 +185,100 @@ fn prefs_file_corrupt_falls_back_to_defaults_and_says_so() {
     let note = note.expect("says so");
     assert!(!note.is_empty());
 }
+
+#[test]
+fn a_damaged_file_is_kept_beside_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.toml");
+    let damaged = dir.path().join("prefs.toml.damaged");
+    let text = "tone = \"chatty\"\nspend_cap_usd = = 7\n";
+    std::fs::write(&path, text).unwrap();
+    let (p, note) = Prefs::load(&path);
+    assert_eq!(p, Prefs::default());
+    let note = note.unwrap();
+    assert!(note.contains(damaged.to_str().unwrap()), "{note}");
+    assert_eq!(std::fs::read_to_string(&damaged).unwrap(), text);
+    // The next change in Settings replaces the file, and the copy stays.
+    p.save(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&damaged).unwrap(), text);
+    let (again, note) = Prefs::load(&path);
+    assert_eq!(again, p);
+    assert_eq!(note, None);
+}
+
+#[test]
+fn a_missing_or_good_file_makes_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.toml");
+    let (p, note) = Prefs::load(&path);
+    assert_eq!((p, note), (Prefs::default(), None));
+    assert!(!dir.path().join("prefs.toml.damaged").exists());
+    std::fs::write(&path, "tone = \"chatty\"\n").unwrap();
+    let (_, note) = Prefs::load(&path);
+    assert_eq!(note, None);
+    assert!(!dir.path().join("prefs.toml.damaged").exists());
+}
+
+fn load_text(text: &str) -> (Prefs, Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.toml");
+    std::fs::write(&path, text).unwrap();
+    Prefs::load(&path)
+}
+
+#[test]
+fn loading_puts_back_a_cap_that_apply_would_refuse() {
+    for bad in ["50000.0", "-3.0", "inf", "nan"] {
+        let (p, note) = load_text(&format!("spend_cap_usd = {bad}\ntone = \"chatty\"\n"));
+        assert_eq!(p.spend_cap_usd, 5.0, "{bad}");
+        assert_eq!(p.tone, Tone::Chatty, "the rest of the file is kept: {bad}");
+        assert!(note.unwrap().contains("the monthly limit"), "{bad}");
+    }
+}
+
+#[test]
+fn loading_puts_back_a_bad_model_id() {
+    for bad in ["bad id!", "", "semi;colon"] {
+        let (p, note) = load_text(&format!("cloud_model = \"{bad}\"\n"));
+        assert_eq!(p.cloud_model, Prefs::default().cloud_model, "{bad:?}");
+        assert!(note.unwrap().contains("the model"), "{bad:?}");
+    }
+}
+
+#[test]
+fn loading_puts_back_a_name_over_the_limit() {
+    let (p, note) = load_text(&format!("assistant_name = \"{}\"\n", "n".repeat(25)));
+    assert_eq!(p.assistant_name, "Plutos");
+    assert!(note.unwrap().contains("the assistant's name"));
+    // A name that apply would take (it trims) is taken.
+    let (p, note) = load_text("assistant_name = \" Ravi \"\n");
+    assert_eq!(p.assistant_name, "Ravi");
+    assert_eq!(note, None);
+}
+
+#[test]
+fn loading_drops_a_relative_folder_and_keeps_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().to_str().unwrap();
+    let (p, note) = load_text(&format!("cloud_folders = [\"relative/dir\", \"{good}\"]\n"));
+    assert_eq!(p.cloud_folders, vec![good.to_string()]);
+    assert!(note.unwrap().contains("a folder"));
+}
+
+#[test]
+fn loading_a_good_file_says_nothing() {
+    let (p, note) = load_text("spend_cap_usd = 20.0\ncloud_model = \"mistralai/mistral-small\"\n");
+    assert_eq!(p.spend_cap_usd, 20.0);
+    assert_eq!(p.cloud_model, "mistralai/mistral-small");
+    assert_eq!(note, None);
+}
+
+#[test]
+fn loading_names_every_choice_it_put_back() {
+    let (_, note) = load_text("spend_cap_usd = 50000.0\ncloud_model = \"bad id!\"\n");
+    let note = note.unwrap();
+    assert!(
+        note.contains("the model") && note.contains("the monthly limit"),
+        "{note}"
+    );
+}

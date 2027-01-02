@@ -33,7 +33,10 @@ CLOUD_SENTENCE="This uses a cloud model. It will see your screen (with passwords
 
 shell_build
 cargo build --quiet --manifest-path core/Cargo.toml -p pikko-wl-protocols --example probe
-cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper -p pikko-cli
+cargo build --quiet --manifest-path core/Cargo.toml -p pikko-cli
+# The test-hook helper reads each app's unit from a file (the rig has no
+# systemd): a window in no unit is hidden whole.
+cargo build --quiet --manifest-path core/Cargo.toml -p pikko-input-helper --features test-hooks --bins
 cargo build --quiet --manifest-path core/Cargo.toml -p agentd --features test-hooks
 PROBE="$PWD/core/target/debug/examples/probe"
 PIKKO="$PWD/core/target/debug/pikko"
@@ -54,6 +57,18 @@ cat >"$TMP/cfg/rc.xml" <<XML
 </labwc_config>
 XML
 
+# Apps' units as the test-hook labwc and helper read them (a file per pid):
+# labwc leaves an app in no unit out of the picture too.
+CGROUPS="$TMP/cgroups"
+mkdir -p "$CGROUPS"
+export PIKKO_LABWC_TEST_CGROUP_DIR="$CGROUPS"
+as_app() { # APP_ID CMD…: CMD in that app's unit, as the dock starts one (it execs)
+  local id="$1"
+  shift
+  printf '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-pikko-%s@%x.service\n' "$id" "$BASHPID" >"$CGROUPS/$BASHPID"
+  exec "$@"
+}
+
 export GTK_A11Y=atspi
 rig_up --trusted --outputs 1 --labwc-config "$TMP/cfg"
 export XDG_SESSION_TYPE=wayland HOME="$TMP/home"
@@ -69,10 +84,12 @@ field() { last_win "$1" | jq -r ".$2"; }
 shell_start
 
 # ---- the two windows: KeePassXC's id first, the practice page after it (it has focus)
-rig_spawn python3 desktop/docker/rig/ccwin.py --app-id "$KEEPASS" --title KeePassXC --colour 336699 --size 400x300 >"$TMP/keepass.out"
+# In a unit of its own, so it is black for being KeePassXC, not for having none.
+rig_spawn as_app "$KEEPASS" \
+  python3 desktop/docker/rig/ccwin.py --app-id "$KEEPASS" --title KeePassXC --colour 336699 --size 400x300 >"$TMP/keepass.out"
 rig_wait 'grep -q "^ready pid=" "$TMP/keepass.out"' 20 || { cat "$TMP/keepass.out" >&2; echo "the KeePassXC-id window did not start" >&2; exit 1; }
 rig_wait '[ -n "$(last_win "$KEEPASS")" ]' 20 || { echo "the compositor never listed the KeePassXC-id window" >&2; exit 1; }
-rig_spawn python3 desktop/docker/rig/practice/practice_app.py --page login >"$TMP/login.out" 2>&1
+rig_spawn as_app "$PRACTICE" python3 desktop/docker/rig/practice/practice_app.py --page login >"$TMP/login.out" 2>&1
 PAGE_PID="$RIG_LAST_PID"
 rig_wait 'grep -q "^ready" "$TMP/login.out"' 30 || { cat "$TMP/login.out" >&2; echo "login page did not start" >&2; exit 1; }
 rig_wait '[ -n "$(last_win "$PRACTICE")" ] && [ "$(( $(field "$PRACTICE" state) & 1 ))" -eq 1 ]' 20 \

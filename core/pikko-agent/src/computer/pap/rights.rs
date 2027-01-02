@@ -5,8 +5,8 @@
 //! - An app's rights come from, first to last: the never-show list (no
 //!   right at all, never asked), this session's answers, the person's saved
 //!   `pap-rights.toml` (the shell writes it; agentd only reads it), and the
-//!   defaults (a built-in app may be seen, read and used; any other app
-//!   waits for its answer). A damaged file counts for nothing.
+//!   defaults (a built-in app may be seen, read and used; Contacts and any
+//!   other app wait for an answer). A damaged file counts for nothing.
 //! - Only the text loop asks, for native and accessibility trees alike, and
 //!   for a window the helper hid whole because it couldn't read it (an app
 //!   with a tree of its own gets no scene before its yes). Today's
@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use pap_tree::{Mirror, Node, RectI, Role, Site, States, is_browser};
-use pikko_ipc::pap_rights::{Rights, RightsDoc, defaults_for, is_builtin};
+use pikko_ipc::pap_rights::{Rights, RightsDoc, asks_first, defaults_for, is_builtin};
 
 use crate::computer::rules::NeverShow;
 
@@ -333,13 +333,7 @@ impl PapRights {
         if self.open {
             return Decision::Decided(Rights::ALL);
         }
-        if app_id.is_empty()
-            || self
-                .never_show
-                .bundle_ids
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(app_id))
-        {
+        if app_id.is_empty() || self.never_show.hides_app_id(app_id) {
             return Decision::Decided(Rights::NONE);
         }
         if let Some(r) = self.session.get(app_id) {
@@ -348,10 +342,23 @@ impl PapRights {
         if let Some(r) = self.saved.get(app_id) {
             return Decision::Decided(*r);
         }
-        if is_builtin(app_id) {
+        if !asks_first(app_id) {
             return Decision::Decided(defaults_for(app_id, true));
         }
         Decision::Undecided
+    }
+
+    /// Whether `app_id` may be shown in a picture taken with no tree read
+    /// (no gate ran on that screen): decided with `see` and `see text`. A
+    /// browser isn't, with a gate (Task 44a): without a read, nobody knows
+    /// which site its page is.
+    pub fn may_show_unread(&self, app_id: &str) -> bool {
+        match self.decision(app_id) {
+            Decision::Decided(r) => {
+                r.contains(Rights::SEE | Rights::SEE_TEXT) && (self.open || !is_browser(app_id))
+            }
+            Decision::Undecided => false,
+        }
     }
 
     /// The person's answer for this session (a never-show app stays as it
@@ -936,4 +943,14 @@ fn plain(s: &str) -> Option<String> {
     let s: String = s.trim().chars().take(64).collect();
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+impl crate::computer::rules::SiteRights for PapRights {
+    /// A site's `see`, as this session stands (Task 45m's `judge_open`).
+    fn may_see(&self, site: &str) -> Option<bool> {
+        match self.site_decision(site) {
+            Decision::Undecided => None,
+            Decision::Decided(r) => Some(r.contains(Rights::SEE)),
+        }
+    }
 }

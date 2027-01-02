@@ -6,6 +6,8 @@
 # Only pre-releases whose tag is exactly testing-<12 digits> are ever listed or deleted, and a
 # build whose amd64 and arm64 debs are not both attached yet is left out (it is still being
 # published). With no builds, OUT_DIR stays empty and the script succeeds.
+# A build's debs must be exactly those it signed (debs-list.sh check): with no signed
+# list it is left out, and any other difference stops the script.
 set -eu
 usage() { echo "usage: testing-fetch.sh OUT_DIR [KEEP] | --prune [KEEP]" >&2; exit 2; }
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then usage; fi
@@ -26,6 +28,9 @@ if [ "$mode" = prune ]; then
     exit 0
 fi
 mkdir -p "$out"
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 n=0
 for tag in $tags; do
     [ "$n" -lt "$keep" ] || break
@@ -34,7 +39,15 @@ for tag in $tags; do
         echo "::warning::$tag does not have all its packages attached yet, so it is left out."
         continue
     fi
-    gh release download "$tag" --repo "$repo" --dir "$out" --pattern '*.deb'
+    # Only the debs its own build made: a build without its signed list is left out,
+    # and one whose debs differ from the list stops the job before anything is signed.
+    mkdir "$work/$tag"
+    gh release download "$tag" --repo "$repo" --dir "$work/$tag" --pattern '*.deb' --pattern SHA256SUMS-debs.asc
+    rc=0
+    sh "$here/debs-list.sh" check "$tag" "$work/$tag" || rc=$?
+    if [ "$rc" = 3 ]; then echo "::warning::$tag has no signed list of its packages, so it is left out."; continue; fi
+    [ "$rc" = 0 ] || { echo "testing-fetch: $tag's packages are not the ones its build made; stopping" >&2; exit 1; }
+    cp "$work/$tag"/*.deb "$out/"
     n=$((n + 1))
 done
 echo "testing-fetch: $n test build(s) in $out"

@@ -7,13 +7,18 @@
 # any other word.
 apps_gen_bus() {
   case "$1" in
+    clock) echo org.pikkoos.Clock ;;
+    mail) echo org.pikkoos.Mail ;;
+    messages) echo org.pikkoos.Messages ;;
     monitor) echo org.pikkoos.Monitor ;;
+    podcasts) echo org.pikkoos.Podcasts ;;
+    recorder) echo org.pikkoos.Recorder ;;
     weather) echo org.pikkoos.Weather ;;
     *) return 1 ;;
   esac
 }
 
 # Each app's desktop entry, by the last part of its id.
-APPS_GEN_ENTRIES="Monitor Weather"
+APPS_GEN_ENTRIES="Clock Mail Messages Monitor Podcasts Recorder Weather"
 # Each app's backend crate.
-APPS_GEN_CRATES="pikko-monitor pikko-weather"
+APPS_GEN_CRATES="pikko-clock pikko-mail pikko-messages pikko-monitor pikko-podcasts pikko-recorder pikko-weather"

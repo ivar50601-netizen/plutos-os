@@ -66,7 +66,7 @@ cat >"$M/usr/sbin/unattended-upgrade" <<'S'
 update-grub
 grub-install
 case "$(cat /etc/uu-mode)" in
-  sleep) : >/run/uu-started; sleep 300 ;;
+  sleep) : >/var/log/uu-started; sleep 300 ;;
   none) exit 0 ;;
   upgrade)
     sed -i 's/^Version: 1$/Version: 2/' /var/lib/dpkg/status
@@ -88,12 +88,21 @@ export PIKKO_ROOT="$M" PIKKO_VAR="$M/var/lib/pikko" PIKKO_CMDLINE="$W/cmdline"
 mode() { echo "$1" >"$M/etc/uu-mode"; }
 envv() { grub-editenv "$M/boot/grub/grubenv" list; }
 subvols() { btrfs subvolume list "$M" | sed -n 's|.* path ||p'; }
+# A prepared (or half-made) root: a subvolume under @roots, seen as /.pikko-roots. The layout's own
+# @roots subvolume is not one.
+roots_made() { subvols | grep -E '(^|/)(\.pikko-roots|@roots)/'; }
+# The update gets its own empty /run (os/snapup/src/chroot.rs), so the stub says it has started in
+# the snapshot's /var/log, which is visible from here under /.pikko-roots.
+uu_started() { compgen -G "$M/.pikko-roots/*/var/log/uu-started" >/dev/null; }
 
 # `/` outside /.pikko-roots, /var/lib/pikko and /boot/grub (plus this root's own kernel folder)
 rhash() {
   (
     cd "$M" || exit 1
-    find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune -o -printf '%p %y %m %s %l\n' | LC_ALL=C sort
+    # A folder's own size is left out: it grows when a name is added inside, such as the
+    # /var/lib/pikko the first prepare makes (pruned here).
+    find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune \
+      -o -type d -printf '%p %y %m\n' -o -printf '%p %y %m %s %l\n' | LC_ALL=C sort
     find . -xdev \( -path ./.pikko-roots -o -path ./var/lib/pikko -o -path ./boot \) -prune -o -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
     find boot/roots/@ -printf '%p %y %l\n' | LC_ALL=C sort
     find boot/roots/@ -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
@@ -105,19 +114,18 @@ mode upgrade
 mv "$M/etc/apt/apt.conf.d/52pikko-auto-updates" "$M/etc/apt/apt.conf.d/52pikko-auto-updates.disabled"
 H0="$(rhash)"; E0="$(envv)"
 out="$("$BIN" prepare 2>&1)"; rc=$?
-[ "$rc" != 0 ] && echo "$out" | grep -q "Automatic updates are off" && [ -z "$(subvols | grep '^.pikko-roots\|@roots')" ] \
+[ "$rc" != 0 ] && echo "$out" | grep -q "Automatic updates are off" && [ -z "$(roots_made)" ] \
   && [ "$(envv)" = "$E0" ] && [ "$(rhash)" = "$H0" ] \
   && ok pikko_updates_off_stops_prepare || bad pikko_updates_off_stops_prepare "rc=$rc out=$out"
 mv "$M/etc/apt/apt.conf.d/52pikko-auto-updates.disabled" "$M/etc/apt/apt.conf.d/52pikko-auto-updates"
 
 # ---- killed_prepare_leaves_no_try_variable_and_next_run_cleans_up ---------------------------------
 mode sleep
-rm -f "$M/run/uu-started" /run/uu-started
 H0="$(rhash)"; E0="$(envv)"
 setsid "$BIN" prepare >"$W/killed.out" 2>&1 &
 KPID=$!
-for _ in $(seq 1 100); do [ -e /run/uu-started ] && break; sleep 0.3; done
-if [ ! -e /run/uu-started ]; then
+for _ in $(seq 1 100); do uu_started && break; sleep 0.3; done
+if ! uu_started; then
   bad killed_prepare "the update never started: $(cat "$W/killed.out")"
 else
   mapfile -t half < <(ls -A "$M/.pikko-roots" | grep -v incomplete)
@@ -136,7 +144,7 @@ else
   H0="$(rhash)"
   sleep 1
   out="$("$BIN" prepare 2>&1)"; rc=$?
-  NEW="$(envv | sed -n 's/^next_root=//p')"
+  NEW="$(envv | sed -n 's/^ready_root=//p')"
   if [ "$rc" = 0 ] && [ -n "$NEW" ] && [ ! -e "$M/.pikko-roots/$DEAD" ] && [ ! -e "$M/.pikko-roots/$DEAD.incomplete" ] \
      && ! subvols | grep -q "$DEAD" && [ "$DEAD" != "$NEW" ] \
      && [ ! -e "$M/boot/roots/.stage-$DEAD" ] && [ ! -e "$M/boot/roots/$DEAD" ]; then
@@ -148,7 +156,9 @@ else
 fi
 
 # ---- prepare_leaves_running_root_untouched (the good run above), entries, origin, blocked grub ------
-NEW="$(envv | sed -n 's/^next_root=//p')"
+# The update waits in ready_root; only an orderly shutdown names it in next_root (#743).
+NEW="$(envv | sed -n 's/^ready_root=//p')"
+envv | grep -q '^next_root=.' && bad prepare_names_no_next_start "$(envv | tr '\n' ' ')" || ok "prepare leaves the next start to the shutdown"
 SNAP="$M/.pikko-roots/$NEW"
 [ -n "$NEW" ] && [ -d "$SNAP" ] || bad prepare "no prepared root after the good run"
 if [ "$(rhash)" = "$H0" ] && grep -q 'Version: 1' "$M/var/lib/dpkg/status" && grep -q 'Version: 2' "$SNAP/var/lib/dpkg/status"; then
@@ -177,6 +187,56 @@ bad_lines="$(grep -E '^\s*(linux|initrd) ' "$CFG" | awk '{print $2}' | grep -vE 
 "$BIN" list --json | grep -q "\"id\":\"$NEW\"" && ok "list names the new root" || bad list "$("$BIN" list --json)"
 "$BIN" status --json | grep -q "\"id\":\"$NEW\"" && ok "status names the prepared root" || bad status "$("$BIN" status --json)"
 out="$("$BIN" discard 2>&1)"
-[ ! -e "$SNAP" ] && ! envv | grep -q '^next_root=' && [ ! -e "$M/boot/roots/$NEW" ] && ok "discard removes the prepared root" || bad discard "$out"
+[ ! -e "$SNAP" ] && ! envv | grep -q '^next_root=\|^ready_root=.' && [ ! -e "$M/boot/roots/$NEW" ] && ok "discard removes the prepared root" || bad discard "$out"
+
+# ---- #743: a power cut before an orderly shutdown starts the running root; the shutdown step -----
+# carries what was saved and names the update, last.
+mode upgrade
+mkdir -p "$M/opt/bulk"
+sleep 1
+out="$("$BIN" prepare 2>&1)"; rc=$?
+R="$(envv | sed -n 's/^ready_root=//p')"
+mkdir -p "$M/opt/mine"; echo saved >"$M/opt/mine/file"
+# mail, a crontab and a web site saved after prepare are carried too (plutos-os#749)
+mkdir -p "$M/var/mail" "$M/var/spool/cron/crontabs" "$M/var/www/html"
+echo mail >"$M/var/mail/u"; echo cron >"$M/var/spool/cron/crontabs/u"; echo site >"$M/var/www/html/index.html"
+# 50,000 files saved into a folder that was already there: carried in batches, well inside the
+# shutdown step's time limit.
+(cd "$M/opt/bulk" && seq -f 'f%.0f' 1 50000 | xargs touch)
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ -d "$M/.pikko-roots/$R" ] && ! envv | grep -q '^next_root=.'; then
+  ok "after prepare a power cut still starts the running root"
+else
+  bad power_cut_starts_running_root "rc=$rc out=$out env=$(envv | tr '\n' ' ')"
+fi
+# The running root starts after the power cut and confirms itself: status.json, which
+# `pikko updates status` reads, still names the waiting update (plutos-os#751).
+out="$("$BIN" confirm 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ "$(envv | sed -n 's/^ready_root=//p')" = "$R" ] \
+   && grep -q "\"id\": \"$R\"" "$M/var/lib/pikko/snapup/status.json"; then
+  ok "after a power cut the start's confirm keeps the waiting update in status.json"
+else
+  bad confirm_keeps_waiting_update "rc=$rc out=$out status=$(tr -d '\n' <"$M/var/lib/pikko/snapup/status.json" 2>&1)"
+fi
+mkdir -p "$M/var/lib/pikko/snapup"; : >"$M/var/lib/pikko/snapup/enabled"
+t0=$(date +%s)
+out="$("$BIN" drop-stale 2>&1)"; rc=$?
+secs=$(( $(date +%s) - t0 ))
+N="$(envv | sed -n 's/^next_root=//p')"
+echo "drop-stale with 50,000 new files in an existing folder: ${secs}s"
+nbulk=$(find "$M/.pikko-roots/$R/opt/bulk" -type f 2>/dev/null | wc -l)
+[ "$nbulk" = 50000 ] && [ "$secs" -lt 60 ] && ok "50,000 files are carried in ${secs}s" || bad bulk_carry "files=$nbulk secs=$secs"
+if [ "$rc" = 0 ] && [ -n "$R" ] && [ "$N" = "$R" ] && ! envv | grep -q '^ready_root=.' \
+   && [ "$(cat "$M/.pikko-roots/$R/opt/mine/file" 2>/dev/null)" = saved ] && [ ! -e "$M/.pikko-roots/$R.incomplete" ]; then
+  ok "the orderly shutdown carries the saved file and names the update"
+else
+  bad shutdown_names_update "rc=$rc out=$out next=$N ready=$R env=$(envv | tr '\n' ' ')"
+fi
+if [ "$(cat "$M/.pikko-roots/$R/var/mail/u" 2>/dev/null)" = mail ] \
+   && [ "$(cat "$M/.pikko-roots/$R/var/spool/cron/crontabs/u" 2>/dev/null)" = cron ] \
+   && [ "$(cat "$M/.pikko-roots/$R/var/www/html/index.html" 2>/dev/null)" = site ]; then
+  ok "mail, spool and web files saved after prepare are carried"
+else
+  bad mail_spool_www_carried "$(ls -R "$M/.pikko-roots/$R/var" 2>&1 | head -20 | tr '\n' ' ')"
+fi
 
 [ "$FAILS" = 0 ] && echo "T_PREPARE OK" || { echo "T_PREPARE RED: $FAILS failed"; exit 1; }

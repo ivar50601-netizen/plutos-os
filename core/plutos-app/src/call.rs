@@ -43,6 +43,24 @@ pub trait App: 'static {
     /// The page is about to hear how its window was opened (it sent
     /// `app_ready`). What the answer needs is looked up now.
     fn starting(&self) {}
+
+    /// A window is closing (`closing_last`: it is the last one) or the app
+    /// is being hidden (`false`): keep what the person has typed now.
+    fn flush(&self, _closing_last: bool) {}
+
+    /// The names of the tabs the window's own top shows, for an app whose
+    /// manifest has `top_tabs = true`; the page hears which is chosen as the
+    /// event `tab`. Ignored for any other app.
+    fn top_tabs(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The app was launched again with its flags while its window was open
+    /// and its page listening: `launch` is what the backend's
+    /// `parse_launch` made of them. A page that wasn't listening gets it as
+    /// `launch` in its `app_ready` answer instead, or now when it makes its
+    /// first call to its own namespaces after that.
+    fn launched_again(&self, _launch: Value, _ctx: &AppCtx) {}
 }
 
 /// The future one call runs as. The host runs it on its own thread, so it
@@ -63,6 +81,15 @@ pub trait DynApp {
 
     /// See [`App::starting`].
     fn starting(&self);
+
+    /// See [`App::flush`].
+    fn flush(&self, closing_last: bool);
+
+    /// See [`App::top_tabs`].
+    fn top_tabs(&self) -> &'static [&'static str];
+
+    /// See [`App::launched_again`].
+    fn launched_again(&self, launch: Value, ctx: &AppCtx);
 }
 
 struct Erased<A>(A);
@@ -87,6 +114,18 @@ impl<A: App> DynApp for Erased<A> {
 
     fn starting(&self) {
         self.0.starting();
+    }
+
+    fn flush(&self, closing_last: bool) {
+        self.0.flush(closing_last);
+    }
+
+    fn top_tabs(&self) -> &'static [&'static str] {
+        self.0.top_tabs()
+    }
+
+    fn launched_again(&self, launch: Value, ctx: &AppCtx) {
+        self.0.launched_again(launch, ctx);
     }
 }
 

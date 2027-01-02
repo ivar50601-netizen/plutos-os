@@ -124,14 +124,23 @@ pub fn validate(input_ids: &[u64], raw: &str) -> Vec<WindowGroup> {
         } else {
             name
         };
-        if name == OTHER {
+        if name.eq_ignore_ascii_case(OTHER) {
             continue; // Other is built from what is left over.
         }
         let ids: Vec<u64> = ids
             .into_iter()
             .filter(|i| known.contains(i) && seen.insert(*i))
             .collect();
-        if !ids.is_empty() {
+        if ids.is_empty() {
+            continue;
+        }
+        // The same name in another case is the same group.
+        if let Some(g) = groups
+            .iter_mut()
+            .find(|g| g.name.to_lowercase() == name.to_lowercase())
+        {
+            g.ids.extend(ids);
+        } else {
             groups.push(WindowGroup { name, ids });
         }
     }

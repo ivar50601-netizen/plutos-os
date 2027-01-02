@@ -26,4 +26,15 @@ note: string | null,
  * that Plutos Browser doesn't have yet ("drm" or "calls"): the bar
  * offers Open in Firefox.
  */
-needs_firefox: string | null, };
+needs_firefox: string | null, 
+/**
+ * The assistant may be told what the tab shows (Task 45h): the site of
+ * the page it committed is one the person allowed. Otherwise the tab
+ * strip leaves its title out of what the assistant reads.
+ */
+readable: boolean, 
+/**
+ * Nothing was opened in the tab yet: the chrome's new tab page shows
+ * where the page would be.
+ */
+blank: boolean, };

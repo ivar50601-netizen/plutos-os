@@ -537,3 +537,123 @@ async fn manifests_are_written_atomically() {
             .contains("\"restored\": true")
     );
 }
+
+/// Records the time limit it is given, and runs nothing.
+struct LimitRecorder(std::sync::Mutex<Vec<std::time::Duration>>);
+
+impl CommandRunner for LimitRecorder {
+    fn run(&self, _argv: &[&str]) -> Result<String, UndoError> {
+        Ok(String::new())
+    }
+    fn run_with_timeout(
+        &self,
+        _argv: &[&str],
+        timeout: std::time::Duration,
+    ) -> Result<String, UndoError> {
+        self.0.lock().unwrap().push(timeout);
+        Ok(String::new())
+    }
+}
+
+#[tokio::test]
+async fn a_longer_time_limit_reaches_the_runner() {
+    // docs.export asks for two minutes; the runner used to stop it at ten seconds.
+    let rec = Arc::new(LimitRecorder(Default::default()));
+    let runner: Arc<dyn CommandRunner> = rec.clone();
+    let limit = std::time::Duration::from_secs(120);
+    run_command_with(&runner, &["pikko-export"], limit)
+        .await
+        .unwrap();
+    assert_eq!(*rec.0.lock().unwrap(), vec![limit]);
+}
+
+#[tokio::test]
+async fn the_system_runner_stops_a_program_at_the_limit_it_is_given() {
+    let runner: Arc<dyn CommandRunner> = Arc::new(SystemRunner);
+    let started = std::time::Instant::now();
+    let err = run_command_with(
+        &runner,
+        &["sleep", "30"],
+        std::time::Duration::from_millis(300),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("too long"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn the_system_runner_lets_a_program_run_up_to_the_limit_it_is_given() {
+    // Longer than a 200 ms limit would allow, shorter than the one given.
+    let out = SystemRunner
+        .run_with_timeout(
+            &["sh", "-c", "sleep 0.5; echo done"],
+            std::time::Duration::from_secs(20),
+        )
+        .unwrap();
+    assert_eq!(out, "done");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_put_back_is_in_plain_words_with_no_system_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Downloads");
+    fs::create_dir_all(&folder).unwrap();
+    let a = folder.join("a.zip");
+    fs::write(&a, b"a").unwrap();
+    let store = FallbackUndo::new(tmp.path().join("staging"));
+    let snap = store
+        .before(&plan("storage.delete", "x", vec![a.display().to_string()]))
+        .await
+        .unwrap();
+
+    // The folder it came from can't be written to now.
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = fs::write(folder.join("probe"), b"x");
+    let result = store.restore(&snap).await;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    if probe.is_ok() {
+        eprintln!("skipped: permissions don't apply here (running as root?)");
+        return;
+    }
+
+    let err = result.unwrap_err().to_string();
+    assert!(!err.contains("os error"), "{err}");
+    assert!(err.contains("not allowed"), "{err}");
+}
+
+#[test]
+fn every_kind_of_file_error_has_a_plain_sentence() {
+    use std::io::Error;
+    // Real system errors carry "(os error N)" in their own text; none may
+    // reach the person. (EACCES, ENOSPC, ENOENT, EROFS, EIO.)
+    for (code, want) in [
+        (13, "not allowed"),
+        (28, "disk is full"),
+        (2, "isn't there"),
+        (30, "read-only"),
+        (5, "something unexpected"),
+    ] {
+        let raw = Error::from_raw_os_error(code);
+        assert!(
+            raw.to_string().contains("os error"),
+            "the input must be a system error"
+        );
+        let text = UndoError::from(raw).to_string();
+        assert!(!text.contains("os error"), "{text}");
+        assert!(text.contains(want), "{text}");
+    }
+}
+
+#[test]
+fn an_error_this_crate_wrote_keeps_its_own_plain_words() {
+    let e = std::io::Error::other("it contains a special file I can't copy");
+    let text = UndoError::from(e).to_string();
+    assert!(
+        text.contains("it contains a special file I can't copy"),
+        "{text}"
+    );
+    assert!(!text.contains("unexpected"), "{text}");
+}

@@ -6,6 +6,7 @@
     clippy::type_complexity
 )]
 
+mod close;
 mod pdf;
 #[cfg(feature = "capture")]
 mod pipeline;
@@ -20,6 +21,7 @@ pub use portal::{
     CameraError, CameraPortal, Portal, map_portal_error, request_camera, request_camera_via,
 };
 
+pub use close::{CLOSE_ASK_PATIENCE, CloseAsk, close_ask};
 pub use pdf::{MAX_PAGES, pages_to_pdf};
 pub use scan::{Enhance, Point, enhance, find_page, flatten};
 

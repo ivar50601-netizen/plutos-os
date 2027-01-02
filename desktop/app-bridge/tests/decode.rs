@@ -377,6 +377,69 @@ fn calc_state_survives_a_round_trip() {
     assert_eq!(again, s);
 }
 
+const ANA: &str = r#"{"id":null,"first":"Ana","last":"Ruiz","shown":"","company":"","title":"","phones":[{"at":null,"kind":"mobile","label":"","value":"555-0101"}],"emails":[],"links":[],"addresses":[{"at":0,"kind":"own","label":"Beach","street":"","city":"Springfield","region":"","postcode":"","country":""}],"birthday":{"day":2,"month":4,"year":""},"note":null}"#;
+const WHO: &str = "2b7f3d0e-6b1c-4f64-9d1e-7a3c5b8e9f01";
+
+#[test]
+fn the_contacts_calls_belong_to_contacts_alone() {
+    assert_eq!(AppId::Contacts.app_id(), "org.pikkoos.Contacts");
+    for raw in [
+        call("contacts_list", r#"{"query":"ana"}"#),
+        call("contacts_get", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_save", &format!(r#"{{"person":{ANA}}}"#)),
+        call("contacts_draft", &format!(r#"{{"person":{ANA}}}"#)),
+        call("contacts_draft", r#"{"person":null}"#),
+        call("contacts_delete", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_import", "null"),
+        call("contacts_opened", "null"),
+        call("contacts_add", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_export", r#"{"id":null}"#),
+        call("contacts_export", &format!(r#"{{"id":"{WHO}"}}"#)),
+        call("contacts_duplicates", "null"),
+        call("contacts_merge", &format!(r#"{{"ids":["{WHO}"]}}"#)),
+        call("contacts_undo", "null"),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Contacts, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Contacts, "{raw}");
+        for other in [
+            AppId::Notes,
+            AppId::Files,
+            AppId::Calculator,
+            AppId::Settings,
+        ] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Contacts, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_contacts_calls_refuse_paths_and_what_they_dont_know() {
+    let save = |person: &str| call("contacts_save", &format!(r#"{{"person":{person}}}"#));
+    assert!(decode(AppId::Contacts, &save(ANA)).is_ok());
+    let list = |n: usize| {
+        let query = "ழ".repeat(n);
+        call("contacts_list", &format!(r#"{{"query":"{query}"}}"#))
+    };
+    assert!(decode(AppId::Contacts, &list(200)).is_ok());
+    for raw in [
+        list(201),
+        save(&ANA.replace(r#""note":null"#, r#""note":null,"photo":"x""#)),
+        save(&ANA.replace(r#""kind":"mobile""#, r#""kind":"satellite""#)),
+        save(&ANA.replace(r#""day":2"#, r#""day":-2"#)),
+        save(&ANA.replace(r#""first":"Ana","#, "")),
+        call("contacts_get", r#"{"id":"../notes/1"}"#),
+        call("contacts_import", r#"{"path":"/etc/passwd"}"#),
+        call("contacts_add", "null"),
+        call("contacts_export", r#"{"id":null,"path":"/tmp/x.vcf"}"#),
+    ] {
+        assert!(decode(AppId::Contacts, &raw).is_err(), "{raw}");
+    }
+}
+
 #[test]
 fn error_words_are_plain_english() {
     for e in [
@@ -522,9 +585,17 @@ fn no_call_takes_a_path_or_command() {
     let call_inline = &types[0].1;
     assert_eq!(
         call_inline.matches("{ \"call\": ").count(),
-        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2. (The
-        // System monitor's 2 went with it to its own folder.)
-        326,
+        // main's 305, Plutos Browser's: 45b 8, 45c 5, 45d 6, 45i 2, 45m 3,
+        // the new tab page 1. (The System monitor's 2 and Clock's 16 went with
+        // them to their own folders.) The App store's front page, categories
+        // and app pages: 4; its picks, updates, Open and Save: 5; charts and
+        // ratings: 2; events: 1. Office's `office_preview`. Suggestions for
+        // repeated jobs: 3.
+        // Contacts: 12. The Video player's 10. Calendar's 11. The text
+        // editor's 12 (one is Viewer's). Connectors' 5.
+        // Slides' drafts: 5 (draft end and clear, recover find, take, drop).
+        // Camera's answer to the close question: 1.
+        389,
         "{call_inline}"
     );
 
@@ -565,7 +636,9 @@ fn no_u64_or_float_reaches_typescript() {
         .chain(inline_types_from::<AppAgentReply>())
         .chain(inline_types_from::<CalcEvalReply>())
         .chain(inline_types_from::<pikko_app_bridge::CalcLoadReply>())
-        .chain(inline_types_from::<pikko_app_bridge::ClockEvent>())
+        .chain(inline_types_from::<pikko_app_bridge::CalendarView>())
+        .chain(inline_types_from::<pikko_app_bridge::CalendarPreview>())
+        .chain(inline_types_from::<pikko_app_bridge::VideoEvent>())
     {
         let words: Vec<&str> = inline
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -612,6 +685,11 @@ fn bindings_are_current() {
     CalcEvalReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcLoadReply::export_all(&cfg).unwrap();
     pikko_app_bridge::CalcGroupingReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactView::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsDone::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsEvent::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsSame::export_all(&cfg).unwrap();
+    pikko_app_bridge::ContactsView::export_all(&cfg).unwrap();
     pikko_app_bridge::NotesListReply::export_all(&cfg).unwrap();
     pikko_app_bridge::NoteView::export_all(&cfg).unwrap();
     pikko_app_bridge::NotesSummary::export_all(&cfg).unwrap();
@@ -619,10 +697,13 @@ fn bindings_are_current() {
     pikko_app_bridge::ViewerInfoReply::export_all(&cfg).unwrap();
     pikko_app_bridge::ViewerChunk::export_all(&cfg).unwrap();
     pikko_app_bridge::PapHostEvent::export_all(&cfg).unwrap();
-    pikko_app_bridge::ClockEvent::export_all(&cfg).unwrap();
-    pikko_app_bridge::ClockFoundReply::export_all(&cfg).unwrap();
-    pikko_app_bridge::ClockMadeReply::export_all(&cfg).unwrap();
-    pikko_app_bridge::ClockSaidReply::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarView::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarDetails::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarSaved::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarImported::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarPreview::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarKept::export_all(&cfg).unwrap();
+    pikko_app_bridge::CalendarNews::export_all(&cfg).unwrap();
     pikko_app_bridge::OpenReply::export_all(&cfg).unwrap();
     pikko_app_bridge::Preview::export_all(&cfg).unwrap();
     pikko_app_bridge::ZipView::export_all(&cfg).unwrap();
@@ -779,6 +860,10 @@ fn office_calls_decode_and_are_bounded() {
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":3}"#)).is_ok());
     assert!(decode(AppId::Office, &call("office_dirty", r#"{"count":200}"#)).is_err());
     assert!(decode(AppId::Docs, &call("office_dirty", r#"{"count":1}"#)).is_err());
+    let preview = |token: &str| call("office_preview", &format!(r#"{{"token":"{token}"}}"#));
+    assert!(decode(AppId::Office, &preview(&"a".repeat(32))).is_ok());
+    assert!(decode(AppId::Office, &preview(&"a".repeat(65))).is_err());
+    assert!(decode(AppId::Docs, &preview(&"a".repeat(32))).is_err());
     let closed = |tab: u32| {
         let args = format!(r#"{{"tab":{tab},"keep_draft":false}}"#);
         call("office_tab_closed", &args)
@@ -965,7 +1050,7 @@ fn browser_chrome_calls_decode_for_the_browser_only() {
     for ns in [
         App, Calc, Notes, Files, Viewer, Agent, Convert, HwCheck, Store, Docs, Sheets, Slides,
         Office, Photos, Music, MadeApp, Camera, Settings, Prefs, Net, Bt, Sound, Display, Power,
-        Notify, Apps, Lang, Wallpaper, Ai, Print, Storage, Account, Sys, Clock, Browser,
+        Notify, Apps, Lang, Wallpaper, Ai, Print, Storage, Account, Sys, Browser,
     ] {
         assert_eq!(
             allowed(AppId::Browser, ns),
@@ -1025,6 +1110,8 @@ fn browser_state_is_the_event_the_chrome_reads() {
             group: None,
             note: None,
             needs_firefox: None,
+            readable: false,
+            blank: false,
         }],
         window: 1,
         private: false,
@@ -1044,6 +1131,8 @@ fn browser_state_is_the_event_the_chrome_reads() {
     };
     let v = serde_json::to_value(&state).unwrap();
     assert_eq!(v["tabs"][0]["security"], "secure");
+    // Task 45h: a tab says whether the assistant may be told what it shows.
+    assert_eq!(v["tabs"][0]["readable"], false);
     assert_eq!(v["front"], 1);
     assert_eq!(
         serde_json::to_value(Security::NotSecure).unwrap(),
@@ -1056,70 +1145,19 @@ fn browser_state_is_the_event_the_chrome_reads() {
     assert_eq!(e["data"], v);
 }
 
-// ---- Clock -------------------------------------------------------------------
-
-/// `set` on a good call that makes an alarm.
-fn alarm(set: &[(&str, serde_json::Value)]) -> String {
-    let mut args = serde_json::json!({
-        "id": null, "hour": 7, "minute": 0, "days": 31, "name": "Wake up", "on": true,
-    });
-    for (key, value) in set {
-        args[*key] = value.clone();
-    }
-    call("clock_set_alarm", &args.to_string())
-}
-
-#[test]
-fn the_clock_calls_belong_to_clock_alone() {
-    assert_eq!(AppId::Clock.app_id(), "org.pikkoos.Clock");
-    for raw in [
-        call("clock_state", "null"),
-        call("clock_try_again", "null"),
-        call("clock_say", r#"{"text":"Wake me at 8 tomorrow"}"#),
-        call("clock_say", r#"{"text":"weekdays at 7","half":"pm"}"#),
-        alarm(&[]),
-        alarm(&[("id", 7.into()), ("days", 0.into())]),
-        call("clock_switch_alarm", r#"{"id":7,"on":false}"#),
-        call("clock_delete_alarm", r#"{"id":7}"#),
-        call("clock_start_timer", r#"{"seconds":600,"name":""}"#),
-        call("clock_pause_timer", r#"{"id":8}"#),
-        call("clock_resume_timer", r#"{"id":8}"#),
-        call("clock_stop_timer", r#"{"id":8}"#),
-        call("clock_put_back", r#"{"id":8}"#),
-        call("clock_hear", "null"),
-        call("clock_stopwatch", r#"{"press":"lap"}"#),
-        call("clock_find_city", r#"{"text":"bom"}"#),
-        call("clock_add_city", r#"{"id":1275339}"#),
-        call("clock_add_city", r#"{"id":1275339,"at":0}"#),
-        call("clock_remove_city", r#"{"id":1275339}"#),
-    ] {
-        let env = decode(AppId::Clock, &raw)
-            .or_else(|_| decode(AppId::Clock, &raw.replace(r#","args":null"#, "")))
-            .unwrap_or_else(|e| panic!("{raw}: {e:?}"));
-        assert_eq!(env.body.namespace(), AppNs::Clock, "{raw}");
-        for other in [AppId::Notes, AppId::Files, AppId::Music, AppId::Settings] {
-            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
-        }
-    }
-    use AppNs::*;
-    for ns in ALL_NS {
-        assert_eq!(allowed(AppId::Clock, ns), ns == App, "{ns:?}");
-    }
-}
-
 #[test]
 fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
     let bare = |name: &str| format!(r#"{{"id":7,"body":{{"call":"{name}"}}}}"#);
     for raw in [
         bare("app_ready"),
         call("app_set_title", r#"{"title":"Busy"}"#),
-        bare("pap_open"),
+        call("pap_open", r#"{"token":"a1"}"#),
     ] {
         assert!(decode_shared(&raw, true).is_ok(), "{raw}");
     }
     // No PAP rights: no PAP call, and the rest as before.
     assert_eq!(
-        decode_shared(&bare("pap_open"), false),
+        decode_shared(&call("pap_open", r#"{"token":"a1"}"#), false),
         Err(AppError::NotAllowed(AppNs::Pap))
     );
     assert!(decode_shared(&bare("app_ready"), false).is_ok());
@@ -1156,46 +1194,244 @@ fn an_app_in_its_own_folder_gets_the_hosts_calls_only() {
     assert_eq!(decode_shared(&huge, true), Err(AppError::TooLarge));
 }
 
+/// A good new event, with `set` on it.
+fn new_event(set: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    let mut draft = serde_json::json!({
+        "title": "Dentist", "all_day": false, "first": "2026-12-23", "last": "2026-12-23",
+        "start": 870, "end": 900, "place": "", "notes": "", "repeat": "weekly",
+        "until": "2027-12-23", "reminders": [10], "zone": "Asia/Kolkata",
+    });
+    for (key, value) in set {
+        draft[*key] = value.clone();
+    }
+    serde_json::json!({ "id": null, "once": false, "draft": draft })
+}
+
+fn event(set: &[(&str, serde_json::Value)]) -> String {
+    call("calendar_save", &new_event(set).to_string())
+}
+
+fn typed(set: &[(&str, serde_json::Value)]) -> String {
+    let args = serde_json::json!({ "form": new_event(set) });
+    call("calendar_keep", &args.to_string())
+}
+
 #[test]
-fn the_clock_calls_are_bounded() {
-    let text = |n: usize| format!(r#"{{"text":"{}"}}"#, "ழ".repeat(n));
-    let timer = |seconds: u32, name: usize| {
-        let name = "ழ".repeat(name);
-        call(
-            "clock_start_timer",
-            &format!(r#"{{"seconds":{seconds},"name":"{name}"}}"#),
-        )
-    };
-    let named = |n: usize| alarm(&[("name", "ழ".repeat(n).into())]);
+fn the_calendar_calls_belong_to_calendar_alone() {
+    assert_eq!(AppId::Calendar.app_id(), "org.pikkoos.Calendar");
     for raw in [
-        call("clock_say", &text(200)),
-        call("clock_find_city", &text(200)),
-        alarm(&[("hour", 23.into()), ("minute", 59.into())]),
-        alarm(&[("days", 127.into())]),
-        named(60),
-        timer(1, 60),
-        timer(86_400, 0),
+        call("calendar_view", r#"{"from":"2026-11-30","days":42}"#),
+        call("calendar_event", r#"{"id":"a/b/c"}"#),
+        event(&[]),
+        call("calendar_delete", r#"{"id":"a/b/c","once":true}"#),
+        call("calendar_put_back", r#"{"id":"a/b/c","once":true}"#),
+        call("calendar_import", "null"),
+        call("calendar_opened", "null"),
+        call("calendar_add", "null"),
+        call("calendar_take_back", "null"),
+        call("calendar_kept", "null"),
+        call("calendar_keep", r#"{"form":null}"#),
+        typed(&[]),
     ] {
-        assert!(decode(AppId::Clock, &raw).is_ok(), "{raw}");
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Calendar, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Calendar, "{raw}");
+        for other in [AppId::Notes, AppId::Files, AppId::Settings] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Calendar, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_calendar_calls_are_bounded() {
+    let view = |from: &str, days: u8| {
+        let args = serde_json::json!({ "from": from, "days": days });
+        call("calendar_view", &args.to_string())
+    };
+    let named = |n: usize| {
+        let args = serde_json::json!({ "id": "x".repeat(n) });
+        call("calendar_event", &args.to_string())
+    };
+    for raw in [
+        view("2026-12-23", 1),
+        named(2_000),
+        event(&[("title", "ழ".repeat(500).into())]),
+        event(&[("notes", "ழ".repeat(12_000).into())]),
+        event(&[("start", 1439.into()), ("end", 1440.into())]),
+        event(&[("until", serde_json::Value::Null)]),
+        event(&[("reminders", vec![5; 50].into())]),
+        typed(&[("notes", "x".repeat(40_000).into())]),
+    ] {
+        assert!(decode(AppId::Calendar, &raw).is_ok(), "{raw}");
     }
     for raw in [
-        call("clock_say", &text(201)),
-        call("clock_say", r#"{"text":"at 7","half":"evening"}"#),
-        call("clock_find_city", &text(201)),
-        alarm(&[("hour", 24.into())]),
-        alarm(&[("minute", 60.into())]),
-        alarm(&[("days", 128.into())]),
-        alarm(&[("hour", (-1).into())]),
-        alarm(&[("hour", "7".into())]),
-        alarm(&[("date", "2026-12-24".into())]),
-        named(61),
-        timer(0, 0),
-        timer(86_401, 0),
-        timer(600, 61),
-        call("clock_stopwatch", r#"{"press":"again"}"#),
-        call("clock_add_city", r#"{"id":1275339,"zone":"Asia/Kolkata"}"#),
+        view("2026-12-23", 0),
+        view("2026-12-23", 43),
+        view("today", 7),
+        named(2_001),
+        event(&[("title", "ழ".repeat(501).into())]),
+        event(&[("place", "ழ".repeat(1_001).into())]),
+        event(&[("notes", "ழ".repeat(12_001).into())]),
+        event(&[("start", 1440.into())]),
+        event(&[("end", 1441.into())]),
+        event(&[("start", (-1).into())]),
+        event(&[("first", "".into())]),
+        event(&[("until", "never".into())]),
+        event(&[("reminders", vec![5; 51].into())]),
+        event(&[("reminders", vec![-5].into())]),
+        event(&[("repeat", "hourly".into())]),
+        event(&[("uid", "x".into())]),
+        event(&[("zone", "x".repeat(101).into())]),
+        typed(&[("title", "x".repeat(501).into())]),
+        typed(&[("first", "".into())]),
     ] {
-        assert!(decode(AppId::Clock, &raw).is_err(), "{raw}");
+        assert!(decode(AppId::Calendar, &raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn the_editors_calls_belong_to_the_editor_alone() {
+    assert_eq!(AppId::Editor.app_id(), "org.pikkoos.Editor");
+    let find = r#""needle":"tea","match_case":false,"whole_word":true"#;
+    let every_answer = r#"["keep_encoding","utf8","lose_bytes","replace"]"#;
+    for (name, args) in [
+        ("editor_open", String::new()),
+        ("editor_change", r#"{"at":3,"del":1,"text":"א\n"}"#.into()),
+        (
+            "editor_save",
+            format!(r#"{{"copy":false,"answers":{every_answer}}}"#),
+        ),
+        ("editor_find", format!("{{{find}}}")),
+        ("editor_replace_all", format!(r#"{{{find},"with":""}}"#)),
+        ("editor_pick", String::new()),
+        ("editor_new", String::new()),
+        ("editor_check", String::new()),
+        ("editor_settle", r#"{"mine":true}"#.into()),
+        ("editor_take", String::new()),
+        ("editor_discard", String::new()),
+    ] {
+        let raw = call(name, &args).replace(r#","args":}"#, "}");
+        let env = decode(AppId::Editor, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Editor, "{raw}");
+        for other in [AppId::Viewer, AppId::Notes, AppId::Files, AppId::Docs] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    let edit = r#"{"id":7,"body":{"call":"viewer_edit"}}"#;
+    assert!(decode(AppId::Viewer, edit).is_ok());
+    for other in [AppId::Editor, AppId::Notes, AppId::Files] {
+        assert!(decode(other, edit).is_err(), "{other:?}");
+    }
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Editor, ns), ns == AppNs::App, "{ns:?}");
+    }
+}
+
+#[test]
+fn the_editors_calls_are_bounded_and_name_no_file() {
+    let change = |n: usize| {
+        let text = "ழ".repeat(n);
+        call(
+            "editor_change",
+            &format!(r#"{{"at":0,"del":0,"text":"{text}"}}"#),
+        )
+    };
+    let find = |call_name: &str, n: usize, with: &str| {
+        let needle = "ழ".repeat(n);
+        call(
+            call_name,
+            &format!(r#"{{"needle":"{needle}","match_case":true,"whole_word":true{with}}}"#),
+        )
+    };
+    let with = |n: usize| format!(r#","with":"{}""#, "ழ".repeat(n));
+    for raw in [
+        change(16 * 1024),
+        find("editor_find", 1_000, ""),
+        find("editor_replace_all", 1_000, &with(1_000)),
+    ] {
+        assert!(decode(AppId::Editor, &raw).is_ok(), "{raw}");
+    }
+    for raw in [
+        change(16 * 1024 + 1),
+        find("editor_find", 1_001, ""),
+        find("editor_replace_all", 1_001, &with(1)),
+        find("editor_replace_all", 1, &with(1_001)),
+        call("editor_change", r#"{"at":-1,"del":0,"text":"x"}"#),
+        call("editor_open", r#"{"path":"/etc/passwd"}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":[],"path":"/etc/passwd"}"#,
+        ),
+        call("editor_save", r#"{"copy":true,"answers":["yes"]}"#),
+        call(
+            "editor_save",
+            r#"{"copy":true,"answers":["utf8","utf8","utf8","utf8","utf8"]}"#,
+        ),
+    ] {
+        assert!(
+            matches!(decode(AppId::Editor, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn the_video_calls_belong_to_the_video_player_alone() {
+    assert_eq!(AppId::Video.app_id(), "org.pikkoos.Video");
+    for raw in [
+        call("video_state", "null"),
+        call("video_open", "null"),
+        call("video_play", r#"{"on":true}"#),
+        call("video_seek", r#"{"at":5400000}"#),
+        call("video_volume", r#"{"percent":100}"#),
+        call("video_mute", r#"{"on":false}"#),
+        call("video_speed", r#"{"percent":50}"#),
+        call("video_speed", r#"{"percent":200}"#),
+        call("video_full_screen", r#"{"on":true}"#),
+        call("video_subtitles", r#"{"track":2}"#),
+        call("video_subtitles", r#"{"track":null}"#),
+        call("video_controls", r#"{"covers":0}"#),
+    ] {
+        let raw = raw.replace(r#","args":null"#, "");
+        let env = decode(AppId::Video, &raw).unwrap_or_else(|e| panic!("{raw}: {e:?}"));
+        assert_eq!(env.body.namespace(), AppNs::Video, "{raw}");
+        for other in [
+            AppId::Files,
+            AppId::Photos,
+            AppId::Music,
+            AppId::Settings,
+            AppId::MadeApp,
+        ] {
+            assert!(decode(other, &raw).is_err(), "{other:?} {raw}");
+        }
+    }
+    use AppNs::*;
+    for ns in ALL_NS {
+        assert_eq!(allowed(AppId::Video, ns), ns == App, "{ns:?}");
+    }
+    assert!(!allowed(AppId::Video, Music) && !allowed(AppId::Video, Store));
+}
+
+#[test]
+fn the_video_calls_are_bounded() {
+    for raw in [
+        call("video_volume", r#"{"percent":101}"#),
+        call("video_volume", r#"{"percent":-1}"#),
+        call("video_speed", r#"{"percent":49}"#),
+        call("video_speed", r#"{"percent":201}"#),
+        call("video_seek", r#"{"at":-1}"#),
+        call("video_seek", r#"{"at":1.5}"#),
+        call("video_subtitles", r#"{"track":256}"#),
+        call("video_controls", r#"{"covers":101}"#),
+        call("video_open", r#"{"path":"/home/ann/film.webm"}"#),
+    ] {
+        assert!(
+            matches!(decode(AppId::Video, &raw), Err(AppError::Malformed(_))),
+            "{raw}"
+        );
     }
 }
 
@@ -1203,8 +1439,25 @@ fn the_clock_calls_are_bounded() {
 fn every_app_may_name_its_tab() {
     let raw = call("app_set_tab", r#"{"tab":1}"#);
     assert_eq!(
-        decode(AppId::Clock, &raw).unwrap().body.namespace(),
+        decode(AppId::Calculator, &raw).unwrap().body.namespace(),
         AppNs::App
     );
-    assert!(decode(AppId::Clock, &call("app_set_tab", r#"{"tab":-1}"#)).is_err());
+    assert!(decode(AppId::Calculator, &call("app_set_tab", r#"{"tab":-1}"#)).is_err());
+}
+
+#[test]
+fn camera_close_kept_belongs_to_camera_alone() {
+    // The page answers "Keep scanning" to the close question (issue 484), so
+    // the next close asks again.
+    let raw = r#"{"id":7,"body":{"call":"camera_close_kept"}}"#;
+    let env = decode(AppId::Camera, raw).unwrap_or_else(|e| panic!("{raw}: {e}"));
+    assert_eq!(env.body, AppCall::CameraCloseKept);
+    assert_eq!(env.body.namespace(), AppNs::Camera);
+    for other in [AppId::Notes, AppId::Files, AppId::Browser, AppId::MadeApp] {
+        assert_eq!(
+            decode(other, raw),
+            Err(AppError::NotAllowed(AppNs::Camera)),
+            "{other:?}"
+        );
+    }
 }

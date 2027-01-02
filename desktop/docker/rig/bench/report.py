@@ -50,9 +50,16 @@ How each row is worked out (see README.md):
   so no ratio is drawn. Medians and 95th percentiles by nearest rank; under
   20 values, the largest in place of the 95th.
 
-Rows a stage needs that this harness doesn't measure yet are placeholders:
-every cell says "placeholder" and the result names the task that will
-measure them, so nobody reads them as results.
+- Stages 3 and 6 (Tasks 27 and 37) are in stages.py: protocol overhead
+  from the PAP steps (read, build and action; no model, no settle), and
+  snapshot time, ring overflow and resync, invoke round trip and the
+  damage-tile capture from stage3.sh's and stage6.sh's lines
+  (stage3.jsonl, stage6.jsonl, helper/canvas-<case>.jsonl).
+
+Rows a stage needs that this harness doesn't measure yet (stage 7's
+offline task) are placeholders: every cell says "placeholder" and the
+result names the task that will measure them, so nobody reads them as
+results.
 
 --per-task prints a second table instead: one line per task and path, with
 success, steps a run, the parts of a step (mean, and p95 for read and act),
@@ -65,6 +72,8 @@ import json
 import os
 import sys
 import tempfile
+
+import stages
 
 PATHS = ("screenshot", "pap")
 PARTS = ("read_ms", "redact_ms", "model_ms", "act_ms", "settle_ms")
@@ -266,10 +275,14 @@ def load(out):
     working, idle = {p: [] for p in PATHS}, {p: [] for p in PATHS}
     by_task = {}
     idle_gone = {}
+    canvas_cost = {}
     for f in sorted(glob.glob(os.path.join(out, "helper", "*.jsonl"))):
         name = os.path.basename(f)[:-len(".jsonl")]
         samples = load_jsonl(f)
-        if name.startswith("idle-"):
+        if name.startswith("canvas-"):
+            # Stage 6's cases (stage6.sh): not a path's working cost.
+            canvas_cost[name[len("canvas-"):]] = helper_cost(samples)
+        elif name.startswith("idle-"):
             path = name[len("idle-"):]
             if path in idle:
                 cost = helper_cost(samples)
@@ -296,7 +309,10 @@ def load(out):
             "working": {p: pool_cost(v) for p, v in working.items()},
             "working_by_task": {k: pool_cost(v) for k, v in by_task.items()},
             "idle": {p: pool_cost(v) for p, v in idle.items()},
-            "idle_gone": idle_gone}
+            "idle_gone": idle_gone,
+            "stage3": load_jsonl(os.path.join(out, "stage3.jsonl")),
+            "stage6": load_jsonl(os.path.join(out, "stage6.jsonl")),
+            "canvas_cost": canvas_cost}
 
 
 # ---------------------------------------------------------------- numbers
@@ -574,7 +590,7 @@ def wait_row(d, target):
 
 
 # Rows of later stages this harness measures, by label.
-MEASURED = {"Wait-for latency": wait_row}
+MEASURED = {"Wait-for latency": wait_row, **stages.ROWS}
 
 
 def rows_for(d, stages):
@@ -735,6 +751,7 @@ def step_line(path, run, n, tokens, parts, sbytes, picture=False, fallback=None,
 
 def self_test():
     failed, _ = doctest.testmod(verbose=False)
+    failed += doctest.testmod(stages, verbose=False)[0]
     if failed:
         raise SystemExit(f"report.py self-test: {failed} doctest(s) failed")
     d = tempfile.mkdtemp(prefix="pap-report-")
@@ -884,11 +901,77 @@ def self_test():
     # every cell, and the result names the task that will measure them.
     assert [r[0] for r in rows_for(data, {2})] == ["Fallback rate"]
     later = {r[0]: r for r in rows_for(data, {3})}
-    assert later["Protocol overhead"][5] == "placeholder: not measured yet (Task 27)", later
-    assert later["Protocol overhead"][1:4] == ("placeholder",) * 3, later
-    for label in ("Snapshot time", "Ring overflow and resync", "Invoke round trip"):
-        assert later[label][5].startswith("placeholder:"), later[label]
     assert "Laptop cost (idle)" in later
+    # Stage 3 (Task 27): protocol overhead from the PAP steps (read, build
+    # and action, no model and no settle); the rest from stage3.jsonl.
+    # Without stage3.jsonl those rows say no data, never placeholder.
+    assert later["Protocol overhead"][5] in ("pass", "miss"), later["Protocol overhead"]
+    for label in ("Snapshot time", "Ring overflow and resync", "Invoke round trip"):
+        assert later[label][5] == "no data", later[label]
+    assert not any("placeholder" in str(c) for r in later.values() for c in r), later
+    write_jsonl(os.path.join(d, "stage3.jsonl"), [
+        {"bench": "snapshot", "app": "target", "rows": 40, "i": 1, "ms": 2.0, "nodes": 52},
+        {"bench": "snapshot", "app": "target", "rows": 40, "i": 2, "ms": 4.0, "nodes": 52},
+        {"bench": "snapshot", "app": "notes", "notes": 50, "i": 1, "ms": 30.0, "nodes": 400},
+        {"bench": "snapshot", "app": "target", "rows": 5000, "i": 1, "ms": None, "lost": True},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 1, "ms": 3.0, "status": "done"},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 2, "ms": 5.0, "status": "done"},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 3, "ms": 400.0, "status": "done"},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 4, "ms": None, "refused": 2},
+        {"bench": "invoke", "app": "target", "rows": 40, "i": 5, "ms": None, "refused": 0},
+        {"bench": "flood", "ring": 131072, "per_turn": 4, "try": 1, "bytes": 4194304, "ms": 2000.0,
+         "finished": True, "resyncs": 2, "snapshots": 2},
+        {"bench": "flood", "ring": 262144, "per_turn": 4, "try": 1, "bytes": 4194304, "ms": 2000.0,
+         "finished": True, "resyncs": 0, "snapshots": 0},
+        {"bench": "flood", "ring": 262144, "per_turn": 16, "try": 1, "bytes": 4194304, "ms": 500.0,
+         "finished": True, "resyncs": 3, "snapshots": 3},
+        {"bench": "error", "what": "snapshot-apps", "why": "no app build"}])
+    st3 = {r[0]: r for r in rows_for(load(d), {3})}
+    snap = st3["Snapshot time"]
+    assert "target, 40 rows (52 nodes): p50 2.0 / max 4.0 ms (2)" in snap[2], snap
+    assert "Notes, 50 notes (400 nodes): p50 30 / max 30 ms (1)" in snap[2], snap
+    assert "target, 5,000 rows: 1 lost" in snap[2], snap
+    assert snap[5] == "report only", snap
+    inv = st3["Invoke round trip"]
+    assert "target, 40 rows: p50 5.0 / p95 400 / p99 400 ms (3)" in inv[2], inv
+    # A press over the compositor's 64 a second is the bench's pace, not a
+    # slow answer: it is named apart from a refusal for another reason.
+    assert "1 over the compositor's 64 invokes a second" in inv[2], inv
+    assert "1 refused (reason 0)" in inv[2] and "not done" not in inv[2], inv
+    # The timeout stays at least 4 times the p99: 4 x 400 ms is under 2 s.
+    assert inv[5] == "keep 2 s (4 x p99 = 1,600 ms)", inv
+    ring = st3["Ring overflow and resync"]
+    assert "128 KiB: medium 2" in ring[2] and "256 KiB: medium 0, heavy 3" in ring[2], ring
+    assert ring[5] == "smallest ring with no resync in the medium flood: 256 KiB (the default)", ring
+    assert any("no app build" in str(c) for c in st3["Snapshot time"]), st3["Snapshot time"]
+    over = st3["Protocol overhead"]
+    assert over[1] == "not applicable" and over[2].startswith("p50 "), over
+
+    # Stage 6 (Task 37): the canvas's cost at the cap, from stage6.jsonl and
+    # the helper's samples while it was asked.
+    assert {r[0]: r for r in rows_for(load(d), {6})}["Damage-tile capture"][5] == "no data"
+    write_jsonl(os.path.join(d, "stage6.jsonl"), [
+        {"bench": "canvas", "case": "anim-100", "percent": 100, "asked": True, "secs": 10.0,
+         "asks": 50, "pictures": 50, "errors": 0, "copies": 50, "tiles": [510] * 50,
+         "helper": "helper/canvas-anim-100.jsonl"},
+        {"bench": "canvas", "case": "still", "percent": 0, "asked": True, "secs": 10.0,
+         "asks": 33, "pictures": 33, "errors": 0, "copies": 0, "tiles": [],
+         "helper": "helper/canvas-still.jsonl"}])
+    write_jsonl(os.path.join(d, "helper", "canvas-anim-100.jsonl"), [
+        {"kind": "header", "clk_tck": 100}, {"t": 0, "ticks": 0, "rss_kb": 1024, "ctxsw": 0},
+        {"t": 10, "ticks": 150, "rss_kb": 1024, "ctxsw": 100}])
+    write_jsonl(os.path.join(d, "helper", "canvas-still.jsonl"), [
+        {"kind": "header", "clk_tck": 100}, {"t": 0, "ticks": 0, "rss_kb": 1024, "ctxsw": 0},
+        {"t": 10, "ticks": 2, "rss_kb": 1024, "ctxsw": 10}])
+    d6 = load(d)
+    # The canvas samples are not a path's working cost.
+    assert d6["working"] == data["working"], d6["working"]
+    cap = {r[0]: r for r in rows_for(d6, {6})}["Damage-tile capture"]
+    assert "all of it moving, asked back to back: 15.0% of one core, 10 wakeups/s, 5.0 pictures/s" in cap[2], cap
+    assert "still, asked back to back: 0.2% of one core" in cap[2], cap
+    assert "510 tiles a copy" in cap[2], cap
+    # Task 37's line: canvas_fps changes only over 10% of one core at the cap.
+    assert cap[5] == "over 10% of one core at the cap (15.0%): estimate, not the laptop", cap
 
     # Stage 4 (Task 30): wait-for latency. A step's idle times may come on
     # either of its lines (a yes's action is the second).

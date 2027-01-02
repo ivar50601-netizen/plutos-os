@@ -268,6 +268,7 @@ fn the_lesson_offers_nothing_that_acts() {
         "computer__node__act",
         "computer__app__verb",
         "computer__node__read_text",
+        "computer__node__read_children",
     ] {
         assert!(!show_me::offered(wire), "{wire}");
         assert!(!names.iter().any(|n| n == wire), "{wire}");
@@ -444,6 +445,20 @@ async fn the_persons_input_pauses_and_stop_ends() {
         }
     );
     assert!(r.helper.performed().is_empty() && r.helper.invokes().is_empty());
+    // The same with a reason after it.
+    let r = rig(text_on());
+    let mut s = lesson();
+    r.helper.push_wait(Err(HelperError::Failed(format!(
+        "{} It is too long.",
+        pap_tree::CANT_WAIT
+    ))));
+    let st = step(&r, &mut s, SHOW, arrow_on("[export.pdf]")).await;
+    assert_eq!(
+        st,
+        SessionState::HandedOver {
+            reason: SHOW_ME_CANT_TELL.into()
+        }
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -18,6 +18,7 @@ pub enum Route {
 struct Patterns {
     adjust: Regex,
     adjust_turn_first: Regex,
+    adjust_word: Regex,
     set: Regex,
     mute: Regex,
     cleanup: Regex,
@@ -40,8 +41,12 @@ fn patterns() -> &'static Patterns {
             r"(?i)^(?:please\s+)?turn\s+(up|down)\s+(?:the\s+)?(brightness|volume)(?:\s+a\s+(?:bit|little))?(?:\s+please)?$",
         )
         .unwrap(),
+        adjust_word: Regex::new(
+            r"(?i)^(?:please\s+)?(?:make\s+it\s+)?(?:a\s+(?:bit|little)\s+)?(louder|quieter|softer|brighter|dimmer|darker)(?:\s+a\s+(?:bit|little))?(?:\s+please)?$",
+        )
+        .unwrap(),
         set: Regex::new(
-            r"(?i)^(?:please\s+)?(?:set|change|make)\s+(?:the\s+)?(brightness|volume)\s+(?:to|at)\s+(\d{1,3})\s*(?:%|percent)?$",
+            r"(?i)^(?:please\s+)?(?:set|change|make)\s+(?:the\s+)?(brightness|volume)\s+(?:to|at)\s+(\d{1,3})\s*(?:%|percent)?(?:\s+please)?$",
         )
         .unwrap(),
         mute: Regex::new(
@@ -56,14 +61,14 @@ fn patterns() -> &'static Patterns {
             r"(?i)\b(make|create|write|draft|build|generate)\b(?:\W+\w+){0,2}?\W+(slides?|presentation|deck|document|doc|letter|report|spreadsheet|sheet|table|app|tool|tracker|timetable|poster|email)\b",
         )
         .unwrap(),
-        play: Regex::new(r"(?i)^(?:please\s+)?(?:play|resume)(?:\s+(?:the\s+)?music)?$").unwrap(),
-        pause: Regex::new(r"(?i)^(?:please\s+)?(?:pause|stop)(?:\s+the)?\s+music$|^pause$").unwrap(),
+        play: Regex::new(r"(?i)^(?:please\s+)?(?:play|resume)(?:\s+(?:the\s+)?music)?(?:\s+please)?$").unwrap(),
+        pause: Regex::new(r"(?i)^(?:please\s+)?(?:pause|stop)(?:\s+the)?\s+music(?:\s+please)?$|^(?:please\s+)?pause(?:\s+please)?$").unwrap(),
         mix: Regex::new(
             r"(?i)^(?:please\s+)?play\s+(?:my\s+|the\s+)?(recently[ _]added|on[ _]repeat|focus|evening|workout|tamil|hindi)(?:\s+(?:mix|music))?(?:\s+please)?$",
         )
         .unwrap(),
-        next: Regex::new(r"(?i)^(?:please\s+)?(?:next|skip)(?:\s+(?:this|the))?\s+(?:song|track)$").unwrap(),
-        text_size: Regex::new(r"(?i)^(?:please\s+)?make\s+the\s+text\s+(bigger|larger|smaller)$").unwrap(),
+        next: Regex::new(r"(?i)^(?:please\s+)?(?:next|skip)(?:\s+(?:this|the))?\s+(?:song|track)(?:\s+please)?$").unwrap(),
+        text_size: Regex::new(r"(?i)^(?:please\s+)?make\s+the\s+text\s+(bigger|larger|smaller)(?:\s+please)?$").unwrap(),
     })
 }
 
@@ -106,6 +111,16 @@ pub fn route(text: &str, device_only: bool) -> Route {
     }
     if let Some(c) = p.adjust_turn_first.captures(t) {
         return Route::Direct(adjust_call(&c[2], &c[1]));
+    }
+    if let Some(c) = p.adjust_word.captures(t) {
+        let word = c[1].to_ascii_lowercase();
+        let (what, dir) = match word.as_str() {
+            "louder" => ("volume", "up"),
+            "quieter" | "softer" => ("volume", "down"),
+            "brighter" => ("brightness", "up"),
+            _ => ("brightness", "down"),
+        };
+        return Route::Direct(adjust_call(what, dir));
     }
     if let Some(c) = p.set.captures(t) {
         let percent: u32 = c[2].parse().unwrap_or(100);

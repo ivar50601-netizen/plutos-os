@@ -13,7 +13,7 @@ Ask your computer to do things in plain words
 Where the assistant is listening (normally found automatically)
 .TP
 \fB\-h\fR, \fB\-\-help\fR
-Print help
+Print help (see a summary with \*(Aq\-h\*(Aq)
 .SH SUBCOMMANDS
 .TP
 pikko\-ask(1)
@@ -41,22 +41,22 @@ pikko\-tiers(1)
 Show or change what the assistant may do on its own
 .TP
 pikko\-updates(1)
-Show whether Pikko updates itself, or turn that on or off
+Show whether Plutos updates itself, or turn that on or off
 .TP
 pikko\-look(1)
 Look at the screen and say what is there
 .TP
 pikko\-do(1)
-Ask Pikko to do something on the screen, for example: pikko do "open the calculator"
+Ask Plutos to do something on the screen, for example: pikko do "open the calculator"
 .TP
 pikko\-stop(1)
-Stop what Pikko is doing on the screen
+Stop what Plutos is doing on the screen
 .TP
 pikko\-pending(1)
 Show what is waiting for your answer
 .TP
 pikko\-screen\-access(1)
-Let Pikko see and use the screen, or stop it. Without a word: show which
+Let Plutos see and use the screen, or stop it. Without a word: show which
 .TP
 pikko\-pap(1)
 See what the assistant sees on the screen
@@ -64,5 +64,15 @@ See what the assistant sees on the screen
 pikko\-models(1)
 Show or choose the model that reads your screen
 .TP
+pikko\-connectors(1)
+Show the services the assistant may use (connectors), or add or remove one
+.TP
 pikko\-completions(1)
 Print tab completion for your shell, for example: pikko completions bash > ~/.local/share/bash\-completion/completions/pikko
+.SH EXTRA
+Exit status:
+  0  It worked.
+  1  Something went wrong, such as the assistant not running.
+  2  The assistant said no to the request, or the command was typed wrong.
+  3  `pikko look` or `pikko do` is waiting for your OK. Run the
+     `pikko approve` line it prints to go ahead.

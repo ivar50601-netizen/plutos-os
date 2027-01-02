@@ -82,7 +82,7 @@ use super::ids::{FIRST_ID_HIGH, FIRST_ID_LOW, MAX_ID, boot_random};
 use super::sources::{ACT, DocInfo, InvokeError, Refusal, SharedSources, Sources, window_sources};
 use super::wait::{NoWatch, WaitLimits, WaitWatch, prepare, wait};
 use crate::pikko::windows::CompWindow;
-use pap_page::browser::InvokeExpect;
+use pap_page::browser::{InvokeExpect, SEND_STOPPED};
 
 /// What a change that wasn't answered in time says.
 pub const TIMED_OUT: &str = "It didn't answer in time; it may or may not have happened.";
@@ -183,9 +183,9 @@ enum Plan {
         /// The desktop node to press if it falls back (a press only), and
         /// its name in the tree that was judged.
         press: Option<Press>,
-        /// A browser's document (Task 44c): where it is, where its tree was
-        /// placed, and what the node was judged as.
-        doc: Option<Box<DocInvoke>>,
+        /// A node on a page: a browser's document (Task 44c), or a site
+        /// reader's page (Task 45m). Boxed, as few invokes have one.
+        page: Option<Box<OnPage>>,
     },
     /// A node the bridge read: its app's accessibility action when the
     /// helper knows its object (`job`), else, or when the app can't, input
@@ -199,6 +199,18 @@ enum Plan {
     },
     /// Nothing to do: the answer.
     Answer(PapInvokeOutcome),
+}
+
+/// What an invoke on a page carries.
+#[derive(Debug)]
+enum OnPage {
+    /// A browser's document (Task 44c): where it is, where its tree was
+    /// placed, and what the node was judged as.
+    Doc(DocInvoke),
+    /// A node of a site reader's page (Task 45m, Plutos Browser): what it
+    /// was judged as, sent on the invoke (`Invoke.expect`) for the page to
+    /// check as the action starts.
+    Site(InvokeExpect),
 }
 
 /// An invoke on a browser's document (Task 44c).
@@ -388,6 +400,34 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
             if !only_scrolls(verb) && (in_settings || s.app_id == SETTINGS_APP) {
                 return refused(SETTINGS_WORDS);
             }
+            let mut site_expect = None;
+            // A page of a site reader's own tree (Task 45h, Plutos Browser):
+            // standard verbs only, its site's `act` now, and the page in the
+            // provider's tree still that site (the browser stamps it on the
+            // page's node; a tab that moved on is another page).
+            if pap_tree::reads_sites(&s.app_id)
+                && let Some(site) = seen_path.iter().rev().find_map(|n| n.site.as_deref())
+            {
+                if standard.is_none() {
+                    return refused(CANT_DO_THAT);
+                }
+                if u32::from(desktop.site_rights(site)) & ACT == 0 {
+                    return refused(NO_ACT_SITE_WORDS);
+                }
+                let now = path_to(m, own).iter().rev().find_map(|n| n.site.clone());
+                if now.as_deref() != Some(site) {
+                    return refused(SITE_CHANGED_WORDS);
+                }
+                // The node still says what was judged, its addresses cut to
+                // their sites as agentd saw them; what goes to the page is
+                // read off the provider's own copy, full addresses and all
+                // (Task 45m), and the page checks it again.
+                let page = pap_tree::Site::parse(site);
+                if site_only(&label(&n.description), page.as_ref()) != was.description {
+                    return refused(CHANGED);
+                }
+                site_expect = Some(judged(&was.name, &label(&n.description)));
+            }
             // A browser's document: standard verbs only, on a node that
             // still says what was judged, its addresses cut to their sites
             // as agentd saw them. The expectation is filled here, from the
@@ -427,8 +467,12 @@ fn plan_now(desktop: &Desktop, sources: &Sources, inv: &PapInvoke) -> Plan {
                     }
                     let mut planned =
                         standard_native(n, src, own, index, (id, was, seen_path.as_slice()), inv);
-                    if let Plan::Native { doc: d, .. } = &mut planned {
-                        *d = doc;
+                    if let Plan::Native { page, .. } = &mut planned {
+                        *page = match (doc, site_expect) {
+                            (Some(d), _) => Some(Box::new(OnPage::Doc(*d))),
+                            (None, Some(e)) => Some(Box::new(OnPage::Site(e))),
+                            (None, None) => None,
+                        };
                     }
                     planned
                 }
@@ -492,7 +536,7 @@ fn standard_native(
             id,
             name: was.name.clone(),
         }),
-        doc: None,
+        page: None,
     }
 }
 
@@ -524,7 +568,7 @@ fn native(
         risk: desc.risk.max(node_risk(&desc.id, &desc.label, path)),
         shortcut: desc.shortcut.clone().filter(|s| !s.trim().is_empty()),
         press: None,
-        doc: None,
+        page: None,
     }
 }
 
@@ -621,7 +665,7 @@ async fn invoke_once(
         let s = lock(native);
         plan(&d, &s, &inv)
     };
-    let (src, node, action, params, risk, shortcut, press, doc) = match planned {
+    let (src, node, action, params, risk, shortcut, press, page) = match planned {
         Plan::Answer(o) => return Ok(o),
         Plan::Bridge {
             risk,
@@ -674,8 +718,13 @@ async fn invoke_once(
             risk,
             shortcut,
             press,
-            doc,
-        } => (src, node, action, params, risk, shortcut, press, doc),
+            page,
+        } => (src, node, action, params, risk, shortcut, press, page),
+    };
+    let (doc, expect) = match page.map(|p| *p) {
+        Some(OnPage::Doc(d)) => (Some(d), None),
+        Some(OnPage::Site(e)) => (None, Some(e)),
+        None => (None, None),
     };
     // A browser's document: the helper is its only gate (Task 44c).
     if let Some(d) = &doc {
@@ -695,6 +744,16 @@ async fn invoke_once(
         params,
         change_id: inv.change_id.to_string(),
         deadline_unix_ms: env.now_unix_ms().saturating_add(u64::from(inv.timeout_ms)),
+        // How far agentd cleared this step, from its own request: never
+        // one an app or a page sent (Task 45m, the browser's send net).
+        approved_risk: Some(inv.risk.to_pb() as i32),
+        expect: expect.map(|e| pb::InvokeExpect {
+            name: e.name,
+            shown: e.shown,
+            address: e.address,
+            method: e.method,
+            target: e.target,
+        }),
     };
     let sent = match lock(native).by_ref_mut(&src) {
         Some(s) => match doc {
@@ -729,6 +788,12 @@ async fn invoke_once(
                 let why = lock(native)
                     .get_mut(src.tag)
                     .and_then(|s| s.take_refusal(request_id));
+                // Plutos Browser's send net stopped the page (Task 45m): the
+                // one refusal of an app's whose words are passed on, as
+                // they are fixed and say what happened.
+                if why.is_none() && r.message.as_deref() == Some(SEND_STOPPED) {
+                    return Ok(PapInvokeOutcome::Refused(SEND_STOPPED.into()));
+                }
                 refusal(why)
             }
             _ => PapInvokeOutcome::Failed(APP_FAILED.into()),

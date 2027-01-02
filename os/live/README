@@ -17,6 +17,8 @@ Part A (medium rules; the untouched-disk guarantee). Shipped by the pikko-live p
       export LIVEMEDIA_TIMEOUT=3600. casper reads it only from /etc/casper.conf (copied into
       the initramfs), not from the kernel line. Its wait loop stops at 60, so the scan of
       other disks for the medium never runs; the stick is found by live-media= only.
+      Also FLAVOUR, USERNAME and HOST: casper would name the live user and the computer
+      after the first word of /.disk/info ("Plutos OS ..."); they stay pikko.
   Kernel line (build-iso.sh LIVE_GUARDS, every entry): live-media=/dev/disk/by-label/PIKKO_OS
       systemd.swap=0 noresume.
   fsck: the live system has an empty /etc/fstab and no unit checks a foreign disk; nothing

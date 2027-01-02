@@ -5,7 +5,9 @@
 use crate::a1::{self, cell_name, parse_cell};
 use crate::dom::{Elem, Node, Xml, escape_text, unescape};
 use crate::ops::{Edit, SheetChanges, SheetOp, SheetRunner, op_err};
-use crate::package::{Package, kind_is, main_part, parse_rels, rels_name, resolve};
+use crate::package::{
+    Package, add_override, kind_is, main_part, next_rel_id, parse_rels, rels_name, resolve,
+};
 use crate::{OoxmlError, ReadOnlyReason};
 use pikko_calc::Value;
 use pikko_doc::{CellEntry, FORMAT_VERSION, MAX_CELLS, NumFmt, Sheet, Workbook};
@@ -75,6 +77,26 @@ const SHEET_ORDER: &[&str] = &[
     "tableParts",
     "extLst",
 ];
+const REL_STYLES: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const CT_STYLES: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
+/// The smallest styles part Excel takes: one font, the two fills it expects, one border, and
+/// the Normal style. A file with no styles part gets this one when a cell is given a format.
+const MINIMAL_STYLES: &str = concat!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
+    "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+    "<fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/>",
+    "</font></fonts>",
+    "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>",
+    "<fill><patternFill patternType=\"gray125\"/></fill></fills>",
+    "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>",
+    "<cellStyleXfs count=\"1\">",
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>",
+    "<cellXfs count=\"1\">",
+    "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>",
+    "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>",
+    "</styleSheet>"
+);
 const STYLES_ORDER: &[&str] = &[
     "numFmts",
     "fonts",
@@ -153,6 +175,8 @@ fn kind_of_code(code: &str) -> NumFmt {
     let mut plain = String::new();
     let mut chars = code.chars().peekable();
     let mut rupee = code.contains('\u{20B9}');
+    // [h], [mm] and [ss] count hours, minutes or seconds past their usual end.
+    let mut elapsed = false;
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -172,6 +196,10 @@ fn kind_of_code(code: &str) -> NumFmt {
                 }
                 if inner.contains('$') && inner.contains('\u{20B9}') {
                     rupee = true;
+                }
+                let low = inner.to_ascii_lowercase();
+                if !low.is_empty() && low.chars().all(|d| matches!(d, 'h' | 'm' | 's')) {
+                    elapsed = true;
                 }
             }
             '\\' | '_' | '*' => {
@@ -194,6 +222,17 @@ fn kind_of_code(code: &str) -> NumFmt {
     if low.contains('%') {
         return NumFmt::Percent;
     }
+    // A time of day (h:mm, h:mm:ss, [h]:mm, h:mm AM/PM, mm:ss) is not a date. There is no format for
+    // it yet, so it reads as a plain number: 0.4375, never a day in 1899. A date with a time stays a date.
+    let day_or_year = low.contains('y') || low.contains('d');
+    let time_of_day = low.contains('h')
+        || elapsed
+        || low.contains("am/pm")
+        || low.contains("a/p")
+        || (low.contains('s') && low.contains('m'));
+    if time_of_day && !day_or_year {
+        return NumFmt::General;
+    }
     if low.contains('y')
         || low.contains('d')
         || (low.contains('m') && !low.contains('0') && !low.contains('#'))
@@ -204,6 +243,43 @@ fn kind_of_code(code: &str) -> NumFmt {
         return NumFmt::Number2;
     }
     NumFmt::General
+}
+
+/// The input for a cell the file holds as text. Text the engine would take for something else
+/// (00123, =1+1, 3E5, TRUE, 5%) gets a leading apostrophe, which is how a person types "this is text".
+fn as_typed_text(t: String, probe: &mut Option<pikko_calc::Engine>) -> String {
+    if t.is_empty() {
+        return t;
+    }
+    let marked = format!("'{t}");
+    if t.starts_with('=') || t.starts_with('\'') {
+        return marked;
+    }
+    // Only text with a digit, or yes and no, can be taken for another kind of value.
+    let maybe = t.chars().any(|c| c.is_ascii_digit())
+        || t.eq_ignore_ascii_case("true")
+        || t.eq_ignore_ascii_case("false");
+    if !maybe {
+        return t;
+    }
+    let engine = probe.get_or_insert_with(|| {
+        let wb = Workbook {
+            format_version: FORMAT_VERSION,
+            title: String::new(),
+            sheets: vec![Sheet {
+                name: "Sheet1".into(),
+                col_widths: Vec::new(),
+                cells: Vec::new(),
+                charts: Vec::new(),
+            }],
+        };
+        pikko_calc::Engine::new(&wb, 0)
+    });
+    match engine.set(0, 0, 0, &t) {
+        Ok(_) if engine.value(0, 0, 0) == Value::Text(t.clone()) => t,
+        // A value, or text the engine would not take as typed: marked, so it stays text.
+        _ => marked,
+    }
 }
 
 fn builtin_fmt(id: u32) -> NumFmt {
@@ -236,6 +312,40 @@ fn fmt_builtin_id(f: NumFmt) -> Option<u32> {
 }
 
 // ------------------------------------------------------------------ the file
+
+thread_local! {
+    /// One engine kept for asking what a typed input is worth (see [`typed_number`]).
+    static PROBE: std::cell::RefCell<Option<pikko_calc::Engine>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The number the calculation engine reads in a typed input (5%, 1,000, +5, 2026-12-25), if it
+/// reads one. The file holds that number, as the cell shows it, not the text that was typed.
+pub(crate) fn typed_number(input: &str) -> Option<f64> {
+    if !input.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    PROBE.with(|p| {
+        let mut p = p.borrow_mut();
+        let engine = p.get_or_insert_with(|| {
+            let wb = Workbook {
+                format_version: FORMAT_VERSION,
+                title: String::new(),
+                sheets: vec![Sheet {
+                    name: "Sheet1".into(),
+                    col_widths: Vec::new(),
+                    cells: Vec::new(),
+                    charts: Vec::new(),
+                }],
+            };
+            pikko_calc::Engine::new(&wb, 0)
+        });
+        engine.set(0, 0, 0, input).ok()?;
+        match engine.value(0, 0, 0) {
+            Value::Number(n) if n.is_finite() => Some(n),
+            _ => None,
+        }
+    })
+}
 
 fn num_text(v: f64) -> String {
     if v.is_finite() && v.fract() == 0.0 && v.abs() < 1e15 {
@@ -535,6 +645,7 @@ impl XlsxFile {
     /// The workbook as a Plutos `Workbook`.
     pub fn view(&mut self) -> Result<Workbook, OoxmlError> {
         let info = style_info(&self.st.styles);
+        let mut probe: Option<pikko_calc::Engine> = None;
         let mut sheets = Vec::new();
         for sp in &self.st.sheets {
             let root = sp
@@ -558,7 +669,7 @@ impl XlsxFile {
                         next_col = cc + 1;
                         let s: usize = c.attr("s").and_then(|v| v.parse().ok()).unwrap_or(0);
                         let (fmt, bold) = fmt_for(&info, s);
-                        let input = self.cell_input(c, cr, cc, &mut masters);
+                        let input = self.cell_input(c, cr, cc, &mut masters, &mut probe);
                         if input.is_empty() && fmt == NumFmt::General && !bold {
                             continue;
                         }
@@ -631,7 +742,9 @@ impl XlsxFile {
         row: u32,
         col: u32,
         masters: &mut HashMap<String, (u32, u32, String)>,
+        probe: &mut Option<pikko_calc::Engine>,
     ) -> String {
+        let mut text = |t: String| as_typed_text(t, probe);
         if let Some(f) = c.child("f") {
             let text = strip_xlfn(&f.deep_text());
             if f.attr("t").as_deref() == Some("shared") {
@@ -653,32 +766,35 @@ impl XlsxFile {
         }
         let v = c.child("v").map(|v| v.deep_text()).unwrap_or_default();
         match c.attr("t").as_deref() {
-            Some("s") => v
-                .trim()
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| self.sst.get(i).cloned())
-                .unwrap_or_default(),
-            Some("inlineStr") => c
-                .child("is")
-                .map(|is| {
-                    let mut s = String::new();
-                    for e in is.elems() {
-                        match e.local() {
-                            "t" => s.push_str(&e.deep_text()),
-                            "r" => {
-                                for t in e.elems().filter(|t| t.is("t")) {
-                                    s.push_str(&t.deep_text());
+            Some("s") => text(
+                v.trim()
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|i| self.sst.get(i).cloned())
+                    .unwrap_or_default(),
+            ),
+            Some("inlineStr") => text(
+                c.child("is")
+                    .map(|is| {
+                        let mut s = String::new();
+                        for e in is.elems() {
+                            match e.local() {
+                                "t" => s.push_str(&e.deep_text()),
+                                "r" => {
+                                    for t in e.elems().filter(|t| t.is("t")) {
+                                        s.push_str(&t.deep_text());
+                                    }
                                 }
+                                _ => {}
                             }
-                            _ => {}
                         }
-                    }
-                    s
-                })
-                .unwrap_or_default(),
+                        s
+                    })
+                    .unwrap_or_default(),
+            ),
             Some("b") => if v.trim() == "1" { "TRUE" } else { "FALSE" }.to_string(),
-            Some("str") | Some("e") => v,
+            Some("str") => text(v),
+            Some("e") => v,
             _ => v.trim().to_string(),
         }
     }
@@ -1205,6 +1321,10 @@ impl XlsxFile {
         if fmt.is_none() && bold.is_none() {
             return Ok(cur);
         }
+        // The format allows a workbook with no styles part: it gets one (named at save).
+        if self.st.styles.is_none() {
+            self.st.styles = Some(Xml::parse(MINIMAL_STYLES.as_bytes())?);
+        }
         let styles = self
             .st
             .styles
@@ -1439,7 +1559,7 @@ impl XlsxFile {
         let result = (|| {
             let changes = self.apply_inner(&ops, today_days)?;
             let got = self.view()?;
-            if !crate::sync::same_workbook(&got, new) {
+            if !crate::sync::same_after_save(&got, new) {
                 return Err(OoxmlError::Unsupported(
                     "Some of these changes can't be saved into an Excel file yet. Use Save as Plutos format to keep them."
                         .into(),
@@ -1464,8 +1584,12 @@ impl XlsxFile {
                 self.pkg.set_xml(&s.part, &s.xml);
             }
         }
-        if self.st.styles_dirty {
-            if let (Some(part), Some(x)) = (self.style_part(), &self.st.styles) {
+        if self.st.styles_dirty && self.st.styles.is_some() {
+            let part = match self.style_part() {
+                Some(p) => p,
+                None => self.add_styles_part()?,
+            };
+            if let Some(x) = &self.st.styles {
                 self.pkg.set_xml(&part, x);
             }
         }
@@ -1476,6 +1600,50 @@ impl XlsxFile {
             self.remove_calc_chain()?;
         }
         self.pkg.to_bytes()
+    }
+
+    /// A new styles part beside the workbook part, for a file that had none: its relationship
+    /// from the workbook and its content type. Returns the part's name.
+    fn add_styles_part(&mut self) -> Result<String, OoxmlError> {
+        let dir = self
+            .main
+            .rsplit_once('/')
+            .map_or("", |(d, _)| d)
+            .to_string();
+        let full = |t: &str| {
+            if dir.is_empty() {
+                t.to_string()
+            } else {
+                format!("{dir}/{t}")
+            }
+        };
+        let mut target = "styles.xml".to_string();
+        let mut n = 1;
+        while self.pkg.has(&full(&target)) {
+            target = format!("styles{n}.xml");
+            n += 1;
+        }
+        let part = full(&target);
+        let id = next_rel_id(&self.wb_rels);
+        let root = self
+            .wb_rels
+            .root_mut()
+            .ok_or_else(|| OoxmlError::Malformed("the workbook has no relationships".into()))?;
+        let p = crate::dom::prefix(&root.name).to_string();
+        let name = if p.is_empty() {
+            "Relationship".to_string()
+        } else {
+            format!("{p}:Relationship")
+        };
+        root.children.push(Node::Elem(
+            Elem::new(&name)
+                .with_attr("Id", &id)
+                .with_attr("Type", REL_STYLES)
+                .with_attr("Target", &target),
+        ));
+        self.pkg.set_xml(&rels_name(&self.main), &self.wb_rels);
+        add_override(&mut self.pkg, &part, CT_STYLES)?;
+        Ok(part)
     }
 
     fn remove_calc_chain(&mut self) -> Result<(), OoxmlError> {
@@ -1606,6 +1774,13 @@ fn build_cell(
             .push(Node::Elem(Elem::new(&w("v")).with_text(input)));
         return Some(c);
     }
+    if !input.starts_with('\'')
+        && let Some(n) = typed_number(input)
+    {
+        c.children
+            .push(Node::Elem(Elem::new(&w("v")).with_text(&num_text(n))));
+        return Some(c);
+    }
     if input.eq_ignore_ascii_case("TRUE") || input.eq_ignore_ascii_case("FALSE") {
         c.attrs.push(("t".into(), "b".into()));
         let v = if input.eq_ignore_ascii_case("TRUE") {
@@ -1619,7 +1794,10 @@ fn build_cell(
     c.attrs.push(("t".into(), "inlineStr".into()));
     let mut te = Elem::new(&w("t"));
     te.attrs.push(("xml:space".into(), "preserve".into()));
-    te.children.push(Node::Text(escape_text(input)));
+    // A leading apostrophe is how text is marked as text; the file holds the text without it.
+    te.children.push(Node::Text(escape_text(
+        input.strip_prefix('\'').unwrap_or(input),
+    )));
     te.self_closed = false;
     let mut is = Elem::new(&w("is"));
     is.self_closed = false;

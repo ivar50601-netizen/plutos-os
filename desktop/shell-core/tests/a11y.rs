@@ -4,8 +4,9 @@
 
 use pikko_bridge::Event;
 use pikko_shell_core::a11y::{
-    A11Y_SCHEMA, A11yPrefs, ANIMATIONS_KEY, HIGH_CONTRAST_KEY, INTERFACE_SCHEMA,
-    REDUCED_MOTION_KEY, TEXT_SCALE_KEY, web_zoom_level, xft_dpi,
+    A11Y_SCHEMA, A11yPrefs, ANIMATIONS_KEY, HIGH_CONTRAST_KEY, INTERFACE_SCHEMA, NO_PREFERENCE,
+    REDUCE, REDUCED_MOTION_KEY, TEXT_SCALE_KEY, reduced_motion_word, reduces_motion,
+    web_zoom_level, xft_dpi,
 };
 
 fn event(p: &A11yPrefs) -> (bool, bool, f32) {
@@ -27,6 +28,23 @@ fn the_keys_are_gnomes() {
     assert_eq!(INTERFACE_SCHEMA, "org.gnome.desktop.interface");
     assert_eq!(ANIMATIONS_KEY, "enable-animations");
     assert_eq!(TEXT_SCALE_KEY, "text-scaling-factor");
+}
+
+/// GNOME 50's `reduced-motion` is a choice of words (its
+/// `GDesktopReducedMotion`), not yes or no: a bool written there is refused,
+/// and one read from it is always no.
+#[test]
+fn reduced_motion_is_a_choice_of_words() {
+    assert_eq!((REDUCE, NO_PREFERENCE), ("reduce", "no-preference"));
+    assert!(reduces_motion("reduce"));
+    assert!(!reduces_motion("no-preference"));
+    assert!(!reduces_motion(""));
+    assert!(!reduces_motion("true"));
+    assert_eq!(reduced_motion_word(true), "reduce");
+    assert_eq!(reduced_motion_word(false), "no-preference");
+    for on in [true, false] {
+        assert_eq!(reduces_motion(reduced_motion_word(on)), on);
+    }
 }
 
 #[test]

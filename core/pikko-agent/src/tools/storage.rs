@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::platform::Platform;
 use crate::tool::{ActionPlan, Outcome, Tool, ToolError};
-use crate::undo::move_path;
+use crate::undo::{held_originals, move_path};
 
 const INSTALLER_EXTENSIONS: &[&str] = &["deb", "appimage", "exe", "msi", "dmg", "pkg", "iso"];
 /// How long moved-aside items are kept before they are removed for good.
@@ -25,7 +25,9 @@ pub fn human_size(bytes: u64) -> String {
     }
     let mut value = bytes as f64;
     let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
+    // Compare the value as it will be printed (one decimal), so 999.95 KB
+    // becomes "1.0 MB" and not "1000.0 KB".
+    while (value * 10.0).round() >= 10_000.0 && unit < UNITS.len() - 1 {
         value /= 1000.0;
         unit += 1;
     }
@@ -88,7 +90,9 @@ impl StorageCleanup {
         self.staging.canonicalize().ok()
     }
 
-    fn candidates(&self) -> Vec<PathBuf> {
+    /// What cleanup would move, and how many items were left out because
+    /// their names aren't valid text (the plan lists paths as text).
+    fn candidates(&self) -> (Vec<PathBuf>, usize) {
         let dirs = self.platform.cleanup_dirs(&self.home);
         let downloads = dirs.downloads.canonicalize().ok();
         let cache = dirs.cache.canonicalize().ok();
@@ -141,8 +145,11 @@ impl StorageCleanup {
             Some(s) => !p.starts_with(s) && !s.starts_with(p),
             None => true,
         });
+        let before = out.len();
+        out.retain(|p| p.to_str().is_some());
+        let skipped = before - out.len();
         out.sort();
-        out
+        (out, skipped)
     }
 
     /// Checks a path from a plan. `Ok(None)` means it is already gone.
@@ -171,18 +178,29 @@ impl StorageCleanup {
 
 impl StorageCleanup {
     fn plan_sync(&self) -> Result<ActionPlan, ToolError> {
-        let items = self.candidates();
+        let (items, skipped) = self.candidates();
         if items.is_empty() {
-            return Err(ToolError::Failed(
-                "There's nothing to clean up right now.".into(),
-            ));
+            return Err(ToolError::Failed(if skipped == 0 {
+                "There's nothing to clean up right now.".into()
+            } else {
+                "The only things left have names with characters I can't read, so I left them alone."
+                    .into()
+            }));
         }
         let total: u64 = items.iter().map(|p| tree_size(p)).sum();
         Ok(ActionPlan {
             action: "storage.delete".into(),
             summary: format!(
-                "Moves {} to a recoverable area; the space is freed after {STAGING_KEEP_DAYS} days or when you empty it now.",
-                human_size(total)
+                "Moves {} to a recoverable area; the space is freed after {STAGING_KEEP_DAYS} days or when you empty it now.{}",
+                human_size(total),
+                match skipped {
+                    0 => String::new(),
+                    1 =>
+                        " I left 1 item alone because its name has characters I can't read.".into(),
+                    n => format!(
+                        " I left {n} items alone because their names have characters I can't read."
+                    ),
+                }
             ),
             details: items.iter().map(|p| p.display().to_string()).collect(),
             needs_undo: true,
@@ -193,10 +211,12 @@ impl StorageCleanup {
     fn apply_sync(&self, plan: &ActionPlan) -> Result<Outcome, ToolError> {
         // Check everything before moving anything.
         let mut paths = Vec::new();
+        let mut gone = Vec::new();
         for raw in &plan.details {
             match self.check(raw) {
                 Ok(Some(p)) => paths.push(p),
-                Ok(None) => {} // already moved aside by the undo store
+                // Already moved aside by the undo store, or gone on its own.
+                Ok(None) => gone.push(PathBuf::from(raw)),
                 Err(()) => {
                     return Ok(Outcome::Refused {
                         message:
@@ -214,11 +234,21 @@ impl StorageCleanup {
             move_path(p, &batch.join(n.to_string()))
                 .map_err(|e| ToolError::Failed(e.to_string()))?;
         }
+        // Count what was really moved: by us just now, or by the undo store
+        // just before. Items that were already gone don't count.
+        let held = if gone.is_empty() {
+            Default::default()
+        } else {
+            held_originals(&self.staging)
+        };
+        let cleared = paths.len() + gone.iter().filter(|g| held.contains(*g)).count();
+        let (they, noun) = if cleared == 1 {
+            ("It's", "1 item".to_string())
+        } else {
+            ("They're", format!("{cleared} items"))
+        };
         Ok(Outcome::Done {
-            message: format!(
-                "Cleared {} items. They're kept safe, and Undo puts them back.",
-                plan.details.len()
-            ),
+            message: format!("Cleared {noun}. {they} kept safe, and Undo puts them back."),
             result: None,
         })
     }
@@ -266,8 +296,11 @@ fn old_enough(path: &Path, max_age: Duration) -> bool {
 
 /// Permanently removes staged batches older than `max_age`. This is the only
 /// place anything is really deleted. Returns how many batches were removed.
+/// A batch that can't be removed doesn't stop the others: every old batch is
+/// tried, and the first failure is returned at the end.
 pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize> {
     let mut removed = 0;
+    let mut first_error = None;
     let batches = |dir: &Path| -> Vec<PathBuf> {
         fs::read_dir(dir)
             .map(|rd| {
@@ -283,12 +316,53 @@ pub fn purge_staging(staging: &Path, max_age: Duration) -> std::io::Result<usize
     candidates.extend(batches(staging).into_iter().filter(|p| *p != cleanup));
     for batch in candidates {
         if old_enough(&batch, max_age) {
-            fs::remove_dir_all(&batch)?;
-            removed += 1;
+            match fs::remove_dir_all(&batch) {
+                Ok(()) => removed += 1,
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
         }
     }
-    Ok(removed)
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(removed),
+    }
 }
+
+/// Removes one batch the person asked to empty. Folders cleaned up from caches
+/// can be read-only (Go's module cache is one); they are the person's own
+/// files, so they are made writable first. Links are never followed.
+fn remove_batch(batch: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(batch) {
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            make_writable(batch);
+            fs::remove_dir_all(batch)
+        }
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    if let Ok(rd) = fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            make_writable(&entry.path());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn make_writable(_dir: &Path) {}
 
 /// Empties the recoverable area now. Unlike everything else, this can't be undone.
 #[derive(Clone)]
@@ -398,12 +472,21 @@ impl Tool for StorageEmptyStaging {
             chosen.push(path);
         }
         tokio::task::spawn_blocking(move || {
-            for b in chosen {
-                if b.exists() {
-                    fs::remove_dir_all(&b).map_err(|e| {
-                        ToolError::Failed(format!("I couldn't remove everything ({e})"))
-                    })?;
+            let mut stuck = 0;
+            for b in &chosen {
+                if b.exists() && remove_batch(b).is_err() {
+                    stuck += 1;
                 }
+            }
+            if stuck > 0 {
+                return Err(ToolError::Failed(format!(
+                    "I couldn't remove everything. {} still in the recoverable area; the rest is gone.",
+                    if stuck == 1 {
+                        "1 folder is".to_string()
+                    } else {
+                        format!("{stuck} folders are")
+                    }
+                )));
             }
             Ok(Outcome::Done {
                 message: "Emptied. That space is free now.".into(),

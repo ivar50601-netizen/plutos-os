@@ -1,0 +1,33 @@
+[package]
+name = "pikko-recorder"
+description = "Voice recorder's backend: recordings in ~/Recordings, the microphone only after the person's yes, and recovery after a crash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# The registry turns it on for the app host: GStreamer for the microphone and
+# for playing back, the portal's permission store for the person's yes, and
+# GIO for the Trash. Without it there is no GLib, so the tests run anywhere.
+host = ["dep:gio", "dep:gstreamer"]
+# Test rig only, never packaged: PIKKO_TEST_RECORDER_SOURCE records a test
+# tone and plays into a silent sink, PIKKO_TEST_RECORDER_DIR is the folder,
+# and PIKKO_TEST_RECORDER_CONSENT is a file that stands in for the
+# permission store. The app host's test-hooks feature turns it on through
+# the registry.
+test-hooks = []
+
+[dependencies]
+gio = { workspace = true, optional = true }
+gstreamer = { version = "0.25", optional = true }
+# Each recording's length; already shipped through pikko-music.
+lofty = "0.22"
+plutos-app = { path = "../../../../core/plutos-app" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = { version = "~12.0", features = ["no-serde-warnings"] }
+
+[dev-dependencies]
+tempfile = "3"

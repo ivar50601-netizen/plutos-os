@@ -56,6 +56,7 @@ pciutils
 avahi-utils
 libinput-tools
 firefox # from Mozilla's apt repository (apt/mozilla.sources, pinned by apt/pikko-firefox-from-mozilla.pref)
+gstreamer1.0-libav # H.264 and AAC for Plutos Browser's video (the founder's D3, ADR-0024); Ubuntu only suggests it. os/docker/image-tests/t_browser_sandbox.sh checks the decoders
 
 # ---- hardware parity with Ubuntu Desktop ------------------------------------------
 # The image is installed with --no-install-recommends, which silently dropped the

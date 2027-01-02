@@ -242,6 +242,12 @@ fn human_size_formats() {
     assert_eq!(human_size(512), "512 B");
     assert_eq!(human_size(1_500), "1.5 KB");
     assert_eq!(human_size(2_000_000), "2.0 MB");
+    // A value that rounds up to 1000 belongs to the next unit.
+    assert_eq!(human_size(999), "999 B");
+    assert_eq!(human_size(999_949), "999.9 KB");
+    assert_eq!(human_size(999_950), "1.0 MB");
+    assert_eq!(human_size(999_950_000), "1.0 GB");
+    assert_eq!(human_size(999_950_000_000), "1.0 TB");
 }
 
 #[cfg(unix)]
@@ -483,4 +489,230 @@ fn a_saved_plan_without_a_label_still_loads() {
     let old = r#"{"action":"storage.delete","summary":"s","details":[],"needs_undo":true}"#;
     let plan: pikko_agent::ActionPlan = serde_json::from_str(old).unwrap();
     assert_eq!(plan.approve_label, None);
+}
+
+async fn cleanup_message(e: &Env) -> String {
+    let mut reg = Registry::new();
+    reg.register(Box::new(
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux),
+    ));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let id = match exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    {
+        Submit::NeedsApproval { id, .. } => id,
+        other => panic!("{other:?}"),
+    };
+    match exec.approve(id).await.unwrap().0 {
+        Outcome::Done { message, .. } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn cleanup_says_one_item_not_one_items() {
+    let e = env();
+    write(&e.home.join(".cache/thumbs/a.bin"), b"thumb-bytes");
+    let msg = cleanup_message(&e).await;
+    assert!(msg.starts_with("Cleared 1 item."), "{msg}");
+    assert!(msg.contains("It's kept safe"), "{msg}");
+}
+
+#[tokio::test]
+async fn cleanup_counts_only_what_was_really_moved() {
+    // Run the tool alone, so nothing else moves the files first.
+    let e = env();
+    write(&e.home.join(".cache/one/a.bin"), b"1");
+    write(&e.home.join(".cache/two/a.bin"), b"2");
+    write(&e.home.join(".cache/three/a.bin"), b"3");
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 3);
+    fs::remove_dir_all(e.home.join(".cache/two")).unwrap();
+    let Outcome::Done { message, .. } = tool.apply(&plan, &json!({})).await.unwrap() else {
+        panic!("not done");
+    };
+    assert!(message.starts_with("Cleared 2 items."), "{message}");
+
+    // One item, and it was already gone.
+    let e = env();
+    write(&e.home.join(".cache/one/a.bin"), b"1");
+    write(&e.home.join(".cache/two/a.bin"), b"2");
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    fs::remove_dir_all(e.home.join(".cache/two")).unwrap();
+    let Outcome::Done { message, .. } = tool.apply(&plan, &json!({})).await.unwrap() else {
+        panic!("not done");
+    };
+    assert!(
+        message.starts_with("Cleared 1 item. It's kept safe"),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn undo_says_one_item_not_one_items() {
+    let e = env();
+    write(&e.home.join(".cache/thumbs/a.bin"), b"thumb-bytes");
+    let mut reg = Registry::new();
+    reg.register(Box::new(
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux),
+    ));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let Submit::NeedsApproval { id, .. } = exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    else {
+        panic!("expected a question");
+    };
+    exec.approve(id).await.unwrap();
+    // The safe copy goes missing, so the one item can't be put back.
+    for entry in fs::read_dir(&e.staging).unwrap().flatten() {
+        if entry.path().join("manifest.json").exists() {
+            fs::remove_file(entry.path().join("0")).ok();
+            fs::remove_dir_all(entry.path().join("0")).ok();
+        }
+    }
+    let err = exec.undo_last().await.unwrap_err().to_string();
+    assert!(err.contains("put back 1 of 1 item:"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn one_stuck_batch_does_not_keep_the_others_on_the_disk() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    write(&e.staging.join("cleanup/stuck/dir/file"), b"s");
+    write(&e.staging.join("cleanup/zz-old/0"), b"o");
+    write(&e.staging.join("cleanup/new/0"), b"n");
+    age_dir(&e.staging.join("cleanup/stuck"), 30);
+    age_dir(&e.staging.join("cleanup/zz-old"), 30);
+    age_dir(&e.staging.join("cleanup/new"), 2);
+    // A read-only folder inside the batch, so its file can't be unlinked.
+    let locked = e.staging.join("cleanup/stuck/dir");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let restore = || fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if fs::write(locked.join("probe"), b"x").is_ok() {
+        restore();
+        eprintln!("skipped: permissions don't apply here (running as root?)");
+        return;
+    }
+
+    let result = purge_staging(&e.staging, Duration::from_secs(7 * 86_400));
+    restore();
+
+    assert!(result.is_err(), "the failure is still reported");
+    assert!(
+        !e.staging.join("cleanup/zz-old").exists(),
+        "the other old batch is gone"
+    );
+    assert!(
+        e.staging.join("cleanup/new/0").exists(),
+        "a new batch stays"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_name_that_is_not_valid_text_is_skipped_and_the_rest_is_cleared() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let e = env();
+    let bin = e.home.join(".local/share/Trash/files");
+    write(&bin.join("good.iso"), b"good");
+    // "café.txt" saved in Latin-1: the single byte E9.
+    let odd = bin.join(OsStr::from_bytes(b"caf\xe9.txt"));
+    if fs::write(&odd, b"odd").is_err() {
+        eprintln!("skipped: this file system refuses names that aren't valid text");
+        return;
+    }
+    let tool =
+        StorageCleanup::new(e.home.clone(), e.staging.clone()).with_platform(Platform::Linux);
+    let plan = tool.plan(&json!({})).await.unwrap();
+    assert_eq!(plan.details.len(), 1);
+    assert!(plan.details[0].ends_with("good.iso"));
+    assert!(
+        plan.summary.contains("left 1 item alone"),
+        "{}",
+        plan.summary
+    );
+
+    let mut reg = Registry::new();
+    reg.register(Box::new(tool));
+    let exec = Executor::new(
+        Policy::defaults(),
+        reg,
+        Box::new(FallbackUndo::new(e.staging.clone())),
+    );
+    let Submit::NeedsApproval { id, .. } = exec
+        .submit(
+            ToolCall {
+                tool: "storage.cleanup".into(),
+                args: json!({}),
+            },
+            false,
+        )
+        .await
+    else {
+        panic!("expected a question");
+    };
+    assert!(matches!(
+        exec.approve(id).await.unwrap().0,
+        Outcome::Done { .. }
+    ));
+    assert!(!bin.join("good.iso").exists());
+    assert!(odd.exists(), "the odd file is left where it was");
+}
+
+#[cfg(unix)]
+async fn run_empty(e: &Env) -> Result<Outcome, pikko_agent::ToolError> {
+    let tool = StorageEmptyStaging::new(e.staging.clone());
+    let plan = tool.plan(&json!({})).await.unwrap();
+    tool.apply(&plan, &json!({})).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn empty_now_gets_past_a_read_only_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    write(&e.staging.join("cleanup/batch/0/mod/file"), b"m");
+    write(&e.staging.join("cleanup/other/0"), b"o");
+    fs::set_permissions(
+        e.staging.join("cleanup/batch/0/mod"),
+        fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
+    let out = run_empty(&e).await;
+    // Whatever happened, leave nothing locked for the temporary folder's cleanup.
+    let _ = fs::set_permissions(
+        e.staging.join("cleanup/batch/0/mod"),
+        fs::Permissions::from_mode(0o755),
+    );
+    assert!(matches!(out, Ok(Outcome::Done { .. })), "{out:?}");
+    assert!(!e.staging.join("cleanup/batch").exists());
+    assert!(!e.staging.join("cleanup/other").exists());
 }

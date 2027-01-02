@@ -136,6 +136,16 @@ fn each_rule_names_its_field() {
         ("keywords", r#"[""]"#),
         ("keywords", r#"["a;b"]"#),
         ("keywords", &long_keyword),
+        ("flags", r#"["alarm <id>"]"#),
+        ("flags", r#"["--alarm"]"#),
+        ("flags", r#"["--alarm <>"]"#),
+        ("flags", r#"["--Alarm <id>"]"#),
+        ("flags", r#"["--alarm <id> <more>"]"#),
+        ("flags", r#"["--alarm=<id>"]"#),
+        ("flags", r#"["--alarm <id>", "--alarm <n>"]"#),
+        ("flags", r#"["--place <where>"]"#),
+        ("flags", r#"["--page <id>"]"#),
+        ("flags", r#"["--detail <id>"]"#),
     ];
     for (field, value) in cases {
         let text = with(field, value);
@@ -179,6 +189,9 @@ fn the_edges_of_each_rule_pass() {
         ("categories", r#"["Utility", "X-Plutos2"]"#),
         ("comment", &comment_120),
         ("keywords", &keyword_40),
+        ("flags", r#"["--alarm <id>"]"#),
+        ("flags", r#"["--a1 <x>", "--go-to <some-id>"]"#),
+        ("top_tabs", "true"),
     ];
     for (field, value) in cases {
         let text = with(field, value);

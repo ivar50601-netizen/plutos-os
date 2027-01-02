@@ -21,8 +21,10 @@ const RECENT = {
   ],
 };
 
+const grid = { state: "shown", picture: { shape: "grid", rows: ["bb", "tn"] } };
 const replies = {
   office_recent: RECENT,
+  office_preview: { [PLAN]: grid, [BUDGET]: grid, [DECK]: grid },
   docs_new: { name: "Untitled", saved: false },
   docs_new_from_template: { name: "Template", saved: false },
   docs_open: { name: "Bakery plan.pikkodoc", saved: true },
@@ -73,38 +75,6 @@ async function serious(page: Page) {
     .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
 }
 
-test("Home: start something new, Ask, recent files with filters", async ({ page }) => {
-  await mount(page);
-  await expect(tabs(page)).toHaveCount(1);
-  await expect(tab(page, "Home")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("heading", { name: "What are you making?" })).toBeVisible();
-  for (const name of ["New document", "New spreadsheet", "New presentation"]) {
-    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
-  }
-  await expect(page.getByRole("textbox", { name: "Ask for something to make" })).toHaveAttribute("placeholder", "Make a …");
-  // Recent files of all three kinds.
-  const rows = page.locator(".recent-row");
-  await expect(rows).toHaveCount(3);
-  await expect(rows.nth(0)).toContainText("Bakery plan.pikkodoc");
-  await expect(rows.nth(0)).toContainText("Edited 20 minutes ago");
-  await expect(rows.nth(2)).toContainText("yesterday");
-  // Filters.
-  await page.getByRole("radio", { name: "Spreadsheets" }).click();
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText("March orders");
-  await page.getByRole("radio", { name: "Presentations" }).click();
-  await expect(rows).toHaveCount(1);
-  await expect(rows.first()).toContainText("Saturday meeting");
-  await page.getByRole("radio", { name: "All" }).click();
-  await expect(rows).toHaveCount(3);
-  expect(await serious(page)).toEqual([]);
-});
-
-test("Home with nothing made yet says so", async ({ page }) => {
-  await mount(page, { office_recent: { files: [] } });
-  await expect(page.getByText("Nothing here yet. Make something above.")).toBeVisible();
-});
-
 test("a new document, spreadsheet and presentation each open a tab with their own editor", async ({ page }) => {
   await mount(page);
   await page.getByRole("button", { name: "New document" }).click();
@@ -133,66 +103,6 @@ test("a new document, spreadsheet and presentation each open a tab with their ow
   expect(await colour("doc")).toBe("rgb(31, 79, 196)");
   expect(await colour("sheet")).toBe("rgb(102, 109, 124)");
   expect(await colour("slides")).toBe("rgb(229, 72, 77)");
-});
-
-test("From a template: each one opens a new untitled file in the right editor", async ({ page }) => {
-  await mount(page);
-  const section = page.getByRole("region", { name: "From a template" });
-  await expect(section.getByRole("heading", { name: "From a template" })).toBeVisible();
-  // The six, in order, each saying what it is.
-  await expect(section.locator(".template-name")).toHaveText(["Letter", "CV", "Invoice", "Budget", "Presentation", "Essay"]);
-  await expect(section.locator(".template-hint")).toHaveText([
-    /^Document\./,
-    /^Document\./,
-    /^Spreadsheet\./,
-    /^Spreadsheet\./,
-    /^Presentation\./,
-    /^Document\./,
-  ]);
-  const cases: [string, string, string, string][] = [
-    ["letter", "doc", "docs_new_from_template", "letter"],
-    ["CV", "doc", "docs_new_from_template", "cv"],
-    ["invoice", "sheet", "sheets_new_from_template", "invoice"],
-    ["budget", "sheet", "sheets_new_from_template", "budget"],
-    ["presentation", "slides", "slides_new_from_template", "presentation"],
-    ["essay", "doc", "docs_new_from_template", "essay"],
-  ];
-  let opened = 1;
-  for (const [name, kind, call, id] of cases) {
-    await page.getByRole("tab", { name: "Home" }).click();
-    await page.getByRole("button", { name: `New ${name}, from a template`, exact: true }).click();
-    opened += 1;
-    await expect(tabs(page)).toHaveCount(opened);
-    // The new tab is the right kind, named for the template, and the editor
-    // asked the host for that template by name, once.
-    await expect(page.locator(`.tab[data-kind="${kind}"]`).last()).toContainText(/\S/);
-    await started(page, call);
-    await expect
-      .poll(async () => (await appCalls(page)).filter((c) => c.call === call && JSON.stringify((c as { args?: unknown }).args) === JSON.stringify({ template: id })).length)
-      .toBe(1);
-  }
-  // None of them is the blank new file, and none was already saved: no token.
-  const calls = await appCalls(page);
-  expect(calls.filter((c) => c.call === "docs_new" || c.call === "sheets_new" || c.call === "slides_new")).toEqual([]);
-  expect(calls.filter((c) => /^(docs|sheets|slides)_open$/.test(c.call))).toEqual([]);
-  // With the presentation showing: axe doesn't count a document's editable text
-  // as something the keyboard reaches, and says its page can't be scrolled.
-  await page.locator('.tab[data-kind="slides"]').click();
-  expect(await serious(page)).toEqual([]);
-});
-
-test("each template's name and hint can be read whole in a small window", async ({ page }) => {
-  await mount(page);
-  // Office's window opens at 960 by 640 on a 1440 by 900 screen.
-  await page.setViewportSize({ width: 960, height: 640 });
-  const cut = await page.locator(".template").evaluateAll((cards) =>
-    cards.flatMap((card) =>
-      [...card.querySelectorAll<HTMLElement>(".template-name, .template-hint")]
-        .filter((e) => e.scrollWidth > e.clientWidth || e.scrollHeight > e.clientHeight || e.getBoundingClientRect().bottom > card.getBoundingClientRect().bottom)
-        .map((e) => e.textContent),
-    ),
-  );
-  expect(cut).toEqual([]);
 });
 
 test("the plus makes Home show", async ({ page }) => {
@@ -226,7 +136,7 @@ test("a file opened from outside becomes a tab; opened again it shows the tab it
 
 test("a file in Recent opens as a tab, and a file Office can't open says so", async ({ page }) => {
   await mount(page);
-  await page.locator(".recent-row", { hasText: "Saturday meeting" }).click();
+  await page.locator(".recent-list .tile", { hasText: "Saturday meeting" }).click();
   await expect(tab(page, /Saturday meeting/)).toHaveAttribute("aria-selected", "true");
   await expect.poll(async () => (await appCalls(page)).some((c) => c.call === "slides_open")).toBe(true);
   await emitApp(page, { event: "office_open", data: { open: [{ token: "d".repeat(32), name: "movie.mp4", kind: null }], new: null } });
@@ -535,13 +445,6 @@ test("a window that comes back keeps its tabs without opening its first files ag
 });
 
 // Goldens are made on Linux (the pikko-ui image), see tools/remote-test.sh.
-test("golden: office-home", async ({ page }) => {
-  await mount(page);
-  await expect(page.locator(".recent-row")).toHaveCount(3);
-  await page.mouse.move(0, 0);
-  await expect(page).toHaveScreenshot("office-home.png");
-});
-
 test("golden: office-tabs", async ({ page }) => {
   await mount(page);
   await openFromHost(page, "sheet", BUDGET, "March orders.pikkosheet");
@@ -551,35 +454,4 @@ test("golden: office-tabs", async ({ page }) => {
   await started(page, "slides_open");
   await page.mouse.move(0, 0);
   await expect(page.locator(".bar")).toHaveScreenshot("office-tabs.png");
-});
-
-// The document's bar as drawn (PvOffice): its name, then Export (quiet), Ask
-// Plutos (blue words) and Save (the one blue button); the rest under More.
-test("golden: docs-bar", async ({ page }) => {
-  await mount(page);
-  await page.getByRole("button", { name: "New document" }).click();
-  await started(page, "docs_new");
-  const doc = page.frameLocator('iframe[title^="Document"]');
-  const bar = doc.getByRole("toolbar", { name: "Document" });
-  await expect(bar.getByRole("button", { name: "Save", exact: true })).toBeVisible();
-  const names = await bar.getByRole("button").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label") ?? b.textContent?.trim()));
-  expect(names).toEqual(["Export", "Ask Plutos", "Save", "More"]);
-  const look = await bar.evaluate((el) => {
-    const css = (sel: string) => getComputedStyle(el.querySelector(sel)!);
-    return { ask: css(".ask-button").color, save: [css(".primary").backgroundColor, css(".primary").color] };
-  });
-  expect(look).toEqual({ ask: "rgb(31, 79, 196)", save: ["rgb(31, 79, 196)", "rgb(255, 255, 255)"] });
-  // More holds New, Open, Save as and Close.
-  await bar.getByRole("button", { name: "More" }).click();
-  await expect(doc.getByRole("menu", { name: "More" }).getByRole("menuitem")).toHaveText(["New", "Open", "Save as", "Close"]);
-  await page.keyboard.press("Escape");
-  await expect(bar.getByRole("button", { name: "More" })).toBeFocused();
-  // Drawn at rest: no focus ring, nothing hovered.
-  await bar.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  await page.mouse.move(0, 0);
-  await expect(bar).toHaveScreenshot("docs-bar.png");
-  // The bar and its menus (the rest of the editor has its own checks in a11y.spec.ts).
-  await bar.getByRole("button", { name: "Export", exact: true }).click();
-  const r = await new AxeBuilder({ page }).include({ fromFrames: ['iframe[title^="Document"]', ".filebar"] }).analyze();
-  expect(r.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => v.id)).toEqual([]);
 });

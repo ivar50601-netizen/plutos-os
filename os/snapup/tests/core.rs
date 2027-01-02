@@ -11,6 +11,7 @@ fn snap(id: &str, kind: SnapKind, created: u64, kernel: &str) -> Snap {
         kernel: kernel.into(),
         dpkg_status_sha: format!("sha-{id}"),
         summary: format!("summary {id}"),
+        etc_names_sha: String::new(),
     }
 }
 

@@ -9,15 +9,15 @@ pub fn translate_role(atspi_role: &str) -> &'static str {
         "dialog" | "alert" | "file chooser" | "color chooser" | "font chooser" => "AXSheet",
         "popup menu" | "menu" => "AXMenu",
         "menu bar" => "AXMenuBar",
-        "menu item" | "check menu item" | "radio menu item" => "AXMenuItem",
+        "menu item" | "check menu item" | "radio menu item" | "tearoff menu item" => "AXMenuItem",
         // GTK 4 reports a plain button as "button", GTK 3 and Qt as "push button".
-        "push button" | "button" | "toggle button" => "AXButton",
+        "push button" | "button" | "toggle button" | "push button menu" => "AXButton",
         "check box" | "switch" => "AXCheckBox",
         "radio button" => "AXRadioButton",
-        "combo box" => "AXComboBox",
-        "slider" => "AXSlider",
+        "combo box" | "autocomplete" => "AXComboBox",
+        "slider" | "dial" => "AXSlider",
         "spin button" => "AXIncrementor",
-        "entry" | "text" => "AXTextField",
+        "entry" | "text" | "editbar" | "date editor" => "AXTextField",
         "password text" => "AXSecureTextField",
         "terminal" => "AXTextArea",
         "label" | "static" => "AXStaticText",
@@ -25,7 +25,7 @@ pub fn translate_role(atspi_role: &str) -> &'static str {
         "heading" => "AXHeading",
         "image" | "icon" => "AXImage",
         "page tab" => "AXTab",
-        "table cell" | "list item" => "AXCell",
+        "table cell" | "list item" | "tree item" => "AXCell",
         "document web" => "AXWebArea",
         // tool bar, panel, filler, section, scroll pane, viewport, list,
         // table, tree and anything unlisted
@@ -108,6 +108,13 @@ mod tests {
             ("table", "AXGroup"),
             ("tree", "AXGroup"),
             ("document web", "AXWebArea"),
+            ("push button menu", "AXButton"),
+            ("autocomplete", "AXComboBox"),
+            ("dial", "AXSlider"),
+            ("editbar", "AXTextField"),
+            ("tree item", "AXCell"),
+            ("tearoff menu item", "AXMenuItem"),
+            ("date editor", "AXTextField"),
         ];
         for (role, word) in rows {
             assert_eq!(translate_role(role), *word, "role {role}");

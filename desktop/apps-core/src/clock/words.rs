@@ -8,7 +8,7 @@ use super::keeper::{Missed, What, Why, day_for};
 use super::phrases::Asked;
 use super::{Alarm, Days, Now, Timer};
 
-const DAY_NAMES: [&str; 7] = [
+pub(crate) const DAY_NAMES: [&str; 7] = [
     "Monday",
     "Tuesday",
     "Wednesday",

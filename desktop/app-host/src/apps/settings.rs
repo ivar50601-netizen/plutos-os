@@ -270,6 +270,28 @@ impl Settings {
         self.key_busy.set(false);
         result
     }
+
+    /// For developers, "Add a server by address": the address and a token
+    /// are asked in the host's own window and go straight to agentd. Null
+    /// when the person cancelled.
+    async fn add_connector(&self, ctx: &AppCtx) -> Result<Value, String> {
+        if self.key_busy.replace(true) {
+            return Err("The window is already open.".into());
+        }
+        let result = async {
+            let Some(parent) = ctx.window.parent() else {
+                return Err("I couldn't open the window.".to_owned());
+            };
+            let Some(answer) = secret_dialog::ask_connector(&parent).await else {
+                return Ok(Value::Null);
+            };
+            let agent = self.agent(ctx)?;
+            pikko_settings::backend::connectors::add(&agent, &answer.address, answer.token).await
+        }
+        .await;
+        self.key_busy.set(false);
+        result
+    }
 }
 
 #[async_trait(?Send)]
@@ -293,6 +315,7 @@ impl AppBackend for Settings {
         }
         match call {
             AppCall::AiSetKey => self.set_key(ctx).await,
+            AppCall::AiConnectorAdd => self.add_connector(ctx).await,
             // The picture is chosen in the host's own dialog; the page never
             // names a path.
             AppCall::AccountsPickPicture => {
@@ -322,6 +345,13 @@ impl AppBackend for Settings {
             | AppCall::AiNeverShowList
             | AppCall::AiNeverShowSet { .. }
             | AppCall::AiPrivacyDashboard
+            | AppCall::AiConnectorList
+            | AppCall::AiConnectorRemove { .. }
+            | AppCall::AiConnectorAllowChanges { .. }
+            | AppCall::AiConnectorRefresh { .. }
+            | AppCall::AiRepeats
+            | AppCall::AiRepeatsSet { .. }
+            | AppCall::AiRepeatsClear
             | AppCall::DevInfo
             | AppCall::DevSetSsh { .. }) => self.inner.handle_ai(c, &self.agent(ctx)?).await,
             c @ (AppCall::PhoneInfo

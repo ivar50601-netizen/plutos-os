@@ -17,6 +17,13 @@ fn e(name: &str, dir: bool, size: u64, modified: i64) -> EntryMeta {
         hidden: name.starts_with('.'),
     }
 }
+/// Which file a test's copy is.
+const ID: FileId = FileId {
+    dev: 1,
+    ino: 2,
+    born: None,
+};
+
 fn names(v: &[EntryMeta]) -> Vec<&str> {
     v.iter().map(|x| x.name.as_str()).collect()
 }
@@ -235,7 +242,13 @@ fn undo_stack_caps_at_20() {
 #[test]
 fn what_is_gone_takes_its_steps_off_the_list() {
     let at = |p: &str| PathBuf::from(p);
-    let made = |p: &str| UndoStep::TrashCopies { paths: vec![at(p)] };
+    let copy = |p: &str| Copied {
+        path: at(p),
+        id: ID,
+    };
+    let made = |p: &str| UndoStep::TrashCopies {
+        copies: vec![copy(p)],
+    };
     let moved = |from: &str, to: &str| UndoStep::MoveBack {
         from: at(to),
         to: at(from),
@@ -274,7 +287,7 @@ fn what_is_gone_takes_its_steps_off_the_list() {
     let steps = [made("/h/a.zip"), both];
     assert_eq!(left(&steps, "/h/Post/a.zip"), [one]);
     let copies = UndoStep::TrashCopies {
-        paths: vec![at("/h/a"), at("/h/b")],
+        copies: vec![copy("/h/a"), copy("/h/b")],
     };
     assert_eq!(left(&[copies], "/h/a"), [made("/h/b")]);
     // What a job made goes the same way.
@@ -320,7 +333,9 @@ fn what_was_done_on_a_drive_goes_with_it() {
         to: at(to),
     };
     let copied = |p: &str| UndoStep::TrashCopies {
-        paths: vec![at("/h/a"), at(p)],
+        copies: [at("/h/a"), at(p)]
+            .map(|path| Copied { path, id: ID })
+            .to_vec(),
     };
     let made = |p: &str| UndoStep::RemoveEmptyFolder { path: at(p) };
     let binned = UndoStep::Restore {

@@ -372,3 +372,22 @@ fn a_bad_push_token_or_presence_is_refused_in_plain_words() {
         );
     }
 }
+
+#[test]
+fn a_phone_never_adds_or_removes_connectors() {
+    for r in [
+        Request::ConnectorList,
+        Request::ConnectorAdd {
+            address: "https://example.com/mcp".into(),
+            token: Some(SecretString::new("t")),
+        },
+        Request::ConnectorRemove { id: "x".into() },
+        Request::ConnectorAllowChanges {
+            id: "x".into(),
+            on: true,
+        },
+        Request::ConnectorRefresh { id: "x".into() },
+    ] {
+        assert!(!is_phone_request(&r), "{r:?}");
+    }
+}

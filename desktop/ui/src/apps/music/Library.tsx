@@ -1,5 +1,5 @@
 // The library: one search box over title, artist and album (at most 100 characters,
-// at most 100 songs back) and the songs it found. Searching works in any script, Tamil
+// at most 100 songs back, and how many there are in all) and the songs it found. Searching works in any script, Tamil
 // included. A song is drawn as text nodes; the page holds song numbers, never paths.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { appCall } from "@plutos/app/appbridge";
@@ -17,6 +17,8 @@ interface Props {
 export function Library({ generation, nowId, onPlayer, onError }: Props) {
   const [query, setQuery] = useState("");
   const [songs, setSongs] = useState<Song[] | null>(null);
+  /** How many songs match in all: the host lists at most 100 of them. */
+  const [total, setTotal] = useState(0);
   const seq = useRef(0);
 
   useEffect(() => {
@@ -24,7 +26,10 @@ export function Library({ generation, nowId, onPlayer, onError }: Props) {
     const t = setTimeout(() => {
       appCall({ call: "music_search", args: { query } }).then(
         (r) => {
-          if (mine === seq.current) setSongs((r as SearchReply).items);
+          if (mine !== seq.current) return;
+          const reply = r as SearchReply;
+          setSongs(reply.items);
+          setTotal(reply.total);
         },
         (e: unknown) => {
           if (mine === seq.current) onError(words(e));
@@ -79,6 +84,13 @@ export function Library({ generation, nowId, onPlayer, onError }: Props) {
           ))}
         </ul>
       )}
+      {songs !== null && total > songs.length ? (
+        <p class="mu-hint mu-more">
+          {query === ""
+            ? `Showing ${songs.length.toLocaleString("en")} of ${total.toLocaleString("en")} songs. Search to find the others.`
+            : `Showing ${songs.length.toLocaleString("en")} of ${total.toLocaleString("en")} songs that match. Add a word to find fewer.`}
+        </p>
+      ) : null}
     </div>
   );
 }

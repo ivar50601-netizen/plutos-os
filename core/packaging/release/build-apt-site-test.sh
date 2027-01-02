@@ -115,4 +115,34 @@ grep -v '^Phased-Update-Percentage: 50$' "$site/dists/stable/main/binary-amd64/P
 if sh "$verify" "$work/c" "$kr" >/dev/null 2>&1; then fail "a changed Packages passed"; fi
 rm -rf "$work/e"; mkdir -p "$work/e/dists/stable"
 if sh "$verify" "$work/e" "$kr" >/dev/null 2>&1; then fail "an empty site passed"; fi
+
+# phase_refuses_a_percentage_apt_does_not_understand
+# Each copy has one amd64 percentage changed, then its Release rebuilt and
+# re-signed with the test key, so only the value itself can make it fail.
+resigned() { # percent: $work/c with pikko 0.3.0-1 amd64's percentage changed to it
+    copy
+    pk="$work/c/dists/stable/main/binary-amd64/Packages"
+    awk -v p="$1" '/^Package: / { n = $2 } /^Version: / { v = $2 }
+        /^Phased-Update-Percentage: / && n == "pikko" && v == "0.3.0-1" { $0 = "Phased-Update-Percentage: " p } { print }' \
+        "$site/dists/stable/main/binary-amd64/Packages" > "$pk"
+    grep -q "^Phased-Update-Percentage: $1\$" "$pk" || fail "could not set the percentage to $1"
+    gzip -9nf -k "$pk"
+    # The old Release files must go first, or the new Release lists them too.
+    rm -f "$work/c/dists/stable/Release" "$work/c/dists/stable/InRelease" "$work/c/dists/stable/Release.gpg"
+    (cd "$work/c" && apt-ftparchive \
+        -o APT::FTPArchive::Release::Origin=Pikko -o APT::FTPArchive::Release::Label=Pikko \
+        -o APT::FTPArchive::Release::Suite=stable -o APT::FTPArchive::Release::Codename=stable \
+        -o "APT::FTPArchive::Release::Architectures=amd64 arm64" -o APT::FTPArchive::Release::Components=main \
+        release dists/stable > "$work/Release.new") && mv "$work/Release.new" "$work/c/dists/stable/Release"
+    GNUPGHOME="$work/gnupg" sh "$here/sign-local.sh" "$work/c" 'Pikko test key' >/dev/null 2>&1 || fail "could not re-sign the copy"
+}
+for good in 0 1 100; do
+    resigned "$good"
+    sh "$verify" "$work/c" "$kr" >"$work/out" 2>&1 || { cat "$work/out"; fail "a re-signed site at $good did not verify"; }
+done
+for bad in 150 101 0999 010 00; do
+    resigned "$bad"
+    if sh "$verify" "$work/c" "$kr" >"$work/out" 2>&1; then fail "a re-signed site at $bad passed"; fi
+    grep -q "pikko_0.3.0-1_amd64.deb.*Phased-Update-Percentage $bad" "$work/out" || { cat "$work/out"; fail "the refusal of $bad does not name the package file"; }
+done
 echo "BUILD APT SITE TEST OK"

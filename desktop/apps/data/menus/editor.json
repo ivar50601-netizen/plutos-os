@@ -1,0 +1,201 @@
+[
+ {
+  "label": "File",
+  "items": [
+   {
+    "id": "file.new_window",
+    "label": "New",
+    "shortcut": "Ctrl+N",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.open",
+    "label": "Open…",
+    "shortcut": "Ctrl+O",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.sep1",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
+    "id": "file.save",
+    "label": "Save",
+    "shortcut": "Ctrl+S",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.save_as",
+    "label": "Save as…",
+    "shortcut": "Ctrl+Shift+S",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "file.sep2",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
+    "id": "file.close",
+    "label": "Close",
+    "shortcut": "Ctrl+W",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   }
+  ]
+ },
+ {
+  "label": "Edit",
+  "items": [
+   {
+    "id": "edit.undo",
+    "label": "Undo",
+    "shortcut": "Ctrl+Z",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.redo",
+    "label": "Redo",
+    "shortcut": "Ctrl+Shift+Z",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.sep1",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
+    "id": "edit.cut",
+    "label": "Cut",
+    "shortcut": "Ctrl+X",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.copy",
+    "label": "Copy",
+    "shortcut": "Ctrl+C",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.paste",
+    "label": "Paste",
+    "shortcut": "Ctrl+V",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.select_all",
+    "label": "Select all",
+    "shortcut": "Ctrl+A",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.sep2",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
+    "id": "edit.find",
+    "label": "Find",
+    "shortcut": "Ctrl+F",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "edit.replace",
+    "label": "Find and replace",
+    "shortcut": "Ctrl+H",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   }
+  ]
+ },
+ {
+  "label": "View",
+  "items": [
+   {
+    "id": "view.zoom_in",
+    "label": "Zoom in",
+    "shortcut": "Ctrl++",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "view.zoom_out",
+    "label": "Zoom out",
+    "shortcut": "Ctrl+-",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "view.zoom_reset",
+    "label": "Normal size",
+    "shortcut": "Ctrl+0",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "view.sep1",
+    "label": "",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": true
+   },
+   {
+    "id": "view.wrap",
+    "label": "Word wrap on or off",
+    "shortcut": "Alt+Z",
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   },
+   {
+    "id": "view.numbers",
+    "label": "Line numbers on or off",
+    "shortcut": null,
+    "enabled": true,
+    "checked": null,
+    "separator": false
+   }
+  ]
+ }
+]

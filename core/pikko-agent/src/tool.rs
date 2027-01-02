@@ -53,9 +53,11 @@ pub enum ToolError {
 
 #[async_trait]
 pub trait Tool: Send + Sync {
-    fn name(&self) -> &'static str;
+    /// Built-in tools return a constant; a connector's tools are named when
+    /// the connector is added (`connector.<id>.<tool>`).
+    fn name(&self) -> &str;
     /// The permission action this tool falls under, such as `display.brightness`.
-    fn action(&self) -> &'static str;
+    fn action(&self) -> &str;
     /// JSON schema of the arguments (the `parameters` object).
     fn schema(&self) -> Value;
     /// True if the tool returns text from outside (web pages, files, email).
@@ -66,6 +68,12 @@ pub trait Tool: Send + Sync {
     /// True for the rare action that can't be taken back. It always asks first,
     /// takes no snapshot, and must say so plainly in its summary.
     fn irreversible(&self) -> bool {
+        false
+    }
+    /// True when this plan, once applied, changes nothing (a volume already
+    /// as loud as it goes). No change is recorded for it, so Undo still puts
+    /// back the last real change.
+    fn changes_nothing(&self, _plan: &ActionPlan) -> bool {
         false
     }
     /// True for a tool that only reads: it never changes anything, so it is
@@ -84,7 +92,7 @@ pub trait Tool: Send + Sync {
         true
     }
     /// One plain sentence describing the tool to the model.
-    fn description(&self) -> &'static str {
+    fn description(&self) -> &str {
         ""
     }
     /// A stricter action this one call falls under, if any (for example a
@@ -103,11 +111,31 @@ pub trait Tool: Send + Sync {
     }
     async fn plan(&self, args: &Value) -> Result<ActionPlan, ToolError>;
     async fn apply(&self, plan: &ActionPlan, args: &Value) -> Result<Outcome, ToolError>;
+    /// [`plan`](Self::plan), with the exact thing the yes is for when the
+    /// words can't name it (one version of an app). The executor keeps it with
+    /// the question and gives it to [`apply_pinned`](Self::apply_pinned) and to
+    /// nobody else; it never comes from the caller.
+    async fn plan_pinned(&self, args: &Value) -> Result<(ActionPlan, Option<String>), ToolError> {
+        Ok((self.plan(args).await?, None))
+    }
+    async fn apply_pinned(
+        &self,
+        plan: &ActionPlan,
+        args: &Value,
+        _pin: Option<&str>,
+    ) -> Result<Outcome, ToolError> {
+        self.apply(plan, args).await
+    }
 }
+
+/// The connectors' tools: replaced as a whole whenever a connector is
+/// added, refreshed or removed (see `crate::connectors`).
+pub type ConnectorTools = std::sync::Arc<std::sync::RwLock<Vec<std::sync::Arc<dyn Tool>>>>;
 
 #[derive(Default)]
 pub struct Registry {
-    tools: Vec<Box<dyn Tool>>,
+    tools: Vec<std::sync::Arc<dyn Tool>>,
+    connectors: ConnectorTools,
 }
 
 impl Registry {
@@ -121,19 +149,49 @@ impl Registry {
             "tool names must not contain \"__\": {}",
             tool.name()
         );
-        self.tools.push(tool);
+        self.tools.push(std::sync::Arc::from(tool));
     }
 
-    pub fn get(&self, name: &str) -> Option<&dyn Tool> {
-        self.tools
+    /// The list the connectors' tools live in, for whoever keeps them.
+    pub fn connector_tools(&self) -> ConnectorTools {
+        self.connectors.clone()
+    }
+
+    /// Shares `list` as this registry's connector tools (agentd hands the
+    /// connectors' own list in).
+    pub fn with_connector_tools(mut self, list: ConnectorTools) -> Registry {
+        self.connectors = list;
+        self
+    }
+
+    pub fn get(&self, name: &str) -> Option<std::sync::Arc<dyn Tool>> {
+        if let Some(t) = self.tools.iter().find(|t| t.name() == name) {
+            return Some(t.clone());
+        }
+        self.connectors
+            .read()
+            .unwrap()
             .iter()
             .find(|t| t.name() == name)
-            .map(|t| t.as_ref())
+            .cloned()
+    }
+
+    fn all(&self) -> Vec<std::sync::Arc<dyn Tool>> {
+        let mut all = self.tools.clone();
+        all.extend(self.connectors.read().unwrap().iter().cloned());
+        all
+    }
+
+    /// The action names of the registered tools, for checking permission names.
+    /// The connectors' tools are included: a connector's action
+    /// (`connector.<id>.read`) is a name the person may set while it is added.
+    pub fn actions(&self) -> Vec<String> {
+        self.all().iter().map(|t| t.action().to_owned()).collect()
     }
 
     /// Tool definitions in OpenAI tool-call format, for a model.
     pub fn schemas(&self) -> Vec<Value> {
-        self.tools
+        self.all()
             .iter()
             .filter(|t| t.for_model())
             .map(|t| {

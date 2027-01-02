@@ -312,6 +312,7 @@ fn every_default_agentd_action_has_plain_words() {
         "storage.delete",
         "storage.purge",
         "apps.install",
+        "apps.update",
         "apps.remove",
         "network.disconnect",
         "online.send",

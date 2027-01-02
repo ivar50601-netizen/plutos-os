@@ -1,4 +1,7 @@
 # Dependabot opens a pull request when an action we use has a new version.
+# Every outside action is named by a full commit with its version in a comment
+# after it (`uses: owner/action@<commit> # v1.2.3`); Dependabot moves both.
+# workflow-test.sh fails on an action named by a tag or branch.
 # Only GitHub Actions for now: Cargo and npm would open many pull requests
 # at once, and we'd like to talk about that first (#149).
 version: 2
@@ -11,6 +14,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # The ref is the Rust version CI builds with, not the action's version.
-      # Moving it is a decision of its own (new lints, new MSRV), not a bump.
+      # The commit is the action's 1.93.1 branch: the Rust version CI builds with,
+      # not the action's version. Moving it is a decision of its own (new lints,
+      # new MSRV), not a bump: pin the new version's branch commit by hand.
       - dependency-name: dtolnay/rust-toolchain

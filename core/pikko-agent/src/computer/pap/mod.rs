@@ -40,7 +40,7 @@ pub use context::{
 pub use ocr::{
     LabelCheck, LabelWords, MISMATCH, TesseractCheck, WORDS_MATCH, WORDS_NOT_CHECKED, label_says,
 };
-pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, read_text};
+pub use read::{CANT_READ_FIELD, MAX_READ_CHARS, MAX_READ_CHILDREN, read_text};
 pub use rights::{Decision, Gated, PapRights};
 pub use stream::PapOut;
 pub use teach::resolve_marks;

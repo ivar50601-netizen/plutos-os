@@ -27,6 +27,9 @@ pub struct Toplevel {
     pub activated: bool,
     pub minimised: bool,
     pub maximised: bool,
+    /// Full screen (the protocol's version 2 and later; false before).
+    #[serde(default)]
+    pub fullscreen: bool,
     /// Connector names of the outputs it is on (`HEADLESS-1`, `eDP-1`).
     pub outputs: Vec<String>,
 }
@@ -48,6 +51,7 @@ pub struct ToplevelStates {
     pub activated: bool,
     pub minimised: bool,
     pub maximised: bool,
+    pub fullscreen: bool,
 }
 
 impl ToplevelStates {
@@ -55,10 +59,10 @@ impl ToplevelStates {
     const MAXIMIZED: u32 = 0;
     const MINIMIZED: u32 = 1;
     const ACTIVATED: u32 = 2;
+    const FULLSCREEN: u32 = 3;
 
     /// Reads the protocol's array of `u32`s (host byte order). Unknown
-    /// values (fullscreen, later additions) and a trailing partial value
-    /// are ignored.
+    /// values (later additions) and a trailing partial value are ignored.
     pub fn parse(raw: &[u8]) -> ToplevelStates {
         let mut s = ToplevelStates::default();
         // Whole 4-byte values only: the remainder is the ignored partial one.
@@ -67,6 +71,7 @@ impl ToplevelStates {
                 Self::MAXIMIZED => s.maximised = true,
                 Self::MINIMIZED => s.minimised = true,
                 Self::ACTIVATED => s.activated = true,
+                Self::FULLSCREEN => s.fullscreen = true,
                 _ => {}
             }
         }
@@ -140,6 +145,7 @@ impl ToplevelTracker {
             w.pending.activated = s.activated;
             w.pending.minimised = s.minimised;
             w.pending.maximised = s.maximised;
+            w.pending.fullscreen = s.fullscreen;
         }
     }
 

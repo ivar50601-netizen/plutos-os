@@ -36,7 +36,10 @@ term_build() {
     profile=(--release)
     dir=release
   fi
-  cargo build -q --manifest-path desktop/Cargo.toml -p pikko-terminal --features test-hooks "${profile[@]}"
+  if ! cargo build -q --manifest-path desktop/Cargo.toml -p pikko-terminal --features test-hooks "${profile[@]}"; then
+    echo "term_build: pikko-terminal did not build (see cargo's error above)" >&2
+    return 1
+  fi
   TERM_BIN="$PWD/desktop/target/$dir/pikko-terminal"
   # shellcheck disable=SC2034 # read by t_terminal_mem.sh
   EMPTY_BIN="$PWD/desktop/target/$dir/gtk-empty"

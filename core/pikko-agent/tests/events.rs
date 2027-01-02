@@ -147,7 +147,8 @@ async fn status_reports_protocol_2_and_no_key() {
                 "snapshot".into(),
                 "phone_events".into(),
                 "file_results".into(),
-                "standing_jobs".into()
+                "standing_jobs".into(),
+                "repeat_offers".into()
             ],
             cap_usd_per_month: None,
             screen_session: false,

@@ -275,6 +275,13 @@ impl AppBackend for SlidesApp {
                 self.blocking(move |m| m.save_end(win, doc, upload, &roots))
                     .await
             }
+            AppCall::SlidesDraftEnd { doc, upload } => {
+                self.blocking(move |m| m.draft_end(win, doc, upload)).await
+            }
+            AppCall::SlidesDraftClear { doc } => self.module.draft_clear(win, doc),
+            AppCall::SlidesRecoverFind => self.blocking(move |m| Ok(m.recover_find(win))).await,
+            AppCall::SlidesRecoverTake => self.blocking(move |m| m.recover_take(win)).await,
+            AppCall::SlidesRecoverDrop => self.blocking(move |m| Ok(m.recover_drop(win))).await,
             AppCall::SlidesSaveAs { doc } => {
                 self.module.still_open(win, doc)?;
                 let chooser = GtkChooser {
@@ -373,13 +380,18 @@ impl AppBackend for SlidesApp {
         }))
     }
 
+    fn keeps_unsaved_work(&self) -> bool {
+        true
+    }
+
     fn window_title(&self) -> Option<String> {
         Some("Slides".to_owned())
     }
 
-    /// A deck has no kept text; a slideshow still on in the tab is over.
-    fn forget(&self, session: u32, _keep_draft: bool) {
-        self.module.forget(session);
+    /// The tab's unsaved deck goes unless nobody was asked about it
+    /// (`keep_draft`); a slideshow still on in the tab is over.
+    fn forget(&self, session: u32, keep_draft: bool) {
+        self.module.forget(session, keep_draft);
         if let Ok(rt) = self.rt() {
             let module = self.module.clone();
             rt.spawn(async move { module.end_present(session).await });

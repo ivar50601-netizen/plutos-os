@@ -1,22 +1,35 @@
 #![allow(clippy::type_complexity)]
 //! The Snap Store source, against `fake_snapd.py` on a temp socket, recorded fixtures for the
 //! store's public endpoint, a stub for the apt side and a stub for the network.
+#[path = "../src/events.rs"]
+#[allow(dead_code)]
+mod events;
 #[path = "../src/protocol.rs"]
 #[allow(dead_code)]
 mod protocol;
+#[path = "../src/ratings.rs"]
+#[allow(dead_code)]
+mod ratings;
+#[path = "../src/shelf.rs"]
+#[allow(dead_code)]
+mod shelf;
 #[path = "../src/snap.rs"]
 #[allow(dead_code)]
 mod snap;
+#[path = "../src/web.rs"]
+#[allow(dead_code)]
+mod web;
 
 use pikko_appsrc::{
     AppEntry, AppRef, InstallPlan, InstalledApp, Progress, Source, SourceBackend, SourceError,
 };
-use snap::{AptSide, Config, Fetch, FetchError, SnapBackend, sha_hex};
+use snap::{AptSide, Config, SnapBackend};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use web::{Fetch, FetchError, sha_hex};
 
 const STORE: &str = "https://api.snapcraft.io/v2/snaps/find";
 const VLC_ICON: &str = "https://dashboard.snapcraft.io/site_media/appmedia/2016/07/vlc.png";
@@ -130,7 +143,7 @@ impl Net {
         v.push((prefix.to_string(), a));
         self
     }
-    fn fetcher(&self) -> snap::Fetcher {
+    fn fetcher(&self) -> web::Fetcher {
         let me = self.clone();
         Arc::new(move |r: &Fetch| {
             me.seen
@@ -507,7 +520,12 @@ fn search_with_no_snapd_and_no_network_marks_snap_unavailable_and_the_rest_still
     let r = Rig::new(); // no socket, and the store url answers "offline"
     let backends: Vec<Box<dyn SourceBackend>> = vec![Box::new(Rest), Box::new(r.backend())];
     let mut out: Vec<u8> = Vec::new();
-    let code = protocol::run(&["search".into(), "vlc".into()], &backends, &mut out);
+    let code = protocol::run(
+        &["search".into(), "vlc".into()],
+        &backends,
+        &no_shelf(),
+        &mut out,
+    );
     let text = String::from_utf8(out).unwrap();
     let lines: Vec<serde_json::Value> = text
         .lines()
@@ -524,6 +542,16 @@ fn search_with_no_snapd_and_no_network_marks_snap_unavailable_and_the_rest_still
     let last = lines.last().unwrap();
     assert_eq!(last["ok"][0]["name"], "VLC media player");
     assert!(r.installs().is_empty());
+}
+
+/// A shelf that is never asked anything: its network fails the test.
+fn no_shelf() -> shelf::Shelf {
+    let web = web::Web::new(web::WebConfig {
+        fetch: Arc::new(|r: &web::Fetch| panic!("asked for {}", r.url)),
+        cache: "/nonexistent".into(),
+        budget: std::time::Duration::from_secs(1),
+    });
+    shelf::Shelf::new(web, 0)
 }
 
 fn icon_rig(icon: Result<Vec<u8>, FetchError>) -> (Rig, Vec<AppEntry>) {
@@ -645,4 +673,21 @@ fn a_query_is_percent_encoded() {
         .find(|u| u.starts_with(STORE))
         .unwrap();
     assert!(url.contains("q=a%26b%20c%2F%C3%A9"), "{url}");
+}
+
+#[test]
+fn details_from_the_store_are_plain_text_with_the_banner_first() {
+    let r = Rig::new();
+    r.net.on(STORE, Ok(fixture("snap-featured.json")));
+    let ids = ["paint-box".to_string(), "not-there".to_string()];
+    let d = r.backend().details(&ids).unwrap();
+    assert_eq!(d.len(), 1, "one that isn't there is left out");
+    let d = &d[0];
+    assert_eq!(d.entry.name, "Paint box");
+    assert_eq!(d.license.as_deref(), Some("GPL-3.0"));
+    let text: Vec<&str> = d.description.iter().map(|b| b.text.as_str()).collect();
+    assert_eq!(text, ["Paint with <b>real</b> brushes.", "Ink", "Chalk"]);
+    assert!(d.pictures[0].files[0].url.ends_with("/banner.png"));
+    assert_eq!(d.pictures.len(), 2);
+    assert!(d.releases.is_empty(), "the Snap Store has no release notes");
 }

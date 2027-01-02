@@ -3,7 +3,8 @@
 //! the host and every backend share:
 //!
 //! - [`Call`] and [`App`]: an app's own calls and how it answers them;
-//! - [`AppCtx`]: the window a call came from, and its events;
+//! - [`AppCtx`]: the window a call came from, its events, and the desktop's
+//!   own password prompt ([`SecretAsk`], [`Secret`]);
 //! - [`route()`]: which calls the host answers and which go to the app;
 //! - [`manifest::Manifest`] and [`rights::check`]: what an app asks for, and
 //!   whether the hand-written table gives it;
@@ -19,5 +20,5 @@ pub mod route;
 pub mod testing;
 
 pub use call::{App, Call, CallError, DynApp, LocalBoxFuture, erase, from_value_exact};
-pub use ctx::{AppCtx, Host};
+pub use ctx::{AppCtx, Host, Secret, SecretAsk, SecretFuture};
 pub use route::{MAX_CALL_BYTES, Routed, SHARED_PREFIXES, Target, owner_prefix, route};

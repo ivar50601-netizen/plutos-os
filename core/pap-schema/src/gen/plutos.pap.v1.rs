@@ -374,6 +374,36 @@ pub struct Invoke {
     /// answers REFUSED with message "late" and never runs it.
     #[prost(uint64, tag = "7")]
     pub deadline_unix_ms: u64,
+    /// How far this step was approved: the risk agentd judged and cleared,
+    /// asked first or not. Set only by Plutos's input helper, which never
+    /// passes one on from anywhere else. A provider that gets none treats the
+    /// step as RISK_READ. A browser keeps a page from sending anything (a form,
+    /// a POST, a move to another site) during a step approved below RISK_SEND.
+    #[prost(enumeration = "Risk", optional, tag = "8")]
+    pub approved_risk: ::core::option::Option<i32>,
+    /// For a node of a web page that isn't Plutos's: what it was judged as,
+    /// set only by the input helper from the tree that was judged. The page
+    /// does the action only if the element still shows exactly this when it
+    /// starts; an invoke on such a page without it is refused.
+    #[prost(message, optional, tag = "9")]
+    pub expect: ::core::option::Option<InvokeExpect>,
+}
+/// What a node of an outside web page was judged as (Invoke.expect): its
+/// name, the words it showed ("" for none), and for a link or a submit its
+/// full address, its form's method and where it opens ("" for none).
+#[derive(serde::Serialize)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InvokeExpect {
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub shown: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub address: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub method: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub target: ::prost::alloc::string::String,
 }
 /// One parameter value of an Invoke.
 #[derive(serde::Serialize)]

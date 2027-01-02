@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use unicode_normalization::char::is_combining_mark as is_any_mark;
 use url::Url;
 
 use crate::bookmarks::Bookmarks;
@@ -126,8 +127,21 @@ fn is_local(host: &str) -> bool {
     h == "localhost" || h.ends_with(".localhost") || is_ipv4(&h) || h.starts_with('[')
 }
 
+/// A spacing or non-spacing combining mark (Unicode Mn or Mc): a vowel sign or
+/// a vowel-cancelling sign. The enclosing marks (Me, a closed set of 13) are
+/// marks too, but they don't belong in a name.
+fn is_combining_mark(c: char) -> bool {
+    const ENCLOSING: [char; 13] = [
+        '\u{488}', '\u{489}', '\u{1abe}', '\u{20dd}', '\u{20de}', '\u{20df}', '\u{20e0}',
+        '\u{20e2}', '\u{20e3}', '\u{20e4}', '\u{a670}', '\u{a671}', '\u{a672}',
+    ];
+    is_any_mark(c) && !ENCLOSING.contains(&c)
+}
+
 /// A name with a dot and a real top-level label (letters, two or more, or an
-/// `xn--` one): `example.com`, `bücher.de`; not `a.b` or `2.5`.
+/// `xn--` one): `example.com`, `bücher.de`, `हिन्दी.भारत`; not `a.b` or `2.5`.
+/// A combining mark (a vowel sign, a vowel-cancelling sign) belongs inside a
+/// label or the top-level label, never at the start of one.
 fn is_domain(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() < 2 {
@@ -137,8 +151,11 @@ fn is_domain(host: &str) -> bool {
         !l.is_empty()
             && !l.starts_with('-')
             && !l.ends_with('-')
+            && !l.chars().next().is_some_and(is_combining_mark)
             && l.chars().all(|c| {
-                c.is_ascii_alphanumeric() || c == '-' || (!c.is_ascii() && c.is_alphanumeric())
+                c.is_ascii_alphanumeric()
+                    || c == '-'
+                    || (!c.is_ascii() && (c.is_alphanumeric() || is_combining_mark(c)))
             })
     };
     // A trailing dot (`example.com.`) is a full name.
@@ -152,7 +169,11 @@ fn is_domain(host: &str) -> bool {
     labels.len() >= 2
         && labels.iter().all(label_ok)
         && (tld.to_ascii_lowercase().starts_with("xn--")
-            || (tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic)))
+            || (tld.chars().count() >= 2
+                && tld.chars().any(char::is_alphabetic)
+                && tld
+                    .chars()
+                    .all(|c| c.is_alphabetic() || is_combining_mark(c))))
 }
 
 /// Suggestions from history and bookmarks.

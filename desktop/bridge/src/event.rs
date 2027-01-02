@@ -5,7 +5,9 @@ use pikko_ipc::Where;
 use pikko_syscore::canned::CannedAsk;
 
 use crate::call::{AiPlaces, PowerAction, Side};
-use crate::home::{HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind};
+use crate::home::{
+    HomeAssistantMode, HomeClockRow, HomeFile, HomeJob, HomeJobEventKind, HomeOfferKind,
+};
 use crate::teach::{TeachMark, TeachRect};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -657,6 +659,17 @@ pub enum Event {
         of: Option<u32>,
         approval: Option<Uuid>,
     },
+    /// A suggestion for a job the person repeats, right after the run that
+    /// made the repeat. `text` and `make_label` are agentd's fixed words with
+    /// the job's name; the page shows them as text only. Answered with
+    /// `home_offer_answer`.
+    HomeOffer {
+        id: Uuid,
+        job: Uuid,
+        kind: HomeOfferKind,
+        text: String,
+        make_label: String,
+    },
     /// Files found by an ask (the answer to `home_ask`).
     HomeFiles {
         message: String,
@@ -692,6 +705,14 @@ pub enum Event {
     HomeLayout {
         panel: bool,
     },
+    /// The host gave the home the keyboard (a Super tap, Ask Plutos,
+    /// Super+D) and brought it up over open windows (`held`): the page is
+    /// plain white and says what is open (`open`: the apps' names, each
+    /// once). `held: false` when it goes back under them.
+    HomeHeld {
+        held: bool,
+        open: Vec<String>,
+    },
     /// The bundled wallpaper behind the home (`None`: a picture of the
     /// person's own), so the words on it can be read.
     HomeWallpaper {
@@ -702,6 +723,15 @@ pub enum Event {
     HomeInstall {
         available: bool,
     },
+    /// How many of the home's questions wait for an answer while windows
+    /// cover the home (the menu bar's mark; 0: no mark). Pressing the mark
+    /// opens `shell_open` `question`.
+    HomeQuestions {
+        waiting: u32,
+    },
+    /// The menu bar's mark was pressed: the home shows its oldest question
+    /// waiting for an answer and puts the focus on it.
+    HomeShowQuestion,
     /// How many jobs are running, and how many wait for the person (the
     /// menu bar's "3 jobs running", the home's heading).
     JobsRunning {
@@ -801,6 +831,14 @@ pub enum Event {
     DockAutohide {
         on: bool,
     },
+    /// Whether the session shows a dock (#425): the command bar's Pin to
+    /// dock and the apps grid's pin switches are offered only then. The
+    /// conversation home takes the dock's place, so beside it this is
+    /// false. Sent to the command bar and the apps grid once each is ready,
+    /// and again on a change.
+    DockShown {
+        on: bool,
+    },
     /// What the lock screen's password check is doing or came to. It never
     /// says why a password was wrong, and never carries the text.
     LockAuth {
@@ -867,13 +905,24 @@ pub enum Event {
     Phone {
         names: Vec<String>,
     },
-    /// The apps Plutos's screen session reads now, for the menu bar's
-    /// looking dot (Task 25): it shows while this isn't empty, and its card
-    /// offers "Stop reading <App>" for each (`ShellStopReading`). Names are
+    /// The apps being read now, for the menu bar's looking dot (Task 25):
+    /// every app whose tree the compositor says is read (a screen session, a
+    /// local dump, off-screen windows too), and what else Plutos's screen
+    /// session reads. It shows while this isn't empty, and its card offers
+    /// "Stop reading <App>" for each (`ShellStopReading`). Names are
     /// outside text, made plain and short by the host; at most 16. Sent to
     /// the menu bar when its page is ready and on every change.
     PapReading {
         apps: Vec<PapReadingView>,
+        /// More apps are read than `apps` names. Left out otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        more: Option<bool>,
+        /// A screen session (a job) is running. Left out otherwise: the
+        /// apps are read for something else, such as a local dump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        job: Option<bool>,
     },
     /// Wi-Fi on or off, and the networks in range (strongest first, the
     /// one in use at the top). Joined with `NetWifiConnect` by token.

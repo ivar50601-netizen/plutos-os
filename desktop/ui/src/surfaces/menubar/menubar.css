@@ -371,6 +371,16 @@
   letter-spacing: var(--ls-caption);
   font-variant-numeric: tabular-nums;
 }
+/* The keyboard layout in use: a tick before its name, as it always looked.
+ * The empty alternative text keeps it out of the item's name; aria-checked
+ * says it is chosen. */
+#pikko-layout-menu .menu-item {
+  justify-content: flex-start;
+  gap: 0;
+}
+#pikko-layout-menu .menu-item[aria-checked="true"]::before {
+  content: "\2713\00a0" / "";
+}
 .menu-sep {
   height: 1px;
   margin: 4px 8px;
@@ -684,6 +694,26 @@
   border-color: var(--needs-you-on-dark);
   color: var(--ink);
   font-weight: var(--fw-semibold);
+}
+
+/* A question the home asks while windows cover it: a dot in the home's
+ * "Needs your OK" colour, and the words. */
+.mb.question {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: var(--fs-footnote);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-footnote);
+  white-space: nowrap;
+}
+
+.question-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--needs-you-on-dark);
 }
 
 /* Agent mode: the jobs item as a button keeps the quiet look of the text. */

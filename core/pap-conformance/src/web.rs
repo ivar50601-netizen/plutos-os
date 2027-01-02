@@ -1147,6 +1147,8 @@ mod tests {
             }],
             change_id: String::new(),
             deadline_unix_ms: 99,
+            approved_risk: None,
+            expect: None,
         };
         let p = page_invoke(&inv, Some(3));
         assert_eq!(p.node, Some(3));

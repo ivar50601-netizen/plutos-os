@@ -3,7 +3,7 @@
    the password words come and go: every line has its room. */
 .lock {
   /* The lock screen's own colours: the wallpaper's planet and its heart, which rise while something
-     rings. pikko-lock never turns on high contrast here, so they have no other form. */
+     rings. They are a picture: high contrast (pikko-lock tells the page GNOME's) leaves them be. */
   --planet: #3D6BDB;
   --planet-heart: #5F88EA;
   position: fixed;

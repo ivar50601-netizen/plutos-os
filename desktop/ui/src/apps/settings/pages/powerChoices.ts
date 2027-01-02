@@ -2,7 +2,7 @@
 // of them. Screen-off and lock are stored in seconds (SP3's `idle-*` keys, 0 =
 // never); sleep is stored in minutes (0 = never). A stored number that is not
 // one of the choices (set from a terminal, say) is shown as "Custom: N minutes"
-// and is kept until the person picks something else.
+// (or seconds, under a minute) and is kept until the person picks something else.
 
 export interface Choice {
   /** What the select shows. */
@@ -46,10 +46,12 @@ function minuteWords(m: number): string {
   return String(r);
 }
 
-/** What a stored number outside the choices is called. */
+/** What a stored number outside the choices is called: seconds under a
+ * minute, else minutes, and "1 minute" or "1 second" for exactly one. */
 export function customLabel(value: number, unit: "seconds" | "minutes"): string {
-  const m = unit === "seconds" ? value / 60 : value;
-  return `Custom: ${minuteWords(m)} minutes`;
+  if (unit === "seconds" && value < 60) return `Custom: ${value} ${value === 1 ? "second" : "seconds"}`;
+  const m = minuteWords(unit === "seconds" ? value / 60 : value);
+  return `Custom: ${m} ${m === "1" ? "minute" : "minutes"}`;
 }
 
 export interface Option {

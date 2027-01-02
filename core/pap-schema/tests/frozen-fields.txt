@@ -287,3 +287,10 @@ Invoke reserved "wait_for"
 Invoke reserved 6
 Diff.more = 6 bool
 Node.site_ref = 15 optional uint32
+Invoke.approved_risk = 8 optional Risk
+Invoke.expect = 9 optional InvokeExpect
+InvokeExpect.address = 3 string
+InvokeExpect.method = 4 string
+InvokeExpect.name = 1 string
+InvokeExpect.shown = 2 string
+InvokeExpect.target = 5 string

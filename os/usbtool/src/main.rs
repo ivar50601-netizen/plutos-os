@@ -1,4 +1,4 @@
-//! `pikko-usb [--list | --write <iso> <device>]`. Fixed options only.
+//! `pikko-usb [--list | --write <iso> <device> | --help]`. Fixed options only.
 //! Release builds have no other options. With the `test-hooks` feature (tests only) there are
 //! also `--allow-file` (treat a plain file as the stick) and `--pubkey FILE` (throwaway key).
 
@@ -9,10 +9,13 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: pikko-usb --list\n       pikko-usb --write <iso> <device>\n";
+const USAGE: &str =
+    "usage: pikko-usb --list\n       pikko-usb --write <iso> <device>\n       pikko-usb --help\n";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Cmd {
+    /// `--help` or `-h`: print the usage on stdout and exit 0.
+    Help,
     List,
     Write {
         iso: PathBuf,
@@ -27,6 +30,7 @@ fn parse(args: &[String]) -> Option<Cmd> {
     let first = it.next()?;
     let rest: Vec<&str> = it.collect();
     match (first, rest.as_slice()) {
+        ("--help" | "-h", []) => Some(Cmd::Help),
         ("--list", []) => Some(Cmd::List),
         ("--write", [iso, device]) => Some(Cmd::Write {
             iso: iso.into(),
@@ -72,6 +76,10 @@ fn main() -> ExitCode {
 
 fn run(cmd: Cmd) -> Result<(), String> {
     match cmd {
+        Cmd::Help => {
+            print!("{USAGE}");
+            Ok(())
+        }
         Cmd::List => {
             for d in os_devices().removable() {
                 let note = if d.is_system {
@@ -219,6 +227,20 @@ mod tests {
         assert!(parse(&a(&["--list", "extra"])).is_none());
         assert!(parse(&a(&["--write", "x.iso"])).is_none());
         assert!(parse(&a(&["--exec", "rm"])).is_none());
+    }
+
+    #[test]
+    fn help_and_h_ask_for_the_usage() {
+        assert_eq!(parse(&a(&["--help"])), Some(Cmd::Help));
+        assert_eq!(parse(&a(&["-h"])), Some(Cmd::Help));
+    }
+
+    #[test]
+    fn help_with_anything_after_it_is_still_a_mistake() {
+        assert!(parse(&a(&["--help", "--list"])).is_none());
+        assert!(parse(&a(&["-h", "x"])).is_none());
+        assert!(parse(&a(&["--list", "--help"])).is_none());
+        assert!(parse(&a(&["-help"])).is_none());
     }
 
     #[cfg(not(feature = "test-hooks"))]

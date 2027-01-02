@@ -1,0 +1,9 @@
+id = "org.pikkoos.Messages"
+name = "Messages"
+command = "messages"
+comment = "Read and answer your Matrix chats, with end-to-end encryption"
+window = { width = 900, height = 620 }
+targets = false
+categories = ["Network", "InstantMessaging", "Chat"]
+keywords = ["chat", "matrix", "messages", "encrypted"]
+owns = ["messages"]

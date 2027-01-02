@@ -79,3 +79,21 @@ test("camera golden", async ({ page }) => {
   await expect(page).toHaveScreenshot("camera.png");
   expect(await serious(page)).toEqual([]);
 });
+
+test("the scanned pages are still counted after going to Photo and back, and Finish saves them", async ({ page }) => {
+  await mountApp(page, "camera", {
+    replies: { ...REPLIES, camera_scan_add: { found: true, pages: 1 }, camera_scan_finish: { file: "Scan 9.41.pdf", pages: 1 } },
+  });
+  await page.getByRole("tab", { name: "Scan" }).click();
+  await page.getByRole("button", { name: "Scan page" }).click();
+  await expect(page.getByRole("button", { name: "Finish (1)" })).toBeEnabled();
+  await page.getByRole("tab", { name: "Photo" }).click();
+  await expect(page.getByRole("button", { name: "Take photo" })).toBeVisible();
+  await page.getByRole("tab", { name: "Scan" }).click();
+  await expect(page.getByRole("button", { name: "Add another page" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Throw away" })).toBeEnabled();
+  await expect(page.locator(".cam-hint")).toHaveText("Page found. 1 page so far.");
+  await page.getByRole("button", { name: "Finish (1)" }).click();
+  await expect(page.locator(".cam-notice")).toContainText("Saved Scan 9.41.pdf in Documents.");
+  await expect(page.getByRole("button", { name: "Finish (0)" })).toBeDisabled();
+});

@@ -1,6 +1,6 @@
 # Plutos's safe desktop (design 9.5.6). pikko-shell.service starts it
 # (OnFailure=) once systemd gives up restarting the shell: three starts in
-# 60 seconds. pikko-safe is a native GTK card (no WebKit, nothing from the
+# 5 minutes. pikko-safe is a native GTK card (no WebKit, nothing from the
 # shell) with Try again, Open Terminal and Log out, and on a converted machine
 # (pikko-convert --status --json says can_undo) Go back to the Ubuntu desktop,
 # which runs pkexec on the conversion helper's undo (so this unit must not set

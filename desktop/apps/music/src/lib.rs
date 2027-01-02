@@ -367,14 +367,17 @@ impl MusicModule {
         Ok(self.inner.state())
     }
 
-    /// At most 100 songs. An empty query lists the library from the top.
+    /// At most 100 songs. An empty query lists the library from the top;
+    /// `total` is how many match in all, so the page can say what it doesn't show.
     pub fn search(&self, query: &str) -> Result<Value, String> {
         if query.chars().count() > MAX_QUERY_CHARS {
             return Err(LONG_QUERY.into());
         }
-        let found = lock(&self.inner.reader).tracks(query, 0, MAX_RESULTS);
+        let reader = lock(&self.inner.reader);
+        let found = reader.tracks(query, 0, MAX_RESULTS);
+        let total = reader.count(query).max(found.len());
+        drop(reader);
         let items: Vec<Value> = found.iter().map(track_json).collect();
-        let total = found.len();
         *lock(&self.inner.listed) = found;
         Ok(json!({ "items": items, "total": total, "scan": self.inner.scan_status() }))
     }

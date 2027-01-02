@@ -214,10 +214,22 @@ pub struct Host {
     home_tokens: RefCell<pikko_shell_core::home::FileTokens>,
     /// The standing jobs as agentd last listed them.
     home_jobs: RefCell<Vec<pikko_bridge::HomeJob>>,
+    /// The count the menu bar's question mark shows now (0: none).
+    question_mark: RefCell<pikko_shell_core::home::QuestionMark>,
     /// The home is a side panel next to an app opened from a card.
     home_panel: Cell<bool>,
     /// An app window has been seen since the panel went on.
     home_panel_saw_window: Cell<bool>,
+    /// The host gave the home the keyboard (a Super tap, Ask Plutos,
+    /// Super+D: the home replaced the dock) and hasn't had it back yet:
+    /// the highest window id then, so a window that opens since takes it.
+    home_engaged: Cell<Option<u32>>,
+    /// Where the pointer was on the home lately, for whether it left for
+    /// another screen (`home_pointer_left`).
+    home_trail: RefCell<pikko_shell_core::home_pointer::PointerTrail>,
+    /// The order the windows were last in front, for the home held over
+    /// them.
+    home_front: RefCell<pikko_shell_core::home::FrontOrder>,
     /// The web process's deaths (every page is loaded again; two close
     /// together exit the shell).
     web_deaths: RefCell<WebDeaths>,
@@ -420,8 +432,12 @@ impl Host {
             homes_on: Cell::new(false),
             home_tokens: RefCell::new(pikko_shell_core::home::FileTokens::default()),
             home_jobs: RefCell::new(Vec::new()),
+            question_mark: RefCell::new(pikko_shell_core::home::QuestionMark::default()),
             home_panel: Cell::new(false),
             home_panel_saw_window: Cell::new(false),
+            home_engaged: Cell::new(None),
+            home_trail: RefCell::new(Default::default()),
+            home_front: RefCell::new(Default::default()),
             web_deaths: RefCell::new(WebDeaths::default()),
             menubar_engaged: RefCell::new(None),
             clock_settings: RefCell::new(None),
@@ -504,6 +520,11 @@ impl Host {
                 && let Some(host) = host.upgrade()
             {
                 host.open.borrow_mut().retain(|o| &o.window != w);
+                // A home or dock that goes (a layout switch, its screen
+                // went) changes where the home's questions are seen.
+                if matches!(surface, Surface::Home | Surface::Dock) {
+                    host.refresh_question_mark();
+                }
             }
             glib::Propagation::Proceed
         });
@@ -513,6 +534,9 @@ impl Host {
             view: Some(view.clone()),
             native,
         });
+        if matches!(surface, Surface::Home | Surface::Dock) {
+            self.refresh_question_mark();
+        }
         protect_window(surface, &window);
         view.load_uri(&format!("{}{query}", scheme::surface_prefix(surface)));
         window
@@ -624,7 +648,7 @@ impl Host {
             self.views.borrow_mut().process_died();
         }
         match surface {
-            Surface::Dock => self.release_dock_keyboard(),
+            Surface::Dock | Surface::Home => self.release_dock_keyboard(),
             Surface::MenuBar if self.menubar_engaged.borrow().as_ref() == Some(window) => {
                 self.release_menubar_keyboard();
             }
@@ -894,6 +918,7 @@ impl Host {
             // Opened: an empty field, and what shows before anything is
             // typed (the most used apps, recent files).
             Surface::CommandBar => {
+                self.emit_to(Surface::CommandBar, &self.dock_shown_event());
                 let host = self.clone();
                 glib::MainContext::default().spawn_local(async move {
                     let _ = host.search(Surface::CommandBar, String::new()).await;
@@ -903,7 +928,10 @@ impl Host {
                 self.emit_to(Surface::WallpaperPicker, &self.wallpaper_event(true));
             }
             Surface::Overview => self.overview_opened(),
-            Surface::AppsGrid => self.appsgrid_opened(),
+            Surface::AppsGrid => {
+                self.emit_to(Surface::AppsGrid, &self.dock_shown_event());
+                self.appsgrid_opened();
+            }
             Surface::ScreenshotBar => self.shotbar_opened(),
             _ => {}
         }
@@ -1576,6 +1604,8 @@ impl Host {
         self.wallpapers_on.set(wallpapers);
         self.menubars_on.set(menubars);
         self.docks_on.set(docks);
+        // Pin to dock follows (a page already open is told now).
+        self.dock_shown_changed();
         // The glass slice is cut where the dock is drawn when it shows, hidden
         // or not.
         Wallpapers::set_dock_height(DOCK_HEIGHT);
@@ -1617,7 +1647,7 @@ impl Host {
         if self.menubars_on.get() {
             self.sync_menubars(&current);
         }
-        if self.docks_on.get() && !self.homes_on.get() {
+        if dock_shown(self.docks_on.get(), self.homes_on.get()) {
             self.sync_dock(&current);
         }
         if self.homes_on.get() {
@@ -1637,6 +1667,20 @@ impl Host {
         self.ring_sync();
         // Only the main screen's menu bar publishes a PAP tree.
         crate::pap::follow_main_menubar(self);
+    }
+
+    /// Whether a dock shows, for the pages that offer to pin to it.
+    fn dock_shown_event(&self) -> Event {
+        Event::DockShown {
+            on: dock_shown(self.docks_on.get(), self.homes_on.get()),
+        }
+    }
+
+    /// Tells the command bar and the apps grid whether a dock shows.
+    fn dock_shown_changed(&self) {
+        let ev = self.dock_shown_event();
+        self.emit_to(Surface::CommandBar, &ev);
+        self.emit_to(Surface::AppsGrid, &ev);
     }
 
     /// Lays the surfaces out again on the screens there are now (the main
@@ -1784,12 +1828,51 @@ impl Host {
         if self.home_panel.get() {
             home_surface::set_panel(&window, true);
         }
+        // Where the pointer goes on the home, and whether it leaves for
+        // another screen while the home is held over the windows.
+        let motion = gtk4::EventControllerMotion::new();
+        motion.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let host = Rc::downgrade(self);
+        motion.connect_enter(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_trail.borrow_mut().clear();
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_motion(move |_, x, y| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_moved(x, y);
+            }
+        });
+        let host = Rc::downgrade(self);
+        motion.connect_leave(move |_| {
+            if let Some(host) = host.upgrade() {
+                host.home_pointer_left();
+            }
+        });
+        window.add_controller(motion);
+        // Esc always gives back a keyboard the host gave, even if the page
+        // is stuck: seen here first, before the page.
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let host = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && let Some(host) = host.upgrade()
+            {
+                host.release_home_keyboard();
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
         let host = Rc::downgrade(self);
         window.connect_close_request(move |w| {
-            if let Some(host) = host.upgrade()
-                && host.dock_page.borrow().as_ref() == Some(w)
-            {
-                host.dock_page.take();
+            if let Some(host) = host.upgrade() {
+                host.home_engaged.set(None);
+                if host.dock_page.borrow().as_ref() == Some(w) {
+                    host.dock_page.take();
+                }
             }
             glib::Propagation::Proceed
         });
@@ -2961,6 +3044,12 @@ impl Host {
                 if let Some(layouts) = &layouts {
                     view::emit(v, layouts);
                 }
+                view::emit(
+                    v,
+                    &Event::HomeQuestions {
+                        waiting: self.question_mark.borrow().shown(),
+                    },
+                );
             }
         }
     }
@@ -3167,6 +3256,8 @@ impl Host {
             let running = rights.running();
             if self.menubar.borrow_mut().set_session(running) {
                 self.menubar_changed();
+                // The card says whether it reads for a job.
+                self.reading_changed();
             }
         }
         // The looking dot: what the screen session reads (Task 25).
@@ -3178,15 +3269,15 @@ impl Host {
                         .map(|a| (a.app_id.as_str(), a.name.as_str(), a.site.as_deref())),
                     &never_show,
                 );
-                self.set_reading(list);
+                self.set_agentd_reading(list);
             }
             AgentSignal::Event(Response::Session(view))
                 if crate::services::pap_rights::ended(view.phase) =>
             {
-                self.set_reading(Vec::new());
+                self.set_agentd_reading(Vec::new());
             }
             AgentSignal::Up(_) | AgentSignal::Down | AgentSignal::TooOld => {
-                self.set_reading(Vec::new());
+                self.set_agentd_reading(Vec::new());
             }
             AgentSignal::Event(_) => {}
         }
@@ -3203,6 +3294,8 @@ impl Host {
             self.control_changed();
         }
         let card = self.dock_agent.borrow_mut().on_signal(s);
+        // agentd went (its questions with it), or a question closed.
+        self.refresh_question_mark();
         if let Some(card) = card {
             self.card_to_dock(Event::AgentCardPushed(card));
         }
@@ -3310,6 +3403,7 @@ impl Host {
                 }
             }
         }
+        self.refresh_question_mark();
     }
 
     /// The dock's ask: "Thinking…" at once, each route agentd names, then
@@ -3344,8 +3438,11 @@ impl Host {
             .borrow_mut()
             .approve(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::Approve { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// "Always" on a card that offers it (an app's first-use question), as
@@ -3356,8 +3453,11 @@ impl Host {
             .borrow_mut()
             .approve_always(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let r = self.agent_request(Request::ApproveAlways { id }).await;
-        Ok(self.dock_agent.borrow_mut().settle_answer(id, r))
+        let card = self.dock_agent.borrow_mut().settle_answer(id, r);
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     /// One decline (Not now, Esc), as for [`dock_approve`](Self::dock_approve).
@@ -3367,6 +3467,7 @@ impl Host {
             .borrow_mut()
             .decline(id)
             .map_err(str::to_owned)?;
+        self.refresh_question_mark();
         let _ = self.agent_request(Request::Decline { id }).await;
         Ok(())
     }
@@ -3396,7 +3497,10 @@ impl Host {
             Some(job) => job.await,
             None => Err(AgentDown),
         };
-        Ok(self.dock_agent.borrow_mut().settle(r))
+        let card = self.dock_agent.borrow_mut().settle(r);
+        // The undo's answer may be a question, which `card_to_dock` never sees.
+        self.refresh_question_mark();
+        Ok(card)
     }
 
     fn dock_window(&self) -> Option<(gtk4::Window, Option<WebView>)> {
@@ -3407,10 +3511,11 @@ impl Host {
             .map(|o| (o.window.clone(), o.view.clone()))
     }
 
-    /// A Super tap: the keyboard goes to the dock's ask bar, or, while the
-    /// dock holds it, comes back.
-    pub fn toggle_ask_bar(&self) {
-        if self.dock_engaged.get() {
+    /// A Super tap: the keyboard goes to the dock's ask bar (the home's
+    /// Ask Plutos line where the home replaced the dock), or, while the
+    /// dock or the home holds it, comes back.
+    pub fn toggle_ask_bar(self: &Rc<Self>) {
+        if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
         } else {
             self.focus_ask_bar(None);
@@ -3422,7 +3527,9 @@ impl Host {
     /// for the page (it may be stuck): the surface shrinks to the dock's
     /// strip and takes clicks only there; a page that is fine asks again
     /// for whatever room its card needs.
+    /// The home's too, where it replaced the dock.
     pub fn release_dock_keyboard(&self) {
+        self.release_home_keyboard();
         if !self.dock_engaged.replace(false) {
             return;
         }
@@ -3450,12 +3557,14 @@ impl Host {
     }
 
     /// Puts the keyboard in the dock's ask bar (a Super tap; "Ask to
-    /// change"), with `placeholder` (the default one when `None`).
-    pub fn focus_ask_bar(&self, placeholder: Option<String>) {
+    /// change"), with `placeholder` (the default one when `None`), or in
+    /// the home's Ask Plutos line where the home replaced the dock. False
+    /// when there is neither.
+    pub fn focus_ask_bar(self: &Rc<Self>, placeholder: Option<String>) -> bool {
         let placeholder = placeholder.unwrap_or_else(|| ask_placeholder(None));
         *self.ask_placeholder.borrow_mut() = placeholder.clone();
         let Some((window, view)) = self.dock_window() else {
-            return;
+            return self.focus_home(&Event::AskBarFocus { placeholder });
         };
         self.release_menubar_keyboard();
         self.release_desktop_keyboard();
@@ -3472,6 +3581,7 @@ impl Host {
             v.grab_focus();
             view::emit(v, &Event::AskBarFocus { placeholder });
         }
+        true
     }
 
     /// `org.pikkoos.Shell1.CannedAsk`: Settings asked for one of the fixed
@@ -3498,15 +3608,17 @@ impl Host {
     }
 
     /// Super+D: the keyboard goes to the dock's first app (labwc's own
-    /// show-desktop isn't bound), or, while the dock holds it, comes back.
+    /// show-desktop isn't bound), the home's where the home replaced the
+    /// dock, or, while the dock or the home holds it, comes back.
     /// Held like the ask bar's: Esc, a click elsewhere or a second Super+D
     /// gives it back.
-    pub fn focus_dock(&self) {
-        if self.dock_engaged.get() {
+    pub fn focus_dock(self: &Rc<Self>) {
+        if self.dock_engaged.get() || self.home_holds_keyboard() {
             self.release_dock_keyboard();
             return;
         }
         let Some((window, view)) = self.dock_window() else {
+            self.focus_home(&Event::KeyboardFocus);
             return;
         };
         self.release_menubar_keyboard();
@@ -3523,7 +3635,13 @@ impl Host {
     /// Super+Shift+D (Task 31): the keyboard goes into the desktop icons
     /// (the first one), or, while they hold it, comes back. The dock and
     /// the menu bar give it up first.
-    pub fn focus_desktop(&self) {
+    /// Where the home replaced the desktop icons, Super+Shift+D is
+    /// Super+D.
+    pub fn focus_desktop(self: &Rc<Self>) {
+        if self.icons().is_none() && self.has_open(Surface::Home) {
+            self.focus_dock();
+            return;
+        }
         self.release_dock_keyboard();
         self.release_menubar_keyboard();
         self.release_ring_keyboard();
@@ -4505,7 +4623,11 @@ impl Host {
                     WlEvent::Idle(idled) => idle::on_wayland(idled),
                     WlEvent::Idled { id } => sleep_timer::on_idled(id),
                     WlEvent::Resumed { id } => sleep_timer::on_resumed(id),
-                    WlEvent::Disconnected => break,
+                    WlEvent::PapReading(reading) => host.set_compositor_reading(Some(reading)),
+                    WlEvent::Disconnected => {
+                        host.set_compositor_reading(None);
+                        break;
+                    }
                 }
             }
             if let Some(host) = host.upgrade() {
@@ -4528,13 +4650,36 @@ impl Host {
     }
 
     /// The menu bar's looking dot lists `list` (Task 25).
-    fn set_reading(&self, list: Vec<pikko_shell_core::pap_rights::ReadingApp>) {
-        if !self.menubar.borrow_mut().set_reading(list) {
-            return;
+    /// What agentd's screen session reads (the looking dot).
+    fn set_agentd_reading(&self, list: Vec<pikko_shell_core::pap_rights::ReadingApp>) {
+        if self.menubar.borrow_mut().set_agentd_reading(list) {
+            self.reading_changed();
         }
+    }
+
+    /// What the compositor says is read (the looking dot); `None` when it
+    /// says nothing (older than admin version 3, or gone).
+    fn set_compositor_reading(
+        &self,
+        reading: Option<pikko_shell_core::pap_rights::CompositorReading>,
+    ) {
+        if self.menubar.borrow_mut().set_compositor_reading(reading) {
+            self.reading_changed();
+        }
+    }
+
+    /// The looking dot's list changed: every menu bar is told.
+    fn reading_changed(&self) {
         let reading = self.menubar.borrow().reading_event();
         self.emit_to(Surface::MenuBar, &reading);
         self.menubar_changed();
+    }
+
+    /// The names the looking dot listed, each list as shown, newest last
+    /// (test hooks).
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code))]
+    pub fn reading_seen(&self) -> Vec<Vec<String>> {
+        self.menubar.borrow().reading_seen().to_vec()
     }
 
     /// Whether the menu bar's dot is on (test hooks).
@@ -4569,15 +4714,10 @@ impl Host {
         if let Some(rights) = rights {
             rights.stop_reading(app_id);
         }
-        let left: Vec<_> = self
-            .menubar
-            .borrow()
-            .reading()
-            .iter()
-            .filter(|a| a.app_id != app_id)
-            .cloned()
-            .collect();
-        self.set_reading(left);
+        // Gone from the list at once; the compositor and agentd confirm.
+        if self.menubar.borrow_mut().stop_listing(app_id) {
+            self.reading_changed();
+        }
         let host = self.clone();
         let req = Request::PapStopReading {
             app_id: app_id.to_owned(),
@@ -4852,6 +4992,12 @@ pub fn handler(
     })
 }
 
+/// A dock shows when the dock is asked for and the conversation home, which
+/// takes its place, is not (the shipped session has the home).
+fn dock_shown(docks_on: bool, homes_on: bool) -> bool {
+    docks_on && !homes_on
+}
+
 /// Closes `w` at once, as `close` does. GTK's `close` does nothing to a window it hasn't shown yet,
 /// such as one whose page is still loading: that page would show it once loaded, and nothing would
 /// close it then (a card that went at once came back so, and stayed). Such a window is told it
@@ -4915,6 +5061,8 @@ fn set_protected_rects(surface: Surface, window: &gtk4::Window, rects: &[pikko_b
 }
 
 const NOT_OPEN: &str = "This surface isn't open.";
+/// Ask Plutos with neither the dock nor the home open (yet).
+const NO_ASK_BOX: &str = "The ask box isn't open yet.";
 /// The teach layer's page asked for a clickable area.
 const TEACH_TAKES_NO_CLICKS: &str = "The teach layer takes no clicks.";
 /// An app's menu is chosen from in the menu bar only.
@@ -5032,8 +5180,11 @@ fn agent_card_refusal(surface: Surface, call: &Call) -> Option<&'static str> {
         Call::AgentApprove { .. } | Call::AgentDecline { .. } => {
             (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
         }
-        // A kept yes (an app's first-use question): the dock's card only.
-        Call::AgentApproveAlways { .. } => (surface != Surface::Dock).then_some(NOT_ON_DOCK),
+        // A kept yes (an app's first-use question): the dock's card, or the
+        // home's in the dock's place.
+        Call::AgentApproveAlways { .. } => {
+            (!matches!(surface, Surface::Dock | Surface::Home)).then_some(NOT_ON_DOCK)
+        }
         Call::AgentUndo { .. } => (!matches!(
             surface,
             Surface::Dock | Surface::Home | Surface::CommandBar | Surface::Overview
@@ -5172,6 +5323,7 @@ async fn handle(
             release_keyboard(&w);
             match (&host, surface) {
                 (Some(host), Surface::Dock) => host.dock_engaged.set(false),
+                (Some(host), Surface::Home) => host.release_home_keyboard(),
                 (Some(host), Surface::MenuBar) => host.menubar_released(&w),
                 _ => {}
             }
@@ -5219,6 +5371,7 @@ async fn handle(
         | Call::HomeJobs
         | Call::HomeJobCreate { .. }
         | Call::HomeJobAct { .. }
+        | Call::HomeOfferAnswer { .. }
         | Call::ReviewOpen { .. }
         | Call::ReviewUndo { .. }
         | Call::ReviewAccept { .. }
@@ -5310,6 +5463,13 @@ async fn handle(
                 {
                     host.close_appsgrid();
                 }
+                // Chosen on the home held over the windows: an app already
+                // open comes in front, and the home goes back.
+                if surface == Surface::Home
+                    && let Some(host) = &host
+                {
+                    host.home_launched(&desktop_id);
+                }
                 json!(true)
             })
             .map_err(|e| {
@@ -5320,6 +5480,10 @@ async fn handle(
             }),
         Call::WindowsAct { id, action } => {
             let host = host.ok_or(NOT_OPEN)?;
+            // A window pressed in the overview: from its own space.
+            if surface == Surface::Overview && action == WindowAction::Activate {
+                return host.overview_bring(id);
+            }
             host.window_act(id, action)?;
             // Switching from the command bar: the bar gets out of the way.
             if surface == Surface::CommandBar && action == WindowAction::Activate {
@@ -5837,7 +6001,9 @@ fn shell_open(
                 let bar = host.menubar.borrow();
                 ask_placeholder_for(bar.front_name(), bar.front_never_show())
             };
-            host.focus_ask_bar(Some(placeholder));
+            if !host.focus_ask_bar(Some(placeholder)) {
+                return Err(NO_ASK_BOX.to_owned());
+            }
             Ok(json!(true))
         }
         // On the screen of the menu bar it was asked from.
@@ -5884,6 +6050,12 @@ fn shell_open(
             host.toggle_apps_grid();
             Ok(json!(true))
         }
+        // The menu bar's mark: the home's question waiting, in sight.
+        ShellTarget::Question => {
+            let host = host.ok_or(NOT_OPEN)?;
+            host.open_waiting_question();
+            Ok(json!(true))
+        }
         // The dock's All apps: the side panel, on the screen in use.
         ShellTarget::AppsSide => {
             let host = host.ok_or(NOT_OPEN)?;
@@ -5899,6 +6071,20 @@ fn shell_open(
 mod tests {
     use super::*;
 
+    /// #425: Pin is offered only where a dock shows, and the conversation
+    /// home (the shipped session) takes the dock's place.
+    #[test]
+    fn a_dock_shows_only_without_the_home() {
+        // The shipped session: the home, no dock.
+        assert!(!dock_shown(false, true));
+        // Test hooks: both asked for, the home wins.
+        assert!(!dock_shown(true, true));
+        // PIKKO_TEST_NO_HOME=1: the dock.
+        assert!(dock_shown(true, false));
+        // PIKKO_TEST_NO_DOCK=1 PIKKO_TEST_NO_HOME=1: neither.
+        assert!(!dock_shown(false, false));
+    }
+
     /// Final review (core m1): the bridge lets the control centre and the
     /// command bar use the whole agent namespace, so the host keeps a
     /// card's buttons to the surfaces that show them.
@@ -5908,9 +6094,10 @@ mod tests {
         let undo = Call::AgentUndo { change_id: change };
         let approve = Call::AgentApprove { id: change };
         let decline = Call::AgentDecline { id: change };
+        let always = Call::AgentApproveAlways { id: change };
         let start = Call::AgentStartAssistant;
         // The conversation home shows the same cards, in the dock's place.
-        for call in [&undo, &approve, &decline, &start] {
+        for call in [&undo, &approve, &decline, &always, &start] {
             assert_eq!(agent_card_refusal(Surface::Dock, call), None, "{call:?}");
             assert_eq!(agent_card_refusal(Surface::Home, call), None, "{call:?}");
         }
@@ -5924,6 +6111,7 @@ mod tests {
             assert_eq!(agent_card_refusal(s, &start), Some(NOT_FROM_HERE), "{s:?}");
             assert_eq!(agent_card_refusal(s, &approve), Some(NOT_ON_DOCK), "{s:?}");
             assert_eq!(agent_card_refusal(s, &decline), Some(NOT_ON_DOCK), "{s:?}");
+            assert_eq!(agent_card_refusal(s, &always), Some(NOT_ON_DOCK), "{s:?}");
         }
         // Not a card's button: not this rule's.
         assert_eq!(

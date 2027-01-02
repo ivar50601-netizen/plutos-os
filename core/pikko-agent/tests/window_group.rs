@@ -132,3 +132,34 @@ fn input_capped_at_60_windows() {
     assert_eq!(long[0].app.chars().count(), 120);
     assert_eq!(long[0].title.chars().count(), 120);
 }
+
+#[test]
+fn a_model_group_called_other_in_any_case_is_not_kept() {
+    let input: Vec<u64> = vec![1, 2, 3];
+    for name in ["other", "OTHER", " Other "] {
+        let raw =
+            format!(r#"{{"groups":[{{"name":"{name}","ids":[1]}},{{"name":"Work","ids":[2]}}]}}"#);
+        let g = validate(&input, &raw);
+        assert_eq!(
+            g.iter()
+                .filter(|g| g.name.eq_ignore_ascii_case("other"))
+                .count(),
+            1,
+            "{name}"
+        );
+        let other = g.last().unwrap();
+        assert_eq!(other.name, "Other");
+        assert_eq!(other.ids, vec![1, 3], "{name}");
+    }
+}
+
+#[test]
+fn groups_with_the_same_name_in_any_case_are_merged() {
+    let input: Vec<u64> = vec![1, 2, 3, 4];
+    let raw = r#"{"groups":[{"name":"Work","ids":[1,2]},{"name":"work","ids":[2,3]},{"name":"Fun","ids":[4]}]}"#;
+    let g = validate(&input, raw);
+    assert_eq!(g.len(), 2);
+    assert_eq!(g[0].name, "Work", "the first spelling is kept");
+    assert_eq!(g[0].ids, vec![1, 2, 3]);
+    assert_eq!(g[1].name, "Fun");
+}

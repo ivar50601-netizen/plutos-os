@@ -1,5 +1,6 @@
 //! GNOME's accessibility settings, followed live (Task 31): high contrast,
-//! animations (and the newer reduced-motion key, where the schema has it)
+//! animations (and GNOME 50's reduced-motion, a choice of words, where the
+//! schema has it)
 //! and the text scale. The rules are [`pikko_shell_core::a11y`]'s.
 //!
 //! A schema that isn't installed is never opened (GIO would abort); its
@@ -12,7 +13,7 @@ use gtk4::gio;
 use gtk4::prelude::*;
 use pikko_shell_core::a11y::{
     A11Y_SCHEMA, A11yPrefs, ANIMATIONS_KEY, HIGH_CONTRAST_KEY, INTERFACE_SCHEMA,
-    REDUCED_MOTION_KEY, TEXT_SCALE_KEY,
+    REDUCED_MOTION_KEY, TEXT_SCALE_KEY, reduces_motion,
 };
 
 /// The settings being followed, kept for the shell's life.
@@ -37,7 +38,7 @@ fn read(
             p.high_contrast = s.0.boolean(HIGH_CONTRAST_KEY);
         }
         if has(s, REDUCED_MOTION_KEY) {
-            p.reduced_motion = s.0.boolean(REDUCED_MOTION_KEY);
+            p.reduced_motion = reduces_motion(&s.0.string(REDUCED_MOTION_KEY));
         }
     }
     if let Some(s) = iface {
@@ -66,4 +67,42 @@ pub fn watch(changed: impl Fn(A11yPrefs) + 'static) -> (A11yPrefs, Watch) {
         read(a11y.as_deref(), iface.as_deref()),
         Watch { _settings: kept },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An installed schema, its values kept in `backend`.
+    fn opened(
+        backend: &gio::SettingsBackend,
+        schema: &str,
+    ) -> (gio::Settings, gio::SettingsSchema) {
+        let found = gio::SettingsSchemaSource::default()
+            .and_then(|s| s.lookup(schema, true))
+            .unwrap_or_else(|| panic!("{schema} isn't installed here"));
+        (gio::Settings::new_full(&found, Some(backend), None), found)
+    }
+
+    /// GNOME 50's `reduced-motion` is a choice of words: 'reduce' is less
+    /// motion, whatever the animations key says.
+    #[test]
+    fn reduce_is_less_motion() {
+        let backend = gio::memory_settings_backend_new();
+        let a11y = opened(&backend, A11Y_SCHEMA);
+        let iface = opened(&backend, INTERFACE_SCHEMA);
+        assert!(
+            a11y.1.has_key(REDUCED_MOTION_KEY),
+            "this GNOME has no reduced-motion key (it came in GNOME 50)"
+        );
+        assert!(!read(Some(&a11y), Some(&iface)).reduced_motion);
+        a11y.0.set_string(REDUCED_MOTION_KEY, "reduce").unwrap();
+        let p = read(Some(&a11y), Some(&iface));
+        assert!(p.reduced_motion);
+        assert!(p.enable_animations);
+        a11y.0
+            .set_string(REDUCED_MOTION_KEY, "no-preference")
+            .unwrap();
+        assert!(!read(Some(&a11y), Some(&iface)).reduced_motion);
+    }
 }

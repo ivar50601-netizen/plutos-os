@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Video player
+Comment=Play a video
+Exec=pikko-app video %U
+Icon=org.pikkoos.Video
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=movie;film;watch;subtitles;clip;
+MimeType=video/webm;video/x-matroska;video/ogg;video/x-theora+ogg;video/mp4;video/x-m4v;video/quicktime;video/vnd.avi;video/x-msvideo;video/x-flv;video/3gpp;video/3gpp2;video/mpeg;video/mp2t;video/x-ms-wmv;application/vnd.ms-asf;
+StartupNotify=true
+StartupWMClass=org.pikkoos.Video
+DBusActivatable=false
+X-Pikko-Builtin=true

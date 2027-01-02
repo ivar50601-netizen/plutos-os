@@ -1,0 +1,426 @@
+/* Messages, a white window (startApp's look "light"), as drawn in plutos-KB's
+   design/messages: rows with thin lines, one blue button per screen and the
+   other choices as quiet words, a blue switch, the field a soft grey pill,
+   mint only as a small dot beside "Encrypted". All type is in rem so the text
+   scale applies. */
+
+.signin,
+.chats {
+  flex: 1;
+  min-height: 0;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+}
+
+.quiet {
+  color: var(--quiet);
+}
+
+.small {
+  font-size: var(--fs-footnote);
+  line-height: var(--lh-footnote);
+}
+
+.error {
+  color: var(--ink);
+  margin: 0;
+}
+
+.error::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--needs-you);
+}
+
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--working);
+}
+
+.pad {
+  padding: 12px 16px;
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+button.go {
+  color: var(--page);
+  background: var(--brand);
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  font-weight: 600;
+}
+
+button.go[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+button.word {
+  color: var(--brand);
+  background: none;
+  border: 0;
+  padding: 0;
+  font-weight: 600;
+}
+
+button:focus-visible,
+.field:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.field {
+  font: inherit;
+  color: var(--ink);
+  background: var(--soft-fill);
+  border: 0;
+  border-radius: 999px;
+  padding: 9px 16px;
+}
+
+/* Sign in */
+
+.signin {
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 56px 24px 24px;
+}
+
+.signin form {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.signin h1 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+}
+
+.signin p {
+  margin: 0;
+}
+
+.signin label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+
+.note {
+  width: min(380px, 100%);
+  margin: 28px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+}
+
+.note strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Chats */
+
+.chats {
+  display: flex;
+  position: relative;
+}
+
+.list {
+  width: 300px;
+  flex: none;
+  border-right: 1px solid var(--hairline);
+  overflow: auto;
+}
+
+.list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.who {
+  margin: 0;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--fs-footnote);
+}
+
+.row {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px;
+  text-align: start;
+  color: var(--ink);
+  background: var(--page);
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.row.chosen {
+  background: var(--chosen-fill);
+}
+
+.avatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--soft-fill);
+  color: var(--quiet);
+  font-weight: 600;
+  font-size: var(--fs-footnote);
+}
+
+.row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-when {
+  flex: none;
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+}
+
+.row-last {
+  color: var(--quiet);
+  font-size: var(--fs-footnote);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* On a chosen row --quiet doesn't quite read (tokens.css). */
+.row.chosen .row-last {
+  color: var(--ink);
+}
+
+.pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-head {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.chat-head h2 {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+.chat-head p {
+  margin: 0;
+}
+
+.let {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 20px;
+  text-align: start;
+  color: var(--ink);
+  background: var(--page);
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--fs-footnote);
+}
+
+.let-words .quiet {
+  display: block;
+}
+
+.switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--field-line);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--page);
+}
+
+.let[aria-checked="true"] .switch {
+  background: var(--brand);
+}
+
+.let[aria-checked="true"] .switch::after {
+  left: 18px;
+}
+
+.log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.log > p {
+  margin: 0;
+}
+
+.msg {
+  max-width: 70%;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--soft-fill);
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.msg.mine {
+  align-self: flex-end;
+  background: var(--chosen-fill);
+}
+
+.msg.cant {
+  color: var(--quiet);
+  font-style: italic;
+}
+
+.sender {
+  color: var(--quiet);
+  font-size: var(--fs-caption);
+  font-style: normal;
+}
+
+.chat > .error {
+  padding: 0 20px 8px;
+}
+
+.compose {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hairline);
+}
+
+.compose .field {
+  flex: 1;
+  min-width: 0;
+}
+
+.invite {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.invite p {
+  margin: 0;
+}
+
+/* Sign out */
+
+.shade {
+  position: absolute;
+  inset: 0;
+  background: rgb(18 21 28 / 18%);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 110px;
+}
+
+.ask {
+  width: min(420px, calc(100% - 32px));
+  background: var(--page);
+  border-radius: 14px;
+  box-shadow: 0 12px 40px rgb(18 21 28 / 22%);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ask h2 {
+  margin: 0;
+  font-size: var(--fs-headline);
+  line-height: var(--lh-headline);
+  font-weight: 600;
+}
+
+.ask p {
+  margin: 0;
+}
+
+.acts {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 18px;
+}

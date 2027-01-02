@@ -23,6 +23,7 @@ import type { AiPapSite } from "../../../gen/apps/AiPapSite";
 import type { AiPapSwitches } from "../../../gen/apps/AiPapSwitches";
 import type { AiPrefChoice } from "../../../gen/apps/AiPrefChoice";
 import type { AiPrivacyReply } from "../../../gen/apps/AiPrivacyReply";
+import type { AiRepeatsReply } from "../../../gen/apps/AiRepeatsReply";
 import type { AiTierChoice } from "../../../gen/apps/AiTierChoice";
 import { appCall, onHostEvent } from "@plutos/app/appbridge";
 import { usePref } from "../../../lib/prefs";
@@ -236,6 +237,84 @@ function PapApps({
         </>
       ) : null}
     </section>
+  );
+}
+
+/** "4 days" or "1 day". */
+export function daysWords(n: number): string {
+  return n === 1 ? "1 day" : `${n} days`;
+}
+
+/** "Suggest small apps for jobs I repeat": the switch (off until turned on),
+ * what was noticed, the jobs that fill an app, and Clear. All of it is kept
+ * on this computer by the assistant. */
+function Repeats({ onError }: { onError: (e: string | null) => void }) {
+  const [rep, setRep] = useState<AiRepeatsReply | null>(null);
+  const [open, setOpen] = useState(false);
+  const live = useRef(true);
+  const send = useCallback(
+    (c: Parameters<typeof appCall>[0]) => {
+      onError(null);
+      appCall(c).then(
+        (r) => live.current && setRep(r as AiRepeatsReply),
+        (e) => live.current && onError(words(e)),
+      );
+    },
+    [onError],
+  );
+  useEffect(() => {
+    live.current = true;
+    // An older assistant doesn't know the row: it stays hidden.
+    appCall({ call: "ai_repeats" }).then(
+      (r) => live.current && setRep(r as AiRepeatsReply),
+      () => {},
+    );
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  if (!rep) return null;
+  return (
+    <>
+      <div class="ai-row">
+        <label class="ai-name" for="ai-repeats">
+          Suggest small apps for jobs I repeat
+          <span class="ai-note-inline">Noticed on this computer only</span>
+        </label>
+        <input
+          id="ai-repeats"
+          type="checkbox"
+          role="switch"
+          data-pap-key="settings.ai.repeats"
+          checked={rep.on}
+          onChange={(e) => send({ call: "ai_repeats_set", args: { on: (e.target as HTMLInputElement).checked } })}
+        />
+      </div>
+      {rep.note ? <p class="ai-note">{rep.note}</p> : null}
+      <div class="ai-row">
+        <button type="button" class="ai-small" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Hide what was noticed" : "See what was noticed"}
+        </button>
+        <button type="button" class="ai-small" onClick={() => send({ call: "ai_repeats_clear" })}>
+          Clear
+        </button>
+      </div>
+      {open ? (
+        <ul class="ai-log" aria-label="What was noticed">
+          {rep.noticed.length === 0 && rep.feeds.length === 0 ? <li class="ai-note">Nothing yet.</li> : null}
+          {rep.noticed.map((n) => (
+            <li key={`n-${n.name}`} dir="auto">
+              {`Ran \u201c${n.name}\u201d, ${daysWords(n.days)} in the last 4 weeks`}
+            </li>
+          ))}
+          {rep.feeds.map((f) => (
+            <li key={`f-${f.name}-${f.app}`} dir="auto">
+              {`\u201c${f.name}\u201d puts its results into your app ${f.app}`}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
   );
 }
 
@@ -551,6 +630,7 @@ export function Ai() {
           />
         </div>
         {!status.local_model ? <p class="ai-note">{WINDOW_SORT_NOTE}</p> : null}
+        <Repeats onError={setError} />
       </section>
 
       <section aria-labelledby="ai-tiers-h">

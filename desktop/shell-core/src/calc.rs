@@ -31,8 +31,15 @@ pub fn evaluate(input: &str, now: DateTime<Local>) -> Option<String> {
 
 // ----------------------------------------------------------- numbers
 
+/// The most decimals an answer is shown with, and the significant digits of
+/// a very small one.
+const MOST_DECIMALS: usize = 10;
+
 /// `x` with at most `decimals` decimals, trailing zeros dropped; `None`
-/// when it isn't a finite number.
+/// when it isn't a finite number. A number that isn't 0 is never shown as
+/// 0: one under a millionth is in scientific form (`1e-11`), as a very
+/// large one is, and one that `decimals` would round to 0 gets up to
+/// [`MOST_DECIMALS`].
 fn show(x: f64, decimals: usize) -> Option<String> {
     if !x.is_finite() {
         return None;
@@ -40,17 +47,89 @@ fn show(x: f64, decimals: usize) -> Option<String> {
     if x.abs() >= 1e15 {
         return Some(format!("{x:e}"));
     }
-    let mut s = format!("{x:.decimals$}");
-    if s.contains('.') {
-        s.truncate(s.trim_end_matches('0').trim_end_matches('.').len());
+    if x != 0.0 && x.abs() < 1e-6 {
+        // Rounded to ten significant digits, so 0.00001*0.000001 is 1e-11,
+        // not 1.0000000000000001e-11.
+        let s = format!("{x:.prec$e}", prec = MOST_DECIMALS - 1);
+        let (digits, exp) = s.split_once('e')?;
+        let digits = digits.trim_end_matches('0').trim_end_matches('.');
+        return Some(format!("{digits}e{exp}"));
     }
-    if s == "-0" {
-        s = "0".to_owned();
+    let fixed = |decimals: usize| {
+        let mut s = format!("{x:.decimals$}");
+        if s.contains('.') {
+            s.truncate(s.trim_end_matches('0').trim_end_matches('.').len());
+        }
+        if s == "-0" {
+            s = "0".to_owned();
+        }
+        s
+    };
+    let s = fixed(decimals);
+    if s == "0" && x != 0.0 {
+        return Some(fixed(MOST_DECIMALS.max(decimals)));
     }
     Some(s)
 }
 
 // -------------------------------------------------------- arithmetic
+
+/// The significant digits a sum keeps, counted from its larger operand:
+/// what an `f64` holds, less one for the rounding of binary fractions.
+const SUM_DIGITS: i32 = 15;
+
+/// The largest whole number below which every whole `f64` is exact (2^53).
+const EXACT_WHOLE: f64 = 9_007_199_254_740_992.0;
+
+/// `a + b` without the rounding noise of binary fractions: without this
+/// `0.1 + 0.2 - 0.3` is about 5.6e-17, not 0, and `1.000001 - 1` is
+/// 9.99999999917733e-7, not 0.000001. Whole numbers an `f64` holds exactly
+/// are added exactly. Otherwise the sum is rounded to [`SUM_DIGITS`] digits
+/// of the larger operand, or to the decimals the operands have, when they
+/// have more (`1234567890.123456 - 1234567890` is 0.123456), up to one
+/// digit more than that.
+fn sum(a: f64, b: f64) -> f64 {
+    let v = a + b;
+    let big = a.abs().max(b.abs());
+    if v == 0.0 || !v.is_finite() || big == 0.0 {
+        return v;
+    }
+    let whole = |x: f64| x.fract() == 0.0 && x.abs() < EXACT_WHOLE;
+    if whole(a) && whole(b) && whole(v) {
+        return v;
+    }
+    let digits = big.log10().floor() as i32;
+    let fewest = SUM_DIGITS - 1 - digits;
+    let most = fewest + 1;
+    let typed = decimals(a, most).max(decimals(b, most));
+    round_to(v, fewest.max(typed.min(most)))
+}
+
+/// The decimals `x` has, as it was typed: the fewest that give it back to
+/// within its own rounding (0.30000000000000004 has 1), at most `most`.
+fn decimals(x: f64, most: i32) -> i32 {
+    if x == 0.0 || most <= 0 || most > 300 {
+        return 0;
+    }
+    (0..most)
+        .find(|&d| (round_to(x, d) - x).abs() <= 1e-15 * x.abs())
+        .unwrap_or(most)
+}
+
+/// `v` rounded to `places` decimals (a negative number of them rounds to
+/// tens, hundreds…); `v` itself when that can't be done in an `f64`.
+fn round_to(v: f64, places: i32) -> f64 {
+    if !(-300..=300).contains(&places) {
+        return v;
+    }
+    let scale = 10f64.powi(places.abs());
+    let r = if places >= 0 {
+        (v * scale).round() / scale
+    } else {
+        (v / scale).round() * scale
+    };
+    if r.is_finite() { r } else { v }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Tok {
@@ -130,10 +209,12 @@ impl Parser {
         loop {
             if self.eat(Tok::Plus) {
                 self.ops += 1;
-                v += self.term()?;
+                let t = self.term()?;
+                v = sum(v, t);
             } else if self.eat(Tok::Minus) {
                 self.ops += 1;
-                v -= self.term()?;
+                let t = self.term()?;
+                v = sum(v, -t);
             } else {
                 return Some(v);
             }
@@ -222,7 +303,7 @@ fn arithmetic(s: &str) -> Option<String> {
     if p.at != p.toks.len() || p.ops == 0 {
         return None;
     }
-    show(v, 10)
+    show(v, MOST_DECIMALS)
 }
 
 // -------------------------------------------------------------- units

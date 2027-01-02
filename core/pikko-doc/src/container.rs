@@ -3,7 +3,7 @@ use crate::doc::{AssetId, Document};
 use crate::sheet::Workbook;
 use crate::{DocError, MAX_ASSET_BYTES, MAX_BODY_BYTES, MAX_UNPACKED_BYTES};
 use std::collections::BTreeMap;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 const MAX_ENTRIES: usize = 2048;
 
@@ -164,6 +164,34 @@ pub fn load(bytes: &[u8]) -> Result<Container, DocError> {
     let body_json = body_json.ok_or_else(|| malformed("it has no text part"))?;
     let (kind, body) = parse_body(&body_json)?;
     Ok(Container { kind, body, assets })
+}
+
+/// Read a container's body and nothing else: no picture is unpacked. For a
+/// glance at a file nobody asked to open, so `cap` may be under
+/// [`MAX_BODY_BYTES`] and the list of parts is counted before it is read.
+/// Neither the pictures nor the content are checked: what comes back is for
+/// looking at, never for an editor.
+pub fn load_body<R: Read + Seek>(mut r: R, cap: usize) -> Result<(Kind, Body), DocError> {
+    // The end of a zip that `save` wrote: 22 bytes, with the number of parts.
+    let mut end = [0u8; 22];
+    r.seek(SeekFrom::End(-22))
+        .and_then(|_| r.read_exact(&mut end))
+        .map_err(|_| malformed("it is not a Plutos file"))?;
+    if end[..4] != *b"PK\x05\x06" {
+        return Err(malformed("it is not a Plutos file"));
+    }
+    if usize::from(u16::from_le_bytes([end[10], end[11]])) > MAX_ENTRIES {
+        return Err(DocError::TooBig("it holds too many parts"));
+    }
+    let mut zip = zip::ZipArchive::new(r).map_err(|_| malformed("it is not a Plutos file"))?;
+    let what = "the text part is too big";
+    let f = zip
+        .by_name("body.json")
+        .map_err(|_| malformed("it has no text part that can be read"))?;
+    if f.size() > cap as u64 {
+        return Err(DocError::TooBig(what));
+    }
+    parse_body(&read_capped(f, cap, what)?)
 }
 
 /// Validate, then pack a container.

@@ -71,7 +71,7 @@ export function AskPanel(p: Props) {
       <section class="ask-section" aria-labelledby="ask-rewrite">
         <h3 id="ask-rewrite">Change the selected text</h3>
         <p class="hint" data-part="selection">
-          {p.selected > 0 ? `${p.selected} characters selected.` : "Select some text in the document first."}
+          {p.selected > 0 ? `${p.selected} ${p.selected === 1 ? "character" : "characters"} selected.` : "Select some text in the document first."}
         </p>
         <label class="field-label" for="ask-instruction">
           What should I change?

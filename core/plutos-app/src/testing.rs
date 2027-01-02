@@ -12,27 +12,44 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::call::{App, DynApp, erase};
-use crate::ctx::{AppCtx, Host};
+use crate::ctx::{AppCtx, Host, Secret, SecretAsk, SecretFuture};
 use crate::route::{MAX_CALL_BYTES, Target, route};
+
+/// How long one call may wait before the test fails, unless
+/// [`Harness::with_time_limit`] says otherwise.
+const CALL_LIMIT: Duration = Duration::from_secs(30);
 
 pub struct Harness {
     app: Box<dyn DynApp>,
     owns: &'static [&'static str],
     ctx: AppCtx,
     events: Rc<Events>,
+    limit: Duration,
 }
 
 #[derive(Default)]
-struct Events(RefCell<Vec<(String, Value)>>);
+struct Events {
+    sent: RefCell<Vec<(String, Value)>>,
+    /// What the desktop's prompt answers; `None`: cancelled.
+    secret: RefCell<Option<String>>,
+    asked: RefCell<Vec<SecretAsk>>,
+}
 
 impl Host for Events {
     fn emit(&self, event: &str, data: Value) {
-        self.0.borrow_mut().push((event.to_string(), data));
+        self.sent.borrow_mut().push((event.to_string(), data));
+    }
+
+    fn ask_secret(&self, ask: SecretAsk) -> SecretFuture {
+        self.asked.borrow_mut().push(ask);
+        let answer = self.secret.borrow().as_deref().map(Secret::new);
+        Box::pin(async move { answer })
     }
 }
 
@@ -45,7 +62,14 @@ impl Harness {
             owns,
             ctx: AppCtx::new(1, events.clone()),
             events,
+            limit: CALL_LIMIT,
         }
+    }
+
+    /// The same harness, giving each call at most `limit` (30 seconds unless
+    /// set).
+    pub fn with_time_limit(self, limit: Duration) -> Harness {
+        Harness { limit, ..self }
     }
 
     /// Sends one raw message as the page would and returns the reply as the
@@ -55,6 +79,12 @@ impl Harness {
     /// `app_ready` is answered `{"state": null}` after the app's
     /// `starting`; any other shared call is answered null, unchecked (the
     /// host's own decoder is not here).
+    ///
+    /// # Panics
+    ///
+    /// When the app's answer isn't ready within the limit: it waits for
+    /// something that isn't running here, such as a GLib main loop. (Code
+    /// that blocks the thread, instead of awaiting, can't be stopped.)
     pub fn call(&self, raw: &str) -> Value {
         let routed = match route(raw, self.owns) {
             Ok(r) => r,
@@ -72,16 +102,49 @@ impl Harness {
                 }
             }
             Target::Own { ns, body } => match self.app.call(ns, &body, &self.ctx) {
-                Ok(running) => block_on(running),
+                Ok(running) => block_on(running, self.limit).unwrap_or_else(|| {
+                    panic!(
+                        "{} had no answer after {:?}: it waits for something that isn't running in this test",
+                        body["call"], self.limit
+                    )
+                }),
                 Err(e) => Err(e.words()),
             },
         };
         reply(routed.id, answer)
     }
 
+    /// What the host does when a window closes (`closing_last`: the last
+    /// one) or the app is hidden (`false`).
+    pub fn flush(&self, closing_last: bool) {
+        self.app.flush(closing_last);
+    }
+
+    /// The app is launched again with `launch` (what its `parse_launch`
+    /// made of the flags) while its page listens.
+    pub fn launched_again(&self, launch: Value) {
+        self.app.launched_again(launch, &self.ctx);
+    }
+
+    /// The tabs its window's own top shows.
+    pub fn top_tabs(&self) -> &'static [&'static str] {
+        self.app.top_tabs()
+    }
+
     /// Every event the app has sent so far, oldest first.
     pub fn events(&self) -> Vec<(String, Value)> {
-        self.events.0.borrow().clone()
+        self.events.sent.borrow().clone()
+    }
+
+    /// What the desktop's password prompt answers from now on, as if the
+    /// person typed it; `None` (the default) is Cancel.
+    pub fn answer_secrets(&self, secret: Option<&str>) {
+        *self.events.secret.borrow_mut() = secret.map(str::to_owned);
+    }
+
+    /// Every time the app asked for a secret, oldest first.
+    pub fn secret_asks(&self) -> Vec<SecretAsk> {
+        self.events.asked.borrow().clone()
     }
 }
 
@@ -112,14 +175,19 @@ impl Wake for NoWake {
     fn wake(self: Arc<Self>) {}
 }
 
-/// Runs `f` to the end on this thread, polling until it is ready.
-fn block_on<F: Future>(f: F) -> F::Output {
+/// Runs `f` to the end on this thread, polling until it is ready; `None`
+/// when it isn't within `limit`.
+fn block_on<F: Future>(f: F, limit: Duration) -> Option<F::Output> {
     let waker = Waker::from(Arc::new(NoWake));
     let mut cx = Context::from_waker(&waker);
     let mut f = pin!(f);
+    let started = Instant::now();
     loop {
         if let Poll::Ready(out) = f.as_mut().poll(&mut cx) {
-            return out;
+            return Some(out);
+        }
+        if started.elapsed() >= limit {
+            return None;
         }
         std::thread::yield_now();
     }

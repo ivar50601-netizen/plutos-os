@@ -1,5 +1,5 @@
 [Unit]
-Description=Tonight's restart for a prepared Pikko update
+Description=Tonight's restart for a prepared Plutos update
 ConditionPathExists=/etc/apt/apt.conf.d/52pikko-auto-updates
 
 [Timer]

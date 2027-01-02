@@ -31,7 +31,7 @@ import { AppIcon, appIconKey } from "@plutos/app/components/AppIcon";
  * ".desktop"). An app that isn't installed is left out. */
 export const SIDE_GROUPS: readonly { id: string; title: string; apps: readonly string[] }[] = [
   { id: "work", title: "Work", apps: ["org.pikkoos.Files", "org.pikkoos.Office", "org.pikkoos.Notes", "org.pikkoos.Viewer"] },
-  { id: "pictures", title: "Pictures and music", apps: ["org.pikkoos.Photos", "org.pikkoos.Camera", "org.pikkoos.Music"] },
+  { id: "pictures", title: "Pictures and music", apps: ["org.pikkoos.Photos", "org.pikkoos.Camera", "org.pikkoos.Music", "org.pikkoos.Video"] },
   {
     id: "internet",
     title: "Internet",
@@ -70,6 +70,7 @@ export const WHAT_IT_DOES: Readonly<Record<string, string>> = {
   "org.pikkoos.Terminal": "Type commands to your computer",
   "org.pikkoos.AppStore": "Find and install apps",
   "org.pikkoos.Settings": "Change how your computer looks and works",
+  "org.pikkoos.Video": "Play a video",
   "org.pikkoos.WebApp.GitHub": "GitHub's website, as an app",
   "org.pikkoos.WebApp.Gmail": "Google's website for email, as an app",
   "org.pikkoos.WebApp.GoogleCalendar": "Google's website for your calendar, as an app",
@@ -144,7 +145,8 @@ interface Props {
   found: AppGridItem[];
   findRef: RefObject<HTMLInputElement | null>;
   launch: (desktopId: string) => void;
-  setPinned: (app: AppGridItem, on: boolean) => void;
+  /** Pins to the dock; `null` while no dock shows (no switch then). */
+  setPinned: ((app: AppGridItem, on: boolean) => void) | null;
   /** The whole grid, on this page. */
   allApps: () => void;
   getMore: () => void;
@@ -312,18 +314,20 @@ export function SidePanel(p: Props) {
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              class="card-dock"
-              role="switch"
-              aria-checked={card.pinned ? "true" : "false"}
-              onClick={() => p.setPinned(card, !card.pinned)}
-            >
-              <span class="card-dock-word">In the dock</span>
-              <span class="card-track" aria-hidden="true">
-                <span class="card-knob" />
-              </span>
-            </button>
+            {p.setPinned && (
+              <button
+                type="button"
+                class="card-dock"
+                role="switch"
+                aria-checked={card.pinned ? "true" : "false"}
+                onClick={() => p.setPinned?.(card, !card.pinned)}
+              >
+                <span class="card-dock-word">In the dock</span>
+                <span class="card-track" aria-hidden="true">
+                  <span class="card-knob" />
+                </span>
+              </button>
+            )}
             <button type="button" class="card-open" aria-label={`Open ${card.name}`} onClick={() => p.launch(card.desktop_id)}>
               Open
             </button>

@@ -16,4 +16,9 @@ modified: number, is_dir: boolean, hidden: boolean,
 /**
  * A link whose target is outside home and drives.
  */
-link_outside: boolean, };
+link_outside: boolean, 
+/**
+ * How many things a folder holds (hidden ones not counted); none for a
+ * file, and when it wasn't counted.
+ */
+items: number | null, };

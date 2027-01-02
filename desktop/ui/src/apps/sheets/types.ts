@@ -58,14 +58,20 @@ export interface Edit {
 
 export interface ChartSeries {
   name: string;
+  /** The cells its numbers are in, as they were typed ("B2:B10"). */
+  range?: string;
   values: (number | null)[];
   labels: string[];
 }
 
 export interface ChartData {
+  /** Its number while the workbook is open. */
+  id: number;
   kind: "bar" | "line" | "pie";
   title: string;
+  /** The row and column of its top left cell, and how many of each it covers. */
   anchor: [number, number];
+  size: [number, number];
   series: ChartSeries[];
 }
 

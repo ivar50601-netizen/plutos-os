@@ -7,6 +7,7 @@ import type { DisplayHeadView } from "../src/gen/apps/DisplayHeadView";
 import type { DisplaysReply } from "../src/gen/apps/DisplaysReply";
 import type { UpdateChannelReply } from "../src/gen/apps/UpdateChannelReply";
 import type { UpdatesReply } from "../src/gen/apps/UpdatesReply";
+import type { AiConnectorsReply } from "../src/gen/apps/AiConnectorsReply";
 import type { WifiListReply } from "../src/gen/apps/WifiListReply";
 import { appCalls, emitApp, mountApp, setReply } from "./harness";
 
@@ -159,7 +160,7 @@ test("one screen alone has no Use as choice", async ({ page }) => {
 // a grouped sidebar, one page at a time (src/apps/settings/index.tsx).
 
 const GROUPS: [string, string[]][] = [
-  ["Assistant", ["AI & privacy", "Accounts & family"]],
+  ["Assistant", ["AI & privacy", "Connectors", "Accounts & family"]],
   ["Connections", ["Wi-Fi & network", "Bluetooth", "Printers & scanners"]],
   ["This computer", ["Displays", "Sound", "Power & battery", "Keyboard, mouse & touchpad", "Storage & Bin"]],
   ["You", ["Appearance", "Notifications & Focus", "Accessibility", "Language & region", "Date & time"]],
@@ -183,7 +184,7 @@ test("the sidebar has five named groups with their rows, in order", async ({ pag
     await expect(g).toHaveAccessibleName(name);
     await expect(g.getByRole("option")).toHaveText(rows);
   }
-  expect(ROWS).toHaveLength(20);
+  expect(ROWS).toHaveLength(21);
   // The sidebar is about 260 px wide.
   const box = (await page.getByRole("navigation", { name: "Settings" }).boundingBox())!;
   expect(box.width).toBeGreaterThan(250);
@@ -237,6 +238,9 @@ test("every row opens a page of its own", async ({ page }) => {
 test("Up and Down move through the rows across groups, and the page follows", async ({ page }) => {
   await mountApp(page, "settings", { replies: BARE });
   await row(page, "AI & privacy").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(row(page, "Connectors")).toBeFocused();
+  await expect(title(page)).toHaveText("Connectors");
   await page.keyboard.press("ArrowDown");
   await expect(row(page, "Accounts & family")).toBeFocused();
   await expect(title(page)).toHaveText("Accounts & family");
@@ -315,7 +319,7 @@ test("search filters rows by label and by keyword, and drops empty groups", asyn
   await search(page).fill("dark mode wallpaper");
   await expect(sidebar(page).getByRole("option")).toHaveText(["Appearance"]);
   await search(page).fill("");
-  await expect(sidebar(page).getByRole("option")).toHaveCount(20);
+  await expect(sidebar(page).getByRole("option")).toHaveCount(21);
   // Enter opens the first match; Esc clears.
   await search(page).fill("battery");
   await page.keyboard.press("Enter");
@@ -361,10 +365,10 @@ test("in a narrow window the arrows only move focus, and Enter opens", async ({ 
   await mountApp(page, "settings", { size: NARROW, replies: BARE });
   await row(page, "AI & privacy").focus();
   await page.keyboard.press("ArrowDown");
-  await expect(row(page, "Accounts & family")).toBeFocused();
+  await expect(row(page, "Connectors")).toBeFocused();
   await expect(sidebar(page)).toBeVisible();
   await page.keyboard.press("Enter");
-  await expect(title(page)).toHaveText("Accounts & family");
+  await expect(title(page)).toHaveText("Connectors");
 });
 
 test("a narrow window launched on a page opens it, and Ctrl+F brings the list back", async ({ page }) => {
@@ -393,7 +397,7 @@ test("right-to-left: the sidebar sits at the right and the page reads from it", 
   // The heading starts at the content's right edge, with room to spare.
   const h = (await title(page).boundingBox())!;
   expect(main.x + main.width - (h.x + h.width)).toBeGreaterThanOrEqual(24);
-  // The row's tile comes first on the right and the border is on the sidebar's inner edge.
+  // The border is on the sidebar's inner edge.
   const edge = await page.getByRole("navigation", { name: "Settings" }).evaluate((el) => {
     const cs = getComputedStyle(el);
     return [cs.borderLeftWidth, cs.borderRightWidth];
@@ -406,13 +410,18 @@ test("right-to-left: the sidebar sits at the right and the page reads from it", 
   expect(flip).toBe("matrix(-1, 0, 0, 1, 0, 0)");
 });
 
-test("high contrast: the chosen row keeps an edge and the tiles have a border", async ({ page }) => {
+test("high contrast: the chosen row keeps an edge", async ({ page }) => {
   await mountApp(page, "settings", { replies: BARE });
   await page.evaluate(() => document.documentElement.setAttribute("data-hc", ""));
   const on = await row(page, "AI & privacy").evaluate((el) => getComputedStyle(el).outlineStyle);
   expect(on).toBe("solid");
-  const tile = await page.locator(".settings-tile").first().evaluate((el) => getComputedStyle(el).borderTopWidth);
-  expect(tile).toBe("1px");
+});
+
+test("the sidebar is words alone, with no pictures", async ({ page }) => {
+  await mountApp(page, "settings", { replies: BARE });
+  const list = page.getByRole("listbox", { name: "Settings pages" });
+  await expect(list.getByRole("option", { name: "AI & privacy", exact: true })).toBeVisible();
+  await expect(list.locator("svg, img")).toHaveCount(0);
 });
 
 test("text scale: the sidebar and column grow with the text", async ({ page }) => {
@@ -570,4 +579,95 @@ test("golden settings-updates-channel", async ({ page }) => {
   await openUpdates(page, { updates_channel_info: { ...TESTING, words: "" } });
   await expect(channelBox(page)).toContainText("0.4.0~test202612131200");
   await expect(page).toHaveScreenshot("settings-updates-channel.png");
+});
+
+// ------------------------------------------------------------ connectors
+
+const CONNECTORS: AiConnectorsReply = {
+  connectors: [
+    {
+      id: "local",
+      name: "Practice calendar",
+      address: "http://127.0.0.1:9/mcp",
+      has_token: false,
+      changes_allowed: false,
+      changed: false,
+      tools: [
+        { name: "list_events", title: "List events", kind: "read", usable: true, note: null },
+        { name: "add_event", title: null, kind: "change", usable: false, note: "Allow changes to use it." },
+      ],
+    },
+  ],
+  device_only: false,
+  message: null,
+};
+
+test("Connectors lists each service with what it may do and its tools", async ({ page }) => {
+  await mountApp(page, "settings", { page: "connectors", replies: { ...BASE, ai_connector_list: CONNECTORS } });
+  await expect(page.getByRole("heading", { name: "Practice calendar" })).toBeVisible();
+  const tools = page.getByRole("list", { name: "Tools of Practice calendar" });
+  await expect(tools.getByRole("listitem")).toHaveText([/List events\s*Reads/, /add_event\s*Changes things · Allow changes to use it\./]);
+  await expect(page.getByRole("switch", { name: /Let it change things/ })).not.toBeChecked();
+});
+
+test("allowing changes is one call with the connector's id", async ({ page }) => {
+  const after = { ...CONNECTORS, connectors: [{ ...CONNECTORS.connectors[0], changes_allowed: true }], message: "Practice calendar may now change things. Each change asks you first." };
+  await mountApp(page, "settings", {
+    page: "connectors",
+    replies: { ...BASE, ai_connector_list: CONNECTORS, ai_connector_allow_changes: after },
+  });
+  await page.getByRole("switch", { name: /Let it change things/ }).check();
+  await expect(page.getByRole("status")).toHaveText(after.message);
+  expect(await calls(page, "ai_connector_allow_changes")).toEqual([
+    { call: "ai_connector_allow_changes", args: { id: "local", on: true } },
+  ]);
+});
+
+test("Remove asks first, and Cancel sends nothing", async ({ page }) => {
+  const none = { connectors: [], device_only: false, message: "Removed Practice calendar." };
+  await mountApp(page, "settings", {
+    page: "connectors",
+    replies: { ...BASE, ai_connector_list: CONNECTORS, ai_connector_remove: none },
+  });
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  expect(await calls(page, "ai_connector_remove")).toEqual([]);
+  await page.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("No connectors yet.", { exact: false })).toBeVisible();
+  expect(await calls(page, "ai_connector_remove")).toEqual([{ call: "ai_connector_remove", args: { id: "local" } }]);
+});
+
+test("a changed connector is held until the person accepts it", async ({ page }) => {
+  const changed = { ...CONNECTORS, connectors: [{ ...CONNECTORS.connectors[0], changed: true }] };
+  await mountApp(page, "settings", {
+    page: "connectors",
+    replies: { ...BASE, ai_connector_list: changed, ai_connector_refresh: CONNECTORS },
+  });
+  await page.getByRole("button", { name: "Accept the change" }).click();
+  await expect(page.getByRole("button", { name: "Accept the change" })).toHaveCount(0);
+  expect(await calls(page, "ai_connector_refresh")).toEqual([{ call: "ai_connector_refresh", args: { id: "local" } }]);
+});
+
+test("For developers adds a server through the host's own window: the call carries nothing", async ({ page }) => {
+  const added = { ...CONNECTORS, message: "Added Practice calendar with 2 tools. It may only read, and each use asks you first." };
+  await mountApp(page, "settings", {
+    page: "developers",
+    replies: { ...BASE, dev_info: { show_me_how: false, ssh: null }, ai_connector_add: added },
+  });
+  await page.getByRole("button", { name: "Add a server by address" }).click();
+  await expect(page.getByRole("status")).toContainText(added.message);
+  expect(await calls(page, "ai_connector_add")).toEqual([{ call: "ai_connector_add" }]);
+  await page.getByRole("link", { name: "See it in Connectors" }).click();
+  await expect(title(page)).toHaveText("Connectors");
+});
+
+test("a cancelled add window says nothing", async ({ page }) => {
+  await mountApp(page, "settings", {
+    page: "developers",
+    replies: { ...BASE, dev_info: { show_me_how: false, ssh: null }, ai_connector_add: null },
+  });
+  await page.getByRole("button", { name: "Add a server by address" }).click();
+  await expect.poll(async () => (await calls(page, "ai_connector_add")).length).toBe(1);
+  await expect(page.getByRole("status")).toHaveCount(0);
 });

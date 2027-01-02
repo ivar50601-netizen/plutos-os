@@ -59,6 +59,10 @@ pub trait TrashStore {
 
     /// Whether `id` is an item this Bin holds.
     fn owns(&self, id: &str) -> bool;
+
+    /// Whether the drive `path` is on has a Bin. Only a drive that says it
+    /// can't have one answers false; one that can't be asked has one.
+    async fn has_bin(&self, path: &Path) -> bool;
 }
 
 const TRASH_ROOT: &str = "trash:///";
@@ -218,6 +222,18 @@ impl TrashStore for GioTrash {
         delete_tree(gio::File::for_uri(id))
             .await
             .map_err(|e| e.message().to_owned())
+    }
+
+    async fn has_bin(&self, path: &Path) -> bool {
+        gio::File::for_path(path)
+            .query_info_future(
+                "access::can-trash",
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                glib::Priority::DEFAULT,
+            )
+            .await
+            .map(|i| i.boolean("access::can-trash"))
+            .unwrap_or(true)
     }
 
     fn owns(&self, id: &str) -> bool {

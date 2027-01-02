@@ -7,6 +7,13 @@
 use crate::contacts::{Address, Contact, Extra, Labeled, Name};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 
+/// The biggest `.vcf` file Contacts reads or writes over: reading one takes a few times
+/// its size in memory.
+pub const MAX_FILE_BYTES: u64 = 25_000_000;
+
+/// At most this many cards are read from one file; the rest are counted as skipped.
+pub const MAX_CARDS: usize = 20_000;
+
 /// What [`read`] found.
 #[derive(Debug, Default)]
 pub struct Read {
@@ -29,6 +36,11 @@ pub fn read(bytes: &[u8], now: i64) -> Read {
         if is("BEGIN", "VCARD") {
             // A card that never ended: count it, and read on from this one.
             if card.replace(Vec::new()).is_some() {
+                out.skipped += 1;
+            }
+            // Past the most one file may bring, a card is only counted.
+            if out.people.len() >= MAX_CARDS {
+                card = None;
                 out.skipped += 1;
             }
         } else if is("END", "VCARD") {
@@ -74,15 +86,18 @@ fn decode_file(bytes: &[u8]) -> String {
 
 /// Joins folded lines. A line that starts with a space or a tab goes on the one before it
 /// (RFC 6350 3.2). A quoted-printable value that ends in `=` goes on with the next line,
-/// whatever it starts with (vCard 2.1).
+/// whatever it starts with (vCard 2.1). One pass: the part before a line's `:` is looked at
+/// once, however many times the line is folded.
 fn unfold(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut qp_open = false;
+    // The line being joined: how far its head was looked at, and what was found.
+    let mut head = Head::default();
     for raw in text.split(['\n', '\r']) {
         // CRLF gives an empty piece between the two; a blank line ends nothing.
         if raw.is_empty() {
             continue;
         }
+        let qp_open = head.qp == Some(true) && out.last().is_some_and(|l| l.ends_with('='));
         if qp_open && let Some(last) = out.last_mut() {
             last.pop(); // the soft line break's `=`
             last.push_str(raw.trim_start_matches([' ', '\t']));
@@ -90,15 +105,44 @@ fn unfold(text: &str) -> Vec<String> {
             out.last_mut().unwrap().push_str(&raw[1..]);
         } else {
             out.push(raw.to_string());
+            head = Head::default();
         }
-        let last = out.last().unwrap();
-        qp_open = last.ends_with('=') && is_qp(last);
+        head.look(out.last().unwrap());
     }
     out
 }
 
-fn is_qp(line: &str) -> bool {
-    let head = before_colon(line).unwrap_or(line);
+/// How much of a line's head (the part before its first unquoted `:`) was looked at.
+#[derive(Default)]
+struct Head {
+    seen: usize,
+    quoted: bool,
+    /// Whether the head names quoted-printable, once its `:` was found.
+    qp: Option<bool>,
+}
+
+impl Head {
+    /// Looks at what was added to `line` since last time, until the head ends.
+    fn look(&mut self, line: &str) {
+        if self.qp.is_some() {
+            return;
+        }
+        for (i, c) in line[self.seen..].char_indices() {
+            match c {
+                '"' => self.quoted = !self.quoted,
+                ':' if !self.quoted => {
+                    let head = &line[..self.seen + i];
+                    self.qp = Some(is_qp(head));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.seen = line.len();
+    }
+}
+
+fn is_qp(head: &str) -> bool {
     head.to_ascii_uppercase().contains("QUOTED-PRINTABLE")
 }
 
@@ -321,7 +365,7 @@ fn split_escaped(s: &str, sep: char) -> Vec<String> {
     out
 }
 
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(c) = chars.next() {

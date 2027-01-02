@@ -9,6 +9,10 @@ apt-get install -y -qq "$DEB" >/tmp/install.log 2>&1 || { cat /tmp/install.log; 
 [ -x /usr/bin/agentd ] || fail "agentd missing"
 [ -x /usr/bin/pikko ] || fail "pikko missing"
 pikko --help >/dev/null || fail "pikko --help"
+# Tab completion for the shells pikko completions knows.
+for f in usr/share/bash-completion/completions/pikko usr/share/zsh/vendor-completions/_pikko usr/share/fish/vendor_completions.d/pikko.fish; do
+    [ -s "/$f" ] || fail "the completion file /$f is missing or empty"
+done
 
 # The computer-control helper ships beside agentd, with no service, no socket
 # and no file under /home.
@@ -73,6 +77,11 @@ grep -q "only available in test builds" /tmp/pf.log || fail "no plain refusal of
 apt-get install -y -qq --reinstall "$DEB" >/dev/null 2>&1 || fail "reinstall"
 kill -0 "$PID" 2>/dev/null || fail "reinstall killed the running agentd"
 [ ! -e "$DROPIN" ] || fail "reinstall turned automatic updates back on"
+# An administrator who turned the assistant off for everyone keeps it off.
+systemctl --global disable pikko-agentd.service >/dev/null 2>&1 || fail "disable the service"
+apt-get install -y -qq --reinstall "$DEB" >/dev/null 2>&1 || fail "second reinstall"
+[ "$(systemctl --global is-enabled pikko-agentd.service 2>/dev/null || true)" != "enabled" ] || fail "an upgrade turned the assistant back on"
+systemctl --global enable pikko-agentd.service >/dev/null 2>&1 || fail "re-enable the service"
 
 # ...but once idle, it exits cleanly so systemd starts the new version.
 # (PID 1 here is this script, which never reaps, so a zombie counts as exited.)

@@ -52,6 +52,39 @@ fn words_search_addresses_open() {
 }
 
 #[test]
+fn addresses_in_indian_scripts_open_with_their_vowel_cancelling_signs() {
+    let opens = |t: &str| match classify(t) {
+        Input::Address(u) => u.starts_with("https://xn--") && u.ends_with('/'),
+        Input::Words(_) => false,
+    };
+    // U+0BCD (Tamil) and U+094D (Devanagari) are combining marks.
+    assert!(opens("உதாரணம்.இந்தியா"));
+    assert!(opens("हिन्दी.भारत"));
+    // Already worked, and must keep working.
+    assert!(opens("डाक.भारत"));
+    assert!(opens("мвд.рф"));
+    assert!(opens("例え.jp"));
+    assert!(opens("https://உதாரணம்.இந்தியா/"));
+}
+
+#[test]
+fn a_mark_alone_or_leading_a_label_is_still_a_search() {
+    assert_eq!(classify("hello world"), words("hello world"));
+    assert_eq!(classify("\u{94d}"), words("\u{94d}"));
+    assert_eq!(classify("\u{94d}.com"), words("\u{94d}.com"));
+    assert_eq!(classify("a.\u{94d}\u{94d}"), words("a.\u{94d}\u{94d}"));
+    assert_eq!(classify("\u{94d}डाक.भारत"), words("\u{94d}डाक.भारत"));
+}
+
+#[test]
+fn an_enclosing_mark_does_not_make_a_name() {
+    // U+20DD (combining enclosing circle) is a mark, but not a spacing or
+    // non-spacing one: only those belong in a name.
+    assert_eq!(classify("a\u{20dd}b.com"), words("a\u{20dd}b.com"));
+    assert_eq!(classify("डाक.भारत\u{20dd}"), words("डाक.भारत\u{20dd}"));
+}
+
+#[test]
 fn search_url_encodes_the_words() {
     let ddg = engine(DEFAULT_ENGINE).expect("the default engine is listed");
     assert_eq!(ENGINES[0].id, DEFAULT_ENGINE, "DuckDuckGo comes first");

@@ -17,7 +17,11 @@
 //!   saved.
 //! - Sites (Task 44a): agentd's `PapGrant` with a site is kept for the
 //!   session ("Always" saves it under `[sites]`), and Settings' `SetRights`
-//!   with a site for the id changes it. The compositor isn't told.
+//!   with a site for the id changes it. The compositor's rights table never
+//!   holds a site; Plutos Browser is told the sites with `see` (Task 45h,
+//!   `RightsTable::sites_for`) through the compositor's `set_sites`, at
+//!   start, when a file changes and on every grant and revoke: every one of
+//!   those ends in `push`.
 //!
 //! The logic is `pikko_shell_core::pap_rights`; this is the GTK side.
 

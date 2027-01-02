@@ -107,10 +107,28 @@ export function backspace(expr: string): string {
   return Array.from(expr).slice(0, -1).join("");
 }
 
-/** An answer as text to carry on from: its commas dropped. `null` when it is
- * not a plain number (an exponent), so the sum starts again. */
+/** The longest a carried answer is written out in digits; a longer one (1e+120) is carried as a bracket. */
+const WRITTEN_OUT = 60;
+
+/** An answer as text to carry on from: its commas dropped, and an answer shown
+ * with an exponent ("1e+12", "1.5e-7") written out in digits, or as
+ * "(1×10^120)" when that would be very long. `null` when it is not a number. */
 export function plainAnswer(text: string): string | null {
-  return /^-?[\d,]+(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : null;
+  if (/^-?[\d,]+(\.\d+)?$/.test(text)) return text.replaceAll(",", "");
+  const m = /^(-?)(\d)(?:\.(\d+))?e([+-])(\d+)$/.exec(text);
+  if (!m) return null;
+  const [, minus, first, rest = "", sign, power] = m as unknown as [string, string, string, string | undefined, string, string];
+  const digits = first + rest;
+  const n = Number(power);
+  let written: string;
+  if (sign === "+") {
+    const at = 1 + n;
+    written = digits.length <= at ? digits + "0".repeat(at - digits.length) : `${digits.slice(0, at)}.${digits.slice(at)}`;
+  } else {
+    written = `0.${"0".repeat(n - 1)}${digits}`;
+  }
+  if (written.length <= WRITTEN_OUT) return minus + written;
+  return `${minus === "" ? "" : "−"}(${rest === "" ? first : `${first}.${rest}`}×10^${sign === "-" ? "−" : ""}${n})`;
 }
 
 /** `expr` with the sign of its last number turned round (±): a minus that
@@ -120,6 +138,8 @@ export function plainAnswer(text: string): string | null {
  * as the number's own sign ("2×−3"). */
 export function negate(expr: string): string {
   const n = trailingNumber(expr);
+  // A very large or small answer carried as one bracket: "(1×10^120)".
+  if (n === "" && /^−?\([^()]*\)$/.test(expr)) return expr.startsWith("−") ? expr.slice(1) : `−${expr}`;
   if (n === "") return expr;
   const at = expr.length - n.length;
   const before = expr[at - 1];

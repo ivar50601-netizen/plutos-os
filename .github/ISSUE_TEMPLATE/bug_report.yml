@@ -45,5 +45,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: If the assistant is involved, `journalctl --user -u pikko-agentd -n 200` usually shows why. Remove anything private first.
+      description: If the assistant is involved, `journalctl --user -u pikko-agentd -n 200` usually shows why. Remove anything private first. [How to collect the logs](https://plutos-os.com/docs/troubleshooting/#logs-for-a-bug-report).
       render: text

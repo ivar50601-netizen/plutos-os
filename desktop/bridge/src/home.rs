@@ -107,6 +107,27 @@ pub enum HomeJobEventKind {
     Review,
 }
 
+/// What a suggestion for a repeated job offers (`pikko_ipc::OfferKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub enum HomeOfferKind {
+    /// Run a job the person runs by hand on a schedule.
+    Schedule,
+    /// A small app that keeps a job's results on one page.
+    App,
+}
+
+/// The person's answer to a suggestion card (`pikko_ipc::OfferChoice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../../ui/src/gen/")]
+pub enum HomeOfferAnswer {
+    Make,
+    NotNow,
+    Never,
+}
+
 /// What a job card's button does to a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

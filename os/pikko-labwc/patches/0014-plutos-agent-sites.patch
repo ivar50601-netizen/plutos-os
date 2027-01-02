@@ -1,0 +1,322 @@
+Subject: plutos_agent_v1 version 2: the sites an app may show (Task 45h)
+
+Plutos Browser reads a page for the assistant only on a site the person
+allowed. The shell (the admin) is the only writer of rights, so it tells
+the browser through the compositor, which passes the list on unread:
+
+- plutos_agent_admin_v1.set_sites(app_id, chunk, flags), since 2: one
+  chunk (NUL-separated origins, at most 3072 bytes) of the app's list;
+  first starts a list, last makes it whole and replaces the app's list.
+  At most 64 apps and 64 KiB in all; anything else is ignored (and a list
+  being built dropped), as set_rights ignores a bad app id.
+- plutos_agent_scene_v1.sites(chunk, flags), since 2: a whole list, in
+  the chunks it was set in, to every version-2 scene of that app with a
+  ring, and the current list to a scene when it gets its ring. A scene has
+  its provider's version: a provider bound at 1 never gets sites.
+
+The provider and admin globals go to version 2; the consumer and the
+capture stay at 1 (PLUTOS_AGENT_VERSION). Lists stay when the admin goes,
+and clear (rights) keeps them. The browser uses the list only as a hint;
+the input helper stays the gate.
+
+diff --git a/src/protocols/plutos-agent.c b/src/protocols/plutos-agent.c
+--- a/src/protocols/plutos-agent.c
++++ b/src/protocols/plutos-agent.c
+@@ -81,6 +81,18 @@
+ #include "view.h"
+ 
+ #define PLUTOS_AGENT_VERSION 1
++/*
++ * Version 2 (Task 45h): the admin's set_sites and the scene's sites. A scene
++ * has its provider's version. The consumer and the capture stay at 1.
++ */
++#define PLUTOS_AGENT_PROVIDER_VERSION 2
++#define PLUTOS_AGENT_ADMIN_VERSION 2
++/* The longest chunk of a site list (NUL-separated origins). */
++#define PLUTOS_SITES_CHUNK_MAX 3072
++/* The most bytes every app's site lists take together. */
++#define PLUTOS_SITES_TOTAL_MAX (64u * 1024u)
++/* The most apps with a site list. */
++#define PLUTOS_SITES_APPS_MAX 64
+ 
+ /*
+  * The ring rules. Keep in step with core/pap-schema/src/ring.rs
+@@ -150,8 +162,31 @@
+ 	struct wl_list consumers; /* struct plutos_consumer.link */
+ 	struct wl_list rights;    /* struct plutos_rights.link */
+ 	struct wl_list captures;  /* struct plutos_capture.link */
++	struct wl_list ringed;    /* struct plutos_scene.ringed_link */
++	struct wl_list sites;     /* struct plutos_sites.link */
+ 	uint32_t rights_count;
++	uint32_t sites_count;
++	size_t sites_bytes;       /* every list's chunks, whole or being built */
+ 	struct wl_listener display_destroy;
++};
++
++/* One chunk of a site list, as the admin sent it. */
++struct plutos_chunk {
++	struct wl_array bytes;
++	uint32_t flags;
++};
++
++/*
++ * One app's site list (set_sites): the whole list last set, and one being
++ * built. The compositor never reads the chunks.
++ */
++struct plutos_sites {
++	char *app_id;
++	struct wl_array list;     /* struct plutos_chunk */
++	struct wl_array building; /* struct plutos_chunk */
++	size_t list_bytes, building_bytes;
++	bool has_list, is_building;
++	struct wl_list link;
+ };
+ 
+ /* One app's entry in the rights table, set by the admin. */
+@@ -220,6 +255,7 @@
+ 	bool observed_on;
+ 	char *observed_features;  /* what the last observed(1) carried */
+ 	struct wl_list handles;   /* struct plutos_handle.scene_link */
++	struct wl_list ringed_link; /* struct plutos_agent.ringed once it has a ring */
+ };
+ 
+ struct plutos_consumer {
+@@ -1724,6 +1760,91 @@
+ 	assert(pc->rings > 0);
+ 	if (--pc->rings == 0 && !pc->client) {
+ 		client_record_free(pc);
++	}
++}
++
++/* ---- site lists (version 2, Task 45h) */
++
++static struct plutos_sites *
++sites_find(struct plutos_agent *agent, const char *app_id)
++{
++	struct plutos_sites *s;
++	wl_list_for_each(s, &agent->sites, link) {
++		if (!strcmp(s->app_id, app_id)) {
++			return s;
++		}
++	}
++	return NULL;
++}
++
++static void
++chunks_release(struct wl_array *chunks)
++{
++	struct plutos_chunk *c;
++	wl_array_for_each(c, chunks) {
++		wl_array_release(&c->bytes);
++	}
++	wl_array_release(chunks);
++	wl_array_init(chunks);
++}
++
++/* Drops the list being built for s, if any. */
++static void
++sites_drop_building(struct plutos_agent *agent, struct plutos_sites *s)
++{
++	chunks_release(&s->building);
++	agent->sites_bytes -= s->building_bytes;
++	s->building_bytes = 0;
++	s->is_building = false;
++}
++
++/* Forgets s when it holds nothing. */
++static void
++sites_forget_if_empty(struct plutos_agent *agent, struct plutos_sites *s)
++{
++	if (s->has_list || s->is_building) {
++		return;
++	}
++	wl_list_remove(&s->link);
++	chunks_release(&s->list);
++	free(s->app_id);
++	free(s);
++	agent->sites_count--;
++}
++
++/*
++ * Sends a scene the site list of its app (list, or the one set for the
++ * scene's app when NULL): only a version-2 scene of an app with an
++ * identity that has a ring, never a shell surface's.
++ */
++static void
++scene_send_sites(struct plutos_scene *scene, struct plutos_sites *list)
++{
++	if (!scene->resource || scene->shell || !scene->owner
++			|| !scene->owner->identity
++			|| wl_resource_get_version(scene->resource)
++				< PLUTOS_AGENT_SCENE_V1_SITES_SINCE_VERSION) {
++		return;
++	}
++	struct plutos_sites *s = list
++		? list : sites_find(scene->agent, scene->owner->identity);
++	if (!s || !s->has_list || strcmp(s->app_id, scene->owner->identity)) {
++		return;
++	}
++	struct plutos_chunk *c;
++	wl_array_for_each(c, &s->list) {
++		plutos_agent_scene_v1_send_sites(scene->resource, &c->bytes,
++			c->flags);
++	}
++}
++
++/* A whole list was set for s's app: every scene of the app gets it. */
++static void
++sites_changed(struct plutos_agent *agent, struct plutos_sites *s)
++{
++	struct plutos_scene *scene;
++	wl_list_for_each(scene, &agent->ringed, ringed_link) {
++		scene_send_sites(scene, s);
+ 	}
+ }
+ 
+@@ -1743,6 +1864,7 @@
+ 	if (scene->wake_fd >= 0) {
+ 		close(scene->wake_fd);
+ 	}
++	wl_list_remove(&scene->ringed_link);
+ 	if (scene->owner) {
+ 		client_release_ring(scene->owner);
+ 	}
+@@ -1848,6 +1970,9 @@
+ 		scene->shell = shell;
+ 		wl_list_insert(scene->agent->shell.prev, &scene->shell_link);
+ 	}
++	wl_list_insert(scene->agent->ringed.prev, &scene->ringed_link);
++	/* Its app's identity is known now: the sites set for it, if any. */
++	scene_send_sites(scene, NULL);
+ 	scene_try_live(scene);
+ }
+ 
+@@ -1915,6 +2040,7 @@
+ 	wl_list_init(&scene->handles);
+ 	wl_list_init(&scene->live_link);
+ 	wl_list_init(&scene->shell_link);
++	wl_list_init(&scene->ringed_link);
+ 	if (second) {
+ 		/* Inert, with no surface: the shell keeps its connection. */
+ 		wlr_log(WLR_ERROR, "plutos_agent: a second scene on one of the "
+@@ -2223,10 +2349,98 @@
+ 	rights_changed(agent, app_id);
+ }
+ 
++static void
++admin_set_sites(struct wl_client *client, struct wl_resource *resource,
++		const char *app_id, struct wl_array *chunk, uint32_t flags)
++{
++	struct plutos_agent *agent = wl_resource_get_user_data(resource);
++	if (!admin_app_id_ok(app_id)) {
++		return;
++	}
++	flags &= PLUTOS_AGENT_ADMIN_V1_SITES_FLAGS_FIRST
++		| PLUTOS_AGENT_ADMIN_V1_SITES_FLAGS_LAST;
++	struct plutos_sites *s = sites_find(agent, app_id);
++	if (chunk->size > PLUTOS_SITES_CHUNK_MAX) {
++		wlr_log(WLR_ERROR, "plutos_agent: a site chunk over %d bytes "
++			"is ignored", PLUTOS_SITES_CHUNK_MAX);
++		if (s) {
++			sites_drop_building(agent, s);
++			sites_forget_if_empty(agent, s);
++		}
++		return;
++	}
++	if (!(flags & PLUTOS_AGENT_ADMIN_V1_SITES_FLAGS_FIRST)
++			&& (!s || !s->is_building)) {
++		wlr_log(WLR_ERROR, "plutos_agent: a site chunk with no list "
++			"being built is ignored");
++		return;
++	}
++	if (!s) {
++		if (agent->sites_count >= PLUTOS_SITES_APPS_MAX) {
++			wlr_log(WLR_ERROR, "plutos_agent: %d apps have site lists; "
++				"'%s' gets none", PLUTOS_SITES_APPS_MAX, app_id);
++			return;
++		}
++		s = znew(*s);
++		s->app_id = xstrdup(app_id);
++		wl_array_init(&s->list);
++		wl_array_init(&s->building);
++		wl_list_insert(agent->sites.prev, &s->link);
++		agent->sites_count++;
++	}
++	if (flags & PLUTOS_AGENT_ADMIN_V1_SITES_FLAGS_FIRST) {
++		sites_drop_building(agent, s);
++	}
++	/* The app's own whole list goes once this one is whole. */
++	if (agent->sites_bytes - s->list_bytes + chunk->size
++			> PLUTOS_SITES_TOTAL_MAX) {
++		wlr_log(WLR_ERROR, "plutos_agent: the site lists would pass "
++			"%u bytes; '%s''s new list is ignored",
++			PLUTOS_SITES_TOTAL_MAX, app_id);
++		sites_drop_building(agent, s);
++		sites_forget_if_empty(agent, s);
++		return;
++	}
++	struct plutos_chunk *c = wl_array_add(&s->building, sizeof(*c));
++	if (!c) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_array_init(&c->bytes);
++	c->flags = flags;
++	void *bytes = wl_array_add(&c->bytes, chunk->size);
++	if (!bytes) {
++		/* The chunk stays, empty: the list is dropped below. */
++		wl_client_post_no_memory(client);
++		sites_drop_building(agent, s);
++		sites_forget_if_empty(agent, s);
++		return;
++	}
++	if (chunk->size) {
++		memcpy(bytes, chunk->data, chunk->size);
++	}
++	s->building_bytes += chunk->size;
++	agent->sites_bytes += chunk->size;
++	s->is_building = true;
++	if (!(flags & PLUTOS_AGENT_ADMIN_V1_SITES_FLAGS_LAST)) {
++		return;
++	}
++	chunks_release(&s->list);
++	agent->sites_bytes -= s->list_bytes;
++	s->list = s->building;
++	s->list_bytes = s->building_bytes;
++	wl_array_init(&s->building);
++	s->building_bytes = 0;
++	s->is_building = false;
++	s->has_list = true;
++	sites_changed(agent, s);
++}
++
+ static const struct plutos_agent_admin_v1_interface admin_impl = {
+ 	.destroy = admin_destroy,
+ 	.set_rights = admin_set_rights,
+ 	.clear = admin_clear,
++	.set_sites = admin_set_sites,
+ };
+ 
+ static void
+@@ -2770,15 +2984,17 @@
+ 	wl_list_init(&agent->consumers);
+ 	wl_list_init(&agent->rights);
+ 	wl_list_init(&agent->captures);
++	wl_list_init(&agent->ringed);
++	wl_list_init(&agent->sites);
+ 	agent->provider_global = wl_global_create(server->wl_display,
+-		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_VERSION, agent,
+-		provider_bind);
++		&plutos_agent_provider_v1_interface, PLUTOS_AGENT_PROVIDER_VERSION,
++		agent, provider_bind);
+ 	agent->consumer_global = wl_global_create(server->wl_display,
+ 		&plutos_agent_consumer_v1_interface, PLUTOS_AGENT_VERSION, agent,
+ 		consumer_bind);
+ 	agent->admin_global = wl_global_create(server->wl_display,
+-		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_VERSION, agent,
+-		admin_bind);
++		&plutos_agent_admin_v1_interface, PLUTOS_AGENT_ADMIN_VERSION,
++		agent, admin_bind);
+ 	agent->capture_global = wl_global_create(server->wl_display,
+ 		&plutos_agent_capture_v1_interface, PLUTOS_AGENT_VERSION, agent,
+ 		capture_bind);

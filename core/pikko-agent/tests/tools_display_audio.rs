@@ -82,6 +82,89 @@ async fn adjust_volume_clamps_at_zero() {
 }
 
 #[tokio::test]
+async fn volume_up_never_lowers_a_boosted_volume() {
+    let (reg, runner) = setup("Volume: 1.30");
+    let (summary, out) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert!(summary.contains("already as loud as it goes"), "{summary}");
+    match out {
+        Outcome::Done { message, .. } => {
+            assert!(message.contains("already as loud as it goes"), "{message}")
+        }
+        _ => panic!("expected Done"),
+    }
+    assert!(
+        runner.calls().iter().all(|c| c[1] != "set-volume"),
+        "nothing is set: {:?}",
+        runner.calls()
+    );
+    // Exactly 100% is as loud as it goes too.
+    let (reg, _) = setup("Volume: 1.00");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert!(summary.contains("already as loud as it goes"), "{summary}");
+}
+
+#[tokio::test]
+async fn volume_up_that_changes_nothing_is_not_kept_for_undo() {
+    use pikko_agent::undo::FallbackUndo;
+    use pikko_agent::{Executor, Policy, Submit, ToolCall};
+
+    // Already at 130%: "volume up" changes nothing.
+    let runner = FakeRunner::new("Volume: 1.30");
+    let reg = default_registry_for(
+        Platform::Linux,
+        Arc::new(runner.clone()),
+        "/tmp/pikko-test-staging".into(),
+    );
+    let undo = FallbackUndo::new("/tmp/pikko-test-staging".into())
+        .with_platform(Platform::Linux)
+        .with_runner(Arc::new(runner.clone()));
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo));
+    let call = |delta: i64| ToolCall {
+        tool: "audio.adjust_volume".into(),
+        args: json!({ "delta": delta }),
+    };
+    // A real change first: down from 130%.
+    match exec.submit(call(-10), false).await {
+        Submit::Done { change_id, .. } => assert!(change_id.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(exec.history().len(), 1);
+    match exec.submit(call(10), false).await {
+        Submit::Done {
+            outcome: Outcome::Done { message, .. },
+            change_id,
+        } => {
+            assert!(message.contains("already as loud"), "{message}");
+            assert!(change_id.is_none(), "nothing changed, so nothing to undo");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        exec.history().len(),
+        1,
+        "undo still points at the real change"
+    );
+}
+
+#[tokio::test]
+async fn volume_down_from_a_boosted_volume_steps_down() {
+    let (reg, runner) = setup("Volume: 1.30");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": -10})).await;
+    assert_eq!(summary, "Set volume to 120%");
+    assert_eq!(
+        last(&runner),
+        vec!["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "1.20"]
+    );
+}
+
+#[tokio::test]
+async fn volume_up_below_100_still_stops_at_100() {
+    let (reg, _) = setup("Volume: 0.95");
+    let (summary, _) = run(&reg, "audio.adjust_volume", json!({"delta": 10})).await;
+    assert_eq!(summary, "Set volume to 100%");
+}
+
+#[tokio::test]
 async fn mute_and_unmute_argv() {
     let (reg, runner) = setup("");
     let (summary, _) = run(&reg, "audio.mute", json!({"on": true})).await;
@@ -168,4 +251,48 @@ async fn a_stuck_command_gives_up_with_a_plain_message() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("too long"), "{err}");
+}
+
+#[tokio::test]
+async fn a_text_size_change_that_did_nothing_is_not_kept_for_undo() {
+    use pikko_agent::undo::FallbackUndo;
+    use pikko_agent::{Executor, Policy, Submit, ToolCall};
+
+    // The text is already as small as it goes (1.0).
+    let runner = FakeRunner::new("1.0");
+    let reg = default_registry_for(
+        Platform::Linux,
+        Arc::new(runner.clone()),
+        "/tmp/pikko-test-staging".into(),
+    );
+    let undo = FallbackUndo::new("/tmp/pikko-test-staging".into())
+        .with_platform(Platform::Linux)
+        .with_runner(Arc::new(runner.clone()));
+    let exec = Executor::new(Policy::defaults(), reg, Box::new(undo));
+
+    let call = |direction: &str| ToolCall {
+        tool: "display.adjust_text_scale".into(),
+        args: json!({"direction": direction}),
+    };
+    match exec.submit(call("bigger"), false).await {
+        Submit::Done { change_id, .. } => assert!(change_id.is_some()),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(exec.history().len(), 1);
+
+    match exec.submit(call("smaller"), false).await {
+        Submit::Done {
+            outcome: Outcome::Done { message, .. },
+            change_id,
+        } => {
+            assert!(message.contains("already as small"), "{message}");
+            assert!(change_id.is_none(), "nothing changed, so nothing to undo");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        exec.history().len(),
+        1,
+        "undo still points at the real change"
+    );
 }

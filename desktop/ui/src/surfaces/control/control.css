@@ -239,9 +239,11 @@ body {
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.18);
 }
+/* Logical sides: the fill and the thumb start on the right in right-to-left. */
 .slider-fill {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset-block: 0;
+  inset-inline: 0 auto;
   border-radius: 3px;
   background: var(--on-dark);
 }
@@ -250,7 +252,8 @@ body {
   top: 50%;
   width: 18px;
   height: 18px;
-  margin: -9px 0 0 -9px;
+  margin-block-start: -9px;
+  margin-inline-start: -9px;
   border-radius: 50%;
   background: var(--on-dark);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);

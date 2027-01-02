@@ -1935,10 +1935,13 @@ async fn wait_for_is_read_first_and_waited_for_after_the_action() {
     // A condition it can't wait for: refused, and nothing sent or pressed.
     let mut i = inv(&w.seen, Some(new_note), "press");
     i.wait_for = Some("wait a bit".into());
-    assert_eq!(
-        run(&w, &env, &ids, i).await,
-        PapInvokeOutcome::Refused("I can't wait for that.".into())
-    );
+    match run(&w, &env, &ids, i).await {
+        PapInvokeOutcome::Refused(why) => {
+            assert!(why.starts_with("I can't wait for that."), "{why}");
+            assert!(why.contains("wait"), "the reason names the word: {why}");
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(sent(&mut w.rx).is_empty());
     env.no_input();
 

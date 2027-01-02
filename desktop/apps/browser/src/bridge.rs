@@ -126,6 +126,7 @@ pub fn handle(tabs: &Rc<PageTabs>, call: AppCall) -> Result<Value, String> {
         AppCall::BrowserSuggest { text } => {
             serde_json::to_value(tabs.suggest(&text)).map_err(|e| e.to_string())
         }
+        AppCall::BrowserStart => serde_json::to_value(tabs.start_page()).map_err(|e| e.to_string()),
         AppCall::BrowserFirstRun { engine } => tabs.choose_engine(&engine).map(|()| Value::Null),
         AppCall::BrowserRestart => {
             restore::restart_when_pages_allow(tabs);

@@ -148,3 +148,19 @@ fn the_dock_hides_itself_unless_told_not_to() {
         Some(PrefValue::Bool(true))
     );
 }
+
+/// GNOME 50 keeps `reduced-motion` as a choice of two words; the page still
+/// says yes or no. No other key has words.
+#[test]
+fn reduce_motion_is_kept_as_gnomes_words() {
+    assert_eq!(
+        PrefKey::ReduceMotion.stored_words(),
+        Some(("reduce", "no-preference"))
+    );
+    assert_eq!(PrefKey::ReduceMotion.spec().ty, PrefType::Bool);
+    for k in PrefKey::ALL {
+        if k != PrefKey::ReduceMotion {
+            assert_eq!(k.stored_words(), None, "{k:?}");
+        }
+    }
+}

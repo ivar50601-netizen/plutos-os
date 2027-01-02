@@ -92,9 +92,11 @@ impl HostApp {
 fn legacy_title(app: AppId) -> &'static str {
     match app {
         AppId::Calculator => "Calculator",
+        AppId::Contacts => "Contacts",
         AppId::Notes => "Notes",
         AppId::Files => "Files",
         AppId::Viewer => "Viewer",
+        AppId::Editor => "Text editor",
         AppId::Convert => "Make Plutos your desktop",
         AppId::HwCheck => "Hardware check",
         AppId::Store => "App store",
@@ -106,9 +108,10 @@ fn legacy_title(app: AppId) -> &'static str {
         AppId::MadeApp => "App",
         AppId::Camera => "Camera",
         AppId::Settings => "Settings",
+        AppId::Video => "Video player",
         AppId::Office => "Office",
         AppId::Browser => "Plutos Browser",
-        AppId::Clock => "Clock",
+        AppId::Calendar => "Calendar",
     }
 }
 
@@ -117,7 +120,7 @@ fn legacy_size(app: AppId) -> (i32, i32) {
         AppId::Calculator => (380, 600),
         AppId::Convert => (720, 560),
         AppId::HwCheck => (760, 680),
-        AppId::Clock => (560, 704),
+        AppId::Video => (960, 540),
         _ => (960, 640),
     }
 }
@@ -142,6 +145,28 @@ mod tests {
         assert_eq!(notes, AppId::Notes);
         assert_eq!(notes.pap_name(), "Notes");
         assert_eq!(notes.command(), "notes");
-        assert_eq!(HostApp::from(AppId::Clock).default_size(), (560, 704));
+        assert_eq!(HostApp::from(AppId::Calculator).default_size(), (380, 600));
+    }
+
+    /// Clock moved to its folder (desktop/apps/clock): the same id, words, window and rights as
+    /// on the old path, and the flag, tabs and icon of its own top from its manifest.
+    #[test]
+    fn clock_keeps_what_it_had_on_the_old_path() {
+        let Some(HostApp::Framework(e)) = cli::app_of("clock") else {
+            panic!("clock is a framework app");
+        };
+        assert_eq!(
+            (e.id, e.name, e.command, e.aliases),
+            ("org.pikkoos.Clock", "Clock", "clock", &[][..])
+        );
+        assert_eq!((e.width, e.height, e.targets), (560, 704, false));
+        // The bridge gave it App, Pap and Clock; the framework gives App and Pap, and the
+        // namespace it owns.
+        assert_eq!((e.pap, e.owns), (true, &["clock"][..]));
+        assert_eq!(HostApp::Framework(e).pap_name(), "Clock");
+        assert_eq!(e.flags, ["--alarm <id>"]);
+        assert!(e.launch.is_some() && e.make.is_some());
+        let icon = e.top_icon.expect("it draws its own top");
+        assert!(std::str::from_utf8(icon).is_ok_and(|svg| svg.contains("<svg")));
     }
 }
