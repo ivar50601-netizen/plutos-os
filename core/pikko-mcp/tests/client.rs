@@ -244,10 +244,10 @@ async fn a_silent_server_times_out() {
 
 #[tokio::test]
 async fn nothing_listening_is_unreachable() {
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Held without listening, so that no other test's server gets this port.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let err = Server::new(&format!("http://127.0.0.1:{port}/mcp"), None)
         .unwrap()
         .connect()
