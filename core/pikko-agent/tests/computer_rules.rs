@@ -542,6 +542,13 @@ fn never_show_hides_windows_by_the_ids_linux_packages_use() {
         "org.kde.kwalletmanager",
         "org.kde.kwalletmanager5",
         "kwalletmanager",
+        "me.proton.Pass",
+        "Proton Pass",
+        "io.enpass.Enpass",
+        "enpass",
+        "com.nordpass.NordPass",
+        "com.belmoussaoui.Authenticator",
+        "Yubico Authenticator",
     ] {
         e.app_bundle = id.into();
         assert!(ns.hides(&e), "{id}");
@@ -552,6 +559,8 @@ fn never_show_hides_windows_by_the_ids_linux_packages_use() {
         "org.example.Mail",
         "bitwardenish",
         "secretsanta",
+        "me.proton.Mail",
+        "authenticatorish",
     ] {
         e.app_bundle = id.into();
         assert!(!ns.hides(&e), "{id}");

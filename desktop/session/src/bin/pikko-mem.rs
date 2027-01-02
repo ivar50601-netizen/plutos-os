@@ -3,7 +3,7 @@
 //!     pikko-mem [--json] [--gate shell+compositor=<MB> | --gate system=<MB>]
 //!
 //! Reads `/proc/*/smaps_rollup` (PSS) for this user's processes and prints one
-//! sentence (or, with `--json`, the numbers). With `--gate`, exits 1 when the
+//! sentence (or, with `--json`, the numbers as one JSON object). With `--gate`, exits 1 when the
 //! shell and compositor together use more than `<MB>`, or when no shell is
 //! running. `--gate system=<MB>` instead compares the whole machine's use
 //! (`MemTotal - MemAvailable`, read once) after waiting 120 s so the machine
@@ -31,10 +31,15 @@ fn usage(msg: &str) -> ExitCode {
 fn main() -> ExitCode {
     let mut json = false;
     let mut limit = None;
-    let mut idle_s = std::env::var("PIKKO_MEM_IDLE")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_IDLE_S);
+    let mut idle_s = DEFAULT_IDLE_S;
+    if let Ok(v) = std::env::var("PIKKO_MEM_IDLE") {
+        match v.trim().parse() {
+            Ok(n) => idle_s = n,
+            Err(_) => eprintln!(
+                "pikko-mem: PIKKO_MEM_IDLE isn't a number of seconds, so it is ignored: {v:?}"
+            ),
+        }
+    }
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
@@ -77,24 +82,25 @@ fn main() -> ExitCode {
     // SAFETY: getuid has no preconditions and cannot fail.
     let uid = unsafe { libc::getuid() };
     let summary = summarize(&read_procs(Path::new("/proc"), uid), None);
+    let system_mb = match limit {
+        Some(GateSpec::System(_)) => std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .as_deref()
+            .and_then(system_used_mb),
+        _ => None,
+    };
     if json {
-        println!("{}", to_json(&summary));
+        println!("{}", to_json(&summary, system_mb));
     } else {
         println!("{}", words(&summary));
+        if let Some(x) = system_mb {
+            println!("The whole system is using {x} MB.");
+        }
     }
     let result = match limit {
         None => Ok(()),
         Some(GateSpec::Desktop(mb)) => gate(&summary, mb),
-        Some(GateSpec::System(mb)) => {
-            let used = std::fs::read_to_string("/proc/meminfo")
-                .ok()
-                .as_deref()
-                .and_then(system_used_mb);
-            if let Some(x) = used {
-                println!("The whole system is using {x} MB.");
-            }
-            gate_system(used, mb)
-        }
+        Some(GateSpec::System(mb)) => gate_system(system_mb, mb),
     };
     if let Err(e) = result {
         eprintln!("{e}");

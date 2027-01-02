@@ -70,7 +70,7 @@ const MAX_INSTALLED: usize = 1000;
 /// The built-in never-show apps, as the assistant's screen helper has them
 /// (`NeverShow::default` in pikko-agent). Shown by name, and never written to
 /// the file: the helper adds them again whatever the file holds.
-pub const DEFAULT_IDS: [&str; 16] = [
+pub const DEFAULT_IDS: [&str; 30] = [
     "com.1password.1password",
     "com.bitwarden.desktop",
     "org.keepassxc.KeePassXC",
@@ -89,8 +89,23 @@ pub const DEFAULT_IDS: [&str; 16] = [
     "org.kde.kwalletmanager5",
     "keepass",
     "KeePass2",
+    // Other password managers and code apps, as Flathub names them.
+    "me.proton.Pass",
+    "io.enpass.Enpass",
+    "com.nordpass.NordPass",
+    "com.artemchep.keyguard",
+    "com.onekeepass.OneKeePass",
+    "com.rabbit_company.passky",
+    "org.pwsafe.pwsafe",
+    "app.drey.KeyRack",
+    "me.proton.Authenticator",
+    "com.belmoussaoui.Authenticator",
+    "io.ente.auth",
+    "com.yubico.yubioath",
+    "com.github.paolostivanin.OTPClient",
+    "org.kde.keysmith",
 ];
-pub const DEFAULT_NAMES: [&str; 9] = [
+pub const DEFAULT_NAMES: [&str; 27] = [
     "1Password",
     "Bitwarden",
     "KeePassXC",
@@ -100,6 +115,24 @@ pub const DEFAULT_NAMES: [&str; 9] = [
     "Secrets",
     "KeePass Password Safe",
     "KWalletManager",
+    "Proton Pass",
+    "Enpass",
+    "NordPass",
+    "Keeper Password Manager",
+    "Dashlane",
+    "LastPass",
+    "Keyguard",
+    "OneKeePass",
+    "Passky",
+    "Password Safe",
+    "Key Rack",
+    "Authenticator",
+    "Proton Authenticator",
+    "Ente Auth",
+    "Yubico Authenticator",
+    "Authy",
+    "OTPClient",
+    "Keysmith",
 ];
 
 /// agentd, as the AI page uses it. Errors are plain words (agentd not

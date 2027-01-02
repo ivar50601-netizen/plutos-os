@@ -383,8 +383,9 @@ pub fn read_procs(proc_root: &Path, uid: u32) -> Vec<ProcMem> {
     out
 }
 
-/// `pikko-mem --json`.
-pub fn to_json(s: &MemSummary) -> String {
+/// `pikko-mem --json`. `system_mb`, the whole system's use, is there only when
+/// it was measured (`--gate system=<MB>`).
+pub fn to_json(s: &MemSummary, system_mb: Option<u64>) -> String {
     let groups_kb: serde_json::Map<String, serde_json::Value> = Group::ALL
         .iter()
         .map(|&g| (g.key().to_string(), json!(s.kb(g))))
@@ -398,12 +399,15 @@ pub fn to_json(s: &MemSummary) -> String {
         .iter()
         .map(|(name, kb)| json!({ "name": name, "kb": kb, "mb": mb(*kb) }))
         .collect();
-    json!({
+    let mut out = json!({
         "desktop_mb": s.desktop_mb(),
         "groups_kb": groups_kb,
         "groups_mb": groups_mb,
         "top_other": top,
         "sentence": words(s),
-    })
-    .to_string()
+    });
+    if let Some(mb) = system_mb {
+        out["system_mb"] = json!(mb);
+    }
+    out.to_string()
 }

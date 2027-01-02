@@ -4,10 +4,10 @@
 //! opened, and find and replace. No UI.
 
 use std::ffi::{CStr, CString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
@@ -21,6 +21,9 @@ use crate::viewer::{Codec, sniff};
 
 /// A file over this many bytes is not opened for editing.
 pub const MAX_EDIT: u64 = 20 * 1024 * 1024;
+
+/// The attribute that holds a file's access list.
+const ACCESS_LIST: &CStr = c"system.posix_acl_access";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LineEnding {
@@ -356,6 +359,34 @@ fn write_over(path: &Path, bytes: &[u8], old: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Gives `new`, about to take the place of `old`, its owner, permissions and
+/// attributes, or the nearest it can ([`no_wider`]: `old` may be another person's).
+pub fn take_after(new: &File, old: &File) -> io::Result<()> {
+    make_alike(new, old).or_else(|_| no_wider(new, old))
+}
+
+/// Gives `new` the permissions of `old` as far as they let nobody in who
+/// couldn't open `old`: where the group is another one, or `old` has an access
+/// list, the group gets only what everyone had.
+fn no_wider(new: &File, old: &File) -> io::Result<()> {
+    // Closed first: a folder's own access list may have come with the new file.
+    new.set_permissions(Permissions::from_mode(0o600))?;
+    match rustix::fs::fremovexattr(new, ACCESS_LIST) {
+        Ok(()) | Err(Errno::NODATA | Errno::NOTSUP) => {}
+        Err(e) => return Err(e.into()),
+    }
+    let was = old.metadata()?;
+    let _ = fchown(new, None, Some(was.gid()));
+    let everyone = was.mode() & 0o007;
+    let mut group = everyone << 3;
+    let listed = attributes(old)?.iter().any(|n| n.as_c_str() == ACCESS_LIST);
+    if !listed && new.metadata()?.gid() == was.gid() {
+        group = 0o070;
+    }
+    let mode = was.mode() & (0o700 | group | everyone);
+    new.set_permissions(Permissions::from_mode(mode | 0o600))
+}
+
 /// Gives `new` the owner, permissions, access list and other attributes of `old`.
 fn make_alike(new: &File, old: &File) -> io::Result<()> {
     let (is, was) = (new.metadata()?, old.metadata()?);
@@ -586,4 +617,24 @@ pub fn pack(origin: &Origin, text: &str) -> io::Result<String> {
 pub fn unpack(draft: &str) -> Option<(Origin, &str)> {
     let (origin, text) = draft.split_once('\n')?;
     Some((serde_json::from_str(origin).ok()?, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_cant_be_made_alike_is_open_to_nobody_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let old = File::create(old).unwrap();
+        let new = File::create(new).unwrap();
+        let mode = || new.metadata().unwrap().mode() & 0o777;
+        // The same group: its permissions stay.
+        for set in [0o600, 0o640, 0o664, 0o604] {
+            old.set_permissions(Permissions::from_mode(set)).unwrap();
+            no_wider(&new, &old).unwrap();
+            assert_eq!(mode(), set, "{set:o}");
+        }
+    }
 }
