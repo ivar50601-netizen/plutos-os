@@ -297,7 +297,7 @@ fn counts_only_this_users_memory_but_keeps_every_parent() {
 #[test]
 fn json_has_the_numbers_and_the_sentence() {
     let s: MemSummary = summarize(&session(), Some(200));
-    let v: serde_json::Value = serde_json::from_str(&to_json(&s)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&to_json(&s, None)).unwrap();
     assert_eq!(v["desktop_mb"], 239);
     assert_eq!(v["groups_kb"]["compositor"], 31 * 1024);
     assert_eq!(v["groups_kb"]["web_pages"], 128 * 1024);
@@ -305,6 +305,11 @@ fn json_has_the_numbers_and_the_sentence() {
     assert_eq!(v["top_other"][0]["name"], "WebKitWebProces");
     assert_eq!(v["top_other"][0]["mb"], 150);
     assert_eq!(v["sentence"], words(&s));
+    assert!(v.get("system_mb").is_none(), "not measured, not said");
+    let with = to_json(&s, Some(2048));
+    let v: serde_json::Value = serde_json::from_str(&with).expect("one JSON object");
+    assert_eq!(v["system_mb"], 2048);
+    assert_eq!(v["desktop_mb"], 239);
 }
 
 #[test]
@@ -337,7 +342,7 @@ fn browser_group_counts_its_web_processes() {
     // The bwraps between are Other, as the shell's are; epiphany's are Other.
     assert_eq!(s.kb(Group::Other), (10 + 2 + 90 + 150 + 30 + 3) * 1024);
     assert_eq!(s.desktop_mb(), 239, "the browser is not the desktop");
-    let v: serde_json::Value = serde_json::from_str(&to_json(&s)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&to_json(&s, None)).unwrap();
     assert_eq!(v["groups_kb"]["browser"], 555 * 1024);
     assert_eq!(v["groups_mb"]["browser"], 555);
     assert!(
