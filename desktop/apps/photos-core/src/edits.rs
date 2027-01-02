@@ -210,54 +210,52 @@ fn jpeg_exif_tiff(data: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Set Orientation (0x0112) to 1 in IFD0 of a TIFF block, keeping every other tag (GPS included).
-fn reset_orientation(tiff: &mut [u8]) -> bool {
-    if tiff.len() < 8 {
-        return false;
-    }
-    let be = match &tiff[0..2] {
-        b"MM" => true,
-        b"II" => false,
-        _ => return false,
+/// The tags an edited copy leaves behind, beside the thumbnail's own: where one
+/// program keeps its own notes or pictures. MakerNote, SubIFDs, Photoshop's and
+/// XMP's blocks, and Microsoft's padding.
+const LEFT_BEHIND: [u16; 5] = [0x927C, 0x014A, 0x8649, 0x02BC, 0xEA1C];
+
+/// The details of the original that are true of an edited copy too (when, where
+/// and with what it was taken), written anew. What described the original's own
+/// picture is left out, and the copy is upright.
+fn details_for_copy(tiff: &[u8]) -> Option<Vec<u8>> {
+    use exif::{Field, In, Tag, Value};
+    let mut reader = exif::Reader::new();
+    let exif = reader
+        .continue_on_error(true)
+        .read_raw(tiff.to_vec())
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok()?;
+    let upright = Field {
+        tag: Tag::Orientation,
+        ifd_num: In::PRIMARY,
+        value: Value::Short(vec![1]),
     };
-    let u16at = |b: &[u8], o: usize| -> Option<u16> {
-        let s: [u8; 2] = b.get(o..o + 2)?.try_into().ok()?;
-        Some(if be {
-            u16::from_be_bytes(s)
-        } else {
-            u16::from_le_bytes(s)
-        })
-    };
-    let u32at = |b: &[u8], o: usize| -> Option<u32> {
-        let s: [u8; 4] = b.get(o..o + 4)?.try_into().ok()?;
-        Some(if be {
-            u32::from_be_bytes(s)
-        } else {
-            u32::from_le_bytes(s)
-        })
-    };
-    let Some(ifd) = u32at(tiff, 4).map(|v| v as usize) else {
-        return false;
-    };
-    let Some(n) = u16at(tiff, ifd) else {
-        return false;
-    };
-    for k in 0..n as usize {
-        let e = ifd + 2 + k * 12;
-        if u16at(tiff, e) == Some(0x0112) {
-            let one: [u8; 2] = if be {
-                1u16.to_be_bytes()
-            } else {
-                1u16.to_le_bytes()
-            };
-            if let Some(slot) = tiff.get_mut(e + 8..e + 10) {
-                slot.copy_from_slice(&one);
-                return true;
-            }
-            return false;
+    let mut seen = std::collections::HashSet::from([Tag::Orientation]);
+    let mut writer = exif::experimental::Writer::new();
+    writer.push_field(&upright);
+    for f in exif.fields() {
+        if f.ifd_num == In::PRIMARY
+            && !LEFT_BEHIND.contains(&f.tag.number())
+            && !matches!(f.value, Value::Unknown(..))
+            && !holds_a_picture(&f.value)
+            && seen.insert(f.tag)
+        {
+            writer.push_field(f);
         }
     }
-    true // no orientation tag: already reads as upright
+    let mut out = std::io::Cursor::new(Vec::new());
+    writer.write(&mut out, exif.little_endian()).ok()?;
+    Some(out.into_inner())
+}
+
+/// Whether a JPEG starts anywhere in the bytes of `v`.
+fn holds_a_picture(v: &exif::Value) -> bool {
+    let bytes = match v {
+        exif::Value::Undefined(b, _) | exif::Value::Byte(b) => b,
+        _ => return false,
+    };
+    bytes.windows(3).any(|w| w == [0xFF, 0xD8, 0xFF])
 }
 
 fn rationals(deg: f64) -> [u8; 24] {
@@ -309,16 +307,15 @@ fn minimal_tiff(lat_lon: Option<(f32, f32)>) -> Vec<u8> {
     t
 }
 
-/// The EXIF to carry into the copy: the original's block with orientation reset (so GPS and the
-/// rest survive), or a minimal block built from what could be read.
+/// The EXIF to carry into the copy: the original's details (`details_for_copy`), or a minimal
+/// block built from what could be read.
 fn exif_for_copy(src: &Path) -> Vec<u8> {
     if let Ok(data) = std::fs::read(src)
         && let Some(tiff) = jpeg_exif_tiff(&data)
+        && let Some(t) = details_for_copy(tiff)
+        && t.len() + 8 <= 65_535
     {
-        let mut t = tiff.to_vec();
-        if t.len() + 8 <= 65_535 && reset_orientation(&mut t) {
-            return t;
-        }
+        return t;
     }
     minimal_tiff(crate::exif::read_exif(src).lat_lon)
 }
@@ -461,4 +458,73 @@ pub fn store_stack(data_dir: &Path, photo: &Path, e: &EditStack) -> Result<(), E
         let _ = std::fs::remove_file(&tmp);
     }
     res
+}
+
+#[cfg(test)]
+mod copy_details {
+    use super::*;
+    use exif::experimental::Writer;
+    use exif::{Field, In, Rational, Tag, Value};
+
+    /// The details the copy keeps, and only the edited picture.
+    #[test]
+    fn an_edited_copy_keeps_the_details_and_only_its_own_picture() {
+        let field = |tag, value| Field {
+            tag,
+            ifd_num: In::PRIMARY,
+            value,
+        };
+        let text = |t: &str| Value::Ascii(vec![t.as_bytes().to_vec()]);
+        let dms = |d| Value::Rational([(d, 1), (30, 1), (0, 1)].map(Rational::from).to_vec());
+        let small = [
+            &[0xFF, 0xD8, 0xFF, 0xDB][..],
+            b"the whole picture",
+            &[0xFF, 0xD9],
+        ]
+        .concat();
+        let noted = [b"Maker\0".as_slice(), &small].concat();
+        let fields = [
+            field(Tag::Make, text("Maker")),
+            field(Tag::Orientation, Value::Short(vec![1])),
+            field(Tag::DateTimeOriginal, text("2024:05:06 07:08:09")),
+            field(Tag::MakerNote, Value::Undefined(noted.clone(), 0)),
+            // A maker's own tag, under a number nobody has heard of.
+            field(Tag(exif::Context::Tiff, 0xC7A1), Value::Byte(noted)),
+            field(Tag::GPSLatitudeRef, text("N")),
+            field(Tag::GPSLatitude, dms(25)),
+            field(Tag::GPSLongitudeRef, text("E")),
+            field(Tag::GPSLongitude, dms(55)),
+        ];
+        for little_endian in [false, true] {
+            let mut w = Writer::new();
+            fields.iter().for_each(|f| w.push_field(f));
+            w.set_jpeg(&small, In::THUMBNAIL);
+            let mut tiff = std::io::Cursor::new(Vec::new());
+            w.write(&mut tiff, little_endian).unwrap();
+
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("photo.jpg");
+            let img = DynamicImage::new_rgb8(40, 30);
+            let jpeg = splice_exif(encode_jpeg(&img, 90).unwrap(), &tiff.into_inner());
+            std::fs::write(&src, jpeg).unwrap();
+            let whole = |p: &Path| {
+                let data = std::fs::read(p).unwrap();
+                data.windows(17).any(|w| w == b"the whole picture")
+            };
+            assert!(whole(&src));
+
+            let copy = save_copy(&src, &EditStack::default(), dir.path()).unwrap();
+            assert!(!whole(&copy));
+            let info = crate::exif::read_exif(&copy);
+            assert_eq!(info, crate::exif::read_exif(&src));
+            assert_eq!(info.lat_lon, Some((25.5, 55.5)));
+            assert!(info.taken_unix.is_some());
+            let data = std::fs::read(&copy).unwrap();
+            let kept = exif::Reader::new()
+                .read_raw(jpeg_exif_tiff(&data).unwrap().to_vec())
+                .unwrap();
+            assert!(kept.get_field(Tag::Make, In::PRIMARY).is_some());
+            assert!(kept.fields().all(|f| f.ifd_num == In::PRIMARY));
+        }
+    }
 }
