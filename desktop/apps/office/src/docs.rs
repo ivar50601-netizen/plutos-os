@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +33,7 @@ use pikko_apps_common::chunks::{Assembler, ChunkError, UploadId};
 use pikko_apps_common::invoker::{DocKind, InvokeReply, Invoker, docs_rewrite_args};
 use pikko_apps_common::tokens::{existing_file, save_target};
 use pikko_apps_core::drafts::{DraftStore, MAX_DRAFT_BYTES, pid_alive, scan_orphans};
+use pikko_apps_core::editor::take_after;
 use pikko_doc::{
     Align, AssetId, Block, Body, Container, Document, FORMAT_VERSION, Kind, MAX_ASSET_BYTES,
     MAX_BODY_BYTES, MAX_UNPACKED_BYTES, Page, load, save, validate,
@@ -320,7 +322,8 @@ impl std::fmt::Display for ReadOnly {
 impl std::error::Error for ReadOnly {}
 
 /// Writes `bytes` to a temporary file beside `target`, then renames it over.
-/// A file marked read-only is refused, not replaced. The temporary name is
+/// A file marked read-only is refused, not replaced; any other keeps its
+/// permissions, owner and attributes (`take_after`). The temporary name is
 /// short and does not use the target's, so a name the disk takes can be saved.
 pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = target
@@ -329,6 +332,12 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, ReadOnly));
     }
+    let old = match std::fs::File::open(target) {
+        Ok(f) => Some(f),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mode = if old.is_some() { 0o600 } else { 0o666 };
     // A name another program left (a crashed one's, with this number) is not
     // ours: it is skipped, never written over or removed.
     let mut tries = 0;
@@ -341,6 +350,7 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(mode)
             .open(&tmp)
         {
             Ok(f) => break (tmp, f),
@@ -351,6 +361,9 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
     // From here the file is ours.
     let done = (|| {
         f.write_all(bytes)?;
+        if let Some(old) = &old {
+            take_after(&f, old)?;
+        }
         f.sync_all()?;
         drop(f);
         std::fs::rename(&tmp, target)
@@ -1456,6 +1469,28 @@ mod tests {
         write_atomic(&file, b"new").unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// A save leaves the file's permissions as the person set them, open or
+    /// closed; a new file gets the usual ones.
+    #[test]
+    fn a_saved_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.pikkodoc");
+        for set in [0o600, 0o640, 0o664, 0o666] {
+            std::fs::write(&file, b"old").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(set)).unwrap();
+            write_atomic(&file, b"new").unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), b"new");
+            assert_eq!(mode(&file), set, "{set:o}");
+        }
+        let usual = dir.path().join("usual");
+        std::fs::write(&usual, b"").unwrap();
+        let fresh = dir.path().join("b.pikkodoc");
+        write_atomic(&fresh, b"new").unwrap();
+        assert_eq!(mode(&fresh), mode(&usual));
     }
 
     /// A temporary file left by a program that crashed, under a name this one
